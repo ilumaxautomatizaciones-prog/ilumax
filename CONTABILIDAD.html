@@ -718,7 +718,7 @@ function infHtml() {
     + '<button class="btn" ' + (INF.busy ? 'disabled' : '') + ' onclick="infGenerar()">' + (INF.busy ? '⏳ Actualizando…' : infBtnTxt()) + '</button>' + (INF.data ? '<button class="btn g" onclick="infDescargar()">⬇ Descargar Excel (' + INF.data.d + ' a ' + INF.data.h + ')</button>' : '') + '</div>'
     + '<div class="n" style="padding:2px 14px 0;color:#0f766e;font-weight:600" id="inf_info">' + esc(INF.info) + '</div>'
     + '<div class="n" id="inf_msg" style="padding:8px 14px">' + esc(INF.msg) + '</div>'
-    + '<div class="n" style="padding:0 14px 12px;color:#64748b">Mismo formato del informe de Siesa: hoja BD (encabezado en la fila 6) y tablas con fórmulas SUMIFS cuyos filtros «(Todas)» (periodo, ciudad, cliente) se pueden cambiar como en una tabla dinámica. Hojas: BD, Por Linea, Por Tipo Dcto, Por Cliente, Hoja1, Hoja2, Sodimac y Vta Bogota (con el cuadro Bruto / Descuento / Devolución / Venta neta). Datos directos de Siesa (facturas + notas crédito/débito). La <b>línea</b> es la que tiene cada referencia en Siesa (criterio LINEA del ítem, se consulta al generar) y la <b>ciudad</b> sale del listado de clientes por sucursal («SIN CIUDAD» si no está); en el Excel, un clic en «NO APLICA» lleva a la hoja <i>Refs sin linea</i> con las referencias por corregir y sus documentos. Elige la <b>fecha inicial y final</b>. Si el rango son meses completos (del día 1 al último día, o hasta hoy en el mes en curso) el informe queda <b>guardado en la base por mes</b> y se carga al instante; «Actualizar desde Siesa» solo cambia lo que cambió. Si el rango es parcial (p. ej. del 5 al 20) se consulta directo en Siesa con «Consultar en Siesa» y no se guarda.</div></div>';
+    + '<div class="n" style="padding:0 14px 12px;color:#64748b">Mismo formato del informe de Siesa: hoja BD (encabezado en la fila 6) y tablas dinámicas nativas de Excel (se actualizan con clic derecho → Actualizar); los cuadros laterales usan fórmulas SUMIFS cuyos filtros «(Todas)» (periodo, ciudad, cliente) se pueden cambiar como en una tabla dinámica. Hojas: BD, Por Linea, Por Tipo Dcto, Por Cliente, Hoja1, Hoja2, Sodimac y Vta Bogota (con el cuadro Bruto / Descuento / Devolución / Venta neta). Datos directos de Siesa (facturas + notas crédito/débito). La <b>línea</b> es la que tiene cada referencia en Siesa (criterio LINEA del ítem, se consulta al generar) y la <b>ciudad</b> sale del listado de clientes por sucursal («SIN CIUDAD» si no está); en el Excel, un clic en «NO APLICA» lleva a la hoja <i>Refs sin linea</i> con las referencias por corregir y sus documentos. Elige la <b>fecha inicial y final</b>. Si el rango son meses completos (del día 1 al último día, o hasta hoy en el mes en curso) el informe queda <b>guardado en la base por mes</b> y se carga al instante; «Actualizar desde Siesa» solo cambia lo que cambió. Si el rango es parcial (p. ej. del 5 al 20) se consulta directo en Siesa con «Consultar en Siesa» y no se guarda.</div></div>';
   if (INF.data) {
     const nsl = INF.data.SL.length, nrf = new Set(INF.data.SL.map(x => x[6] || '(sin referencia)')).size, gid = 'inf' + INF.vista;
     h += '<div class="card"><div class="tabs" style="padding:0 14px 8px;flex-wrap:wrap">' + [['bd', '📋 Ventas por cliente (' + INF.data.F.length + ' filas)'], ['lin', '📚 Por línea'], ['tip', '🧾 Por tipo Dcto'], ['cli', '👥 Por cliente'], ['h1', '🔀 Canal × línea'], ['sod', '🏬 Sodimac'], ['bog', '📍 Vta Bogotá'], ['rsl', '⚠️ Referencias sin línea (' + nrf + ')'], ['sl', '📄 Sin línea · detalle (' + nsl + ' líneas)']].map(t => '<div class="tab ' + (INF.vista === t[0] ? 'on' : '') + '" onclick="INF.vista=\'' + t[0] + '\';pintar()">' + t[1] + '</div>').join('') + '</div>' + xgBar(gid) + '<div class="tw" id="xg_' + gid + '" style="max-height:68vh;overflow:auto"></div></div>';
@@ -838,6 +838,58 @@ function infPaint() {
   }
   xgPaint(id);
 }
+/* ===== Tablas dinámicas nativas de Excel: se inyectan en el .xlsx (caché con los datos de BD + una tabla por hoja) ===== */
+function infSave(u8, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
+async function infPivotInject(buf, wb, bdv, hdr, defs) {
+  if (!window.JSZip) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'; s.onload = ok; s.onerror = () => no(new Error('no cargó JSZip')); document.head.appendChild(s); });
+  const z = await JSZip.loadAsync(buf), zf = (n, c) => z.file(n, c, { createFolders: false }), xe = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '');
+  const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', NR = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"', RT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/', HD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const NF = hdr.length, NSH = 9, shr = [], mm = []; // campos 0..8 con elementos compartidos; 9..13 son medidas
+  for (let j = 0; j < NSH; j++) shr.push(new Map());
+  for (let j = NSH; j < NF; j++) mm.push({ mn: Infinity, mx: -Infinity, int: true });
+  const rec = [];
+  bdv.forEach(r => { let s = '<r>'; for (let j = 0; j < NF; j++) { if (j < NSH) { const m = shr[j]; let i = m.get(r[j]); if (i == null) { i = m.size; m.set(r[j], i); } s += '<x v="' + i + '"/>'; } else { const v = Number(r[j]) || 0, q = mm[j - NSH]; if (v < q.mn) q.mn = v; if (v > q.mx) q.mx = v; if (!Number.isInteger(v)) q.int = false; s += '<n v="' + v + '"/>'; } } rec.push(s + '</r>'); });
+  const cf = hdr.map((nm, j) => {
+    if (j === 0) { const it = [...shr[0].keys()]; return '<cacheField name="' + xe(nm) + '" numFmtId="0"><sharedItems containsSemiMixedTypes="0" containsString="0" containsNumber="1" containsInteger="1" minValue="' + Math.min(...it) + '" maxValue="' + Math.max(...it) + '" count="' + it.length + '">' + it.map(v => '<n v="' + v + '"/>').join('') + '</sharedItems></cacheField>'; }
+    if (j < NSH) { const it = [...shr[j].keys()]; return '<cacheField name="' + xe(nm) + '" numFmtId="0"><sharedItems count="' + it.length + '">' + it.map(v => '<s v="' + xe(v) + '"/>').join('') + '</sharedItems></cacheField>'; }
+    const q = mm[j - NSH]; if (!isFinite(q.mn)) { q.mn = 0; q.mx = 0; }
+    return '<cacheField name="' + xe(nm) + '" numFmtId="0"><sharedItems containsSemiMixedTypes="0" containsString="0" containsNumber="1"' + (q.int ? ' containsInteger="1"' : '') + ' minValue="' + q.mn + '" maxValue="' + q.mx + '"/></cacheField>';
+  }).join('');
+  const hoy = Math.floor(Date.now() / 864e5) + 25569;
+  zf('xl/pivotCache/pivotCacheDefinition1.xml', HD + '<pivotCacheDefinition ' + NS + ' ' + NR + ' r:id="rId1" refreshOnLoad="1" refreshedBy="ILUMAX" refreshedDate="' + hoy + '" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3" recordCount="' + bdv.length + '"><cacheSource type="worksheet"><worksheetSource ref="A6:N' + (bdv.length + 6) + '" sheet="BD"/></cacheSource><cacheFields count="' + NF + '">' + cf + '</cacheFields></pivotCacheDefinition>');
+  zf('xl/pivotCache/_rels/pivotCacheDefinition1.xml.rels', HD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + RT + 'pivotCacheRecords" Target="pivotCacheRecords1.xml"/></Relationships>');
+  zf('xl/pivotCache/pivotCacheRecords1.xml', HD + '<pivotCacheRecords ' + NS + ' ' + NR + ' count="' + bdv.length + '">' + rec.join('') + '</pivotCacheRecords>');
+  const ct = ['<Override PartName="/xl/pivotCache/pivotCacheDefinition1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/>', '<Override PartName="/xl/pivotCache/pivotCacheRecords1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml"/>'];
+  const colL = i => { let t = ''; i++; while (i > 0) { const m = (i - 1) % 26; t = String.fromCharCode(65 + m) + t; i = Math.floor((i - 1) / 26); } return t; };
+  const ord = j => { const k = [...shr[j].keys()]; return k.map((v, i) => i).sort((a, b) => j === 0 ? k[a] - k[b] : String(k[a]).localeCompare(String(k[b]), 'es')); };
+  for (let t = 0; t < defs.length; t++) {
+    const d = defs[t], n = t + 1, rowS = new Set(d.rows), pgM = new Map(d.pages.map(p => [p.fld, p])), dtS = new Set(d.data.map(x => x.fld));
+    const pf = hdr.map((nm, j) => {
+      if (rowS.has(j) || pgM.has(j)) {
+        const ax = rowS.has(j) ? 'axisRow' : 'axisPage', od = ord(j), sinSub = ax === 'axisRow' && !(d.sub && d.rows[0] === j);
+        return '<pivotField axis="' + ax + '" compact="0" outline="0" showAll="0"' + (sinSub ? ' defaultSubtotal="0"' : '') + '><items count="' + (od.length + (sinSub ? 0 : 1)) + '">' + od.map(i => '<item x="' + i + '"/>').join('') + (sinSub ? '' : '<item t="default"/>') + '</items></pivotField>';
+      }
+      return '<pivotField' + (dtS.has(j) ? ' dataField="1"' : '') + ' compact="0" outline="0" showAll="0"/>';
+    }).join('');
+    const pg = d.pages.map(p => { const k = [...shr[p.fld].keys()], i = typeof p.val === 'string' && p.val.charAt(0) === '(' ? -1 : k.indexOf(p.val), pos = i < 0 ? -1 : ord(p.fld).indexOf(i); return '<pageField fld="' + p.fld + '"' + (pos >= 0 ? ' item="' + pos + '"' : '') + ' hier="-1"/>'; }).join('');
+    const nd = d.data.length, ref = 'A' + d.top + ':' + colL(d.rows.length + nd - 1) + d.end;
+    zf('xl/pivotTables/pivotTable' + n + '.xml', HD + '<pivotTableDefinition ' + NS + ' name="Tabla dinamica ' + n + '" cacheId="1" applyNumberFormats="0" applyBorderFormats="0" applyFontFormats="0" applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="1" dataCaption="Datos" grandTotalCaption="Total general" updatedVersion="6" minRefreshableVersion="3" useAutoFormatting="1" itemPrintTitles="1" createdVersion="6" indent="0" outline="0" outlineData="0" compact="0" compactData="0" multipleFieldFilters="0">'
+      + '<location ref="' + ref + '" firstHeaderRow="1" firstDataRow="2" firstDataCol="' + d.rows.length + '" rowPageCount="' + d.pages.length + '" colPageCount="1"/><pivotFields count="' + NF + '">' + pf + '</pivotFields>'
+      + '<rowFields count="' + d.rows.length + '">' + d.rows.map(f => '<field x="' + f + '"/>').join('') + '</rowFields><colFields count="1"><field x="-2"/></colFields>'
+      + '<colItems count="' + nd + '">' + d.data.map((x, i) => i ? '<i i="' + i + '"><x v="' + i + '"/></i>' : '<i><x/></i>').join('') + '</colItems>'
+      + '<pageFields count="' + d.pages.length + '">' + pg + '</pageFields><dataFields count="' + nd + '">' + d.data.map(x => '<dataField name="' + xe(x.name) + '" fld="' + x.fld + '" baseField="0" baseItem="0" numFmtId="3"/>').join('') + '</dataFields>'
+      + '<pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0" showLastColumn="1"/></pivotTableDefinition>');
+    zf('xl/pivotTables/_rels/pivotTable' + n + '.xml.rels', HD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + RT + 'pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/></Relationships>');
+    ct.push('<Override PartName="/xl/pivotTables/pivotTable' + n + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/>');
+    const sp = 'xl/worksheets/_rels/sheet' + (wb.SheetNames.indexOf(d.sheet) + 1) + '.xml.rels', ex = z.file(sp), rel = '<Relationship Id="rIdPT' + n + '" Type="' + RT + 'pivotTable" Target="../pivotTables/pivotTable' + n + '.xml"/>';
+    zf(sp, ex ? (await ex.async('string')).replace('</Relationships>', rel + '</Relationships>') : HD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + rel + '</Relationships>');
+  }
+  let c = await z.file('[Content_Types].xml').async('string'); zf('[Content_Types].xml', c.replace('</Types>', ct.join('') + '</Types>'));
+  let r = await z.file('xl/_rels/workbook.xml.rels').async('string'); zf('xl/_rels/workbook.xml.rels', r.replace('</Relationships>', '<Relationship Id="rIdPC1" Type="' + RT + 'pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition1.xml"/></Relationships>'));
+  let w = await z.file('xl/workbook.xml').async('string'); if (!/<pivotCaches>/.test(w)) w = w.replace('</workbook>', '<pivotCaches><pivotCache cacheId="1" r:id="rIdPC1"/></pivotCaches></workbook>');
+  zf('xl/workbook.xml', w);
+  return z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+}
 function infExcel(F, CAN, d, h, nLin, SL) {
   const per = [...new Set(F.map(f => f[0]))].sort();
   const CNX = Object.assign({}, CAN, { '0011': 'MODERNO', '0012': 'CANAL MIXTO', '0013': 'CANAL HOMECENTER', '0014': 'HARD DISCOUNT', '0015': 'RETAIL', '0021': 'ESPECIALIZADO', '0040': 'ONLINE', '0042': 'EMPLEADOS', '998': 'DONACION', '0998': 'DONACION' });
@@ -861,7 +913,7 @@ function infExcel(F, CAN, d, h, nLin, SL) {
   wsBD['!autofilter'] = { ref: 'A6:N' + NB }; wsBD['!freeze'] = { ySplit: 6 }; XLSX.utils.book_append_sheet(wb, wsBD, 'BD');
   // ===== Tablas con fórmulas SUMIFS sobre BD; las celdas «(Todas)» funcionan como el filtro de una tabla dinámica =====
   const VD = { bruto: { c: 'N', i: 11, t: 'Valor Bruto' }, dscto: { c: 'K', i: 8, t: 'Valor_dscto_local' }, sub: { c: 'J', i: 7, t: 'Valor_sub_local' } };
-  const FLT = (cell, col, num) => RG(col) + ',IF(' + cell + '="(Todas)",' + (num ? '"<>"' : '"*"') + ',' + cell + ')';
+  const FLT = (cell, col, num) => RG(col) + ',IF(OR(' + cell + '="(Todas)",' + cell + '="(All)"),' + (num ? '"<>"' : '"*"') + ',' + cell + ')';
   const agg = (A, kf) => { const m = new Map(); A.forEach(f => { const k = kf(f), kk = k.join('\u0001'); let o = m.get(kk); if (!o) { o = { k, f: [] }; m.set(kk, o); } o.f.push(f); }); return [...m.values()]; };
   const sumI = (A, i) => A.reduce((a, f) => a + f[i], 0);
   const tipoOrd = t => { const i = ['VE', 'VM', 'VN', 'VZ'].indexOf(t); return i < 0 ? 9 : i; };
@@ -871,24 +923,25 @@ function infExcel(F, CAN, d, h, nLin, SL) {
     if (o.datos) put(ws, o.datos.r, o.datos.c, 'Datos');
     o.hdr.forEach((t, j) => put(ws, o.hr, j, t));
     const nk = o.keys.length, fl = (o.filt || []).map(x => FLT('$B$' + (x.r + 1), x.col, x.num)).join(','), vs = o.vo.map(k => VD[k]);
-    let r = o.hr + 1; const subR = [], grp = o.sub ? [...new Set(o.rows.map(x => x.k[0]))] : [null];
+    let r = o.hr + 1, prev = null; const grp = o.sub ? [...new Set(o.rows.map(x => x.k[0]))] : [null];
     grp.forEach(g => {
-      const rs = o.sub ? o.rows.filter(x => x.k[0] === g) : o.rows, first = r;
-      rs.forEach(x => { x.k.forEach((v, j) => put(ws, r, j, v)); vs.forEach((v, j) => setF(ws, r, nk + j, 'SUMIFS(' + RG(v.c) + ',' + o.keys.map((c, q) => RG(c) + ',$' + L(q) + (r + 1)).join(',') + (fl ? ',' + fl : '') + ')', sumI(x.f, v.i))); r++; });
-      if (o.sub && rs.length) { put(ws, r, 0, 'Total ' + g); vs.forEach((v, j) => setF(ws, r, nk + j, 'SUM(' + L(nk + j) + (first + 1) + ':' + L(nk + j) + r + ')', rs.reduce((a, x) => a + sumI(x.f, v.i), 0))); subR.push(r); r++; }
+      const rs = o.sub ? o.rows.filter(x => x.k[0] === g) : o.rows;
+      rs.forEach(x => { x.k.forEach((v, j) => { if (j < nk - 1 && prev && prev.k.slice(0, j + 1).every((q, i) => q === x.k[i])) return; put(ws, r, j, v); }); vs.forEach((v, j) => put(ws, r, nk + j, sumI(x.f, v.i))); prev = x; r++; });
+      if (o.sub && rs.length) { put(ws, r, 0, 'Total ' + g); vs.forEach((v, j) => put(ws, r, nk + j, rs.reduce((a, x) => a + sumI(x.f, v.i), 0))); r++; }
     });
     put(ws, r, 0, 'Total general');
-    vs.forEach((v, j) => setF(ws, r, nk + j, o.rows.length ? (o.sub ? 'SUM(' + subR.map(q => L(nk + j) + (q + 1)).join(',') + ')' : 'SUM(' + L(nk + j) + (o.hr + 2) + ':' + L(nk + j) + r + ')') : '0', o.rows.reduce((a, x) => a + sumI(x.f, v.i), 0)));
+    vs.forEach((v, j) => put(ws, r, nk + j, o.rows.reduce((a, x) => a + sumI(x.f, v.i), 0)));
+    ws['!pv'] = { o, end: r };
     return { tot: r, nk, vs, fl };
   };
   const PIV = (A, kf, sortF) => agg(A, kf).sort(sortF || ((a, b) => String(a.k[0]).localeCompare(String(b.k[0]), 'es')));
-  const hdr3 = (t, ord) => [t, ...ord.map(k => ' ' + VD[k].t)];
+  const hdr3 = (t, ord) => [t, ...ord.map(k => 'Suma de ' + VD[k].t)];
   const ORD = ['bruto', 'dscto', 'sub'];
   const tp = (nombre, filt, hr, datos, keys, t, rows, w) => { const ws = {}; PV(ws, { filt, hr, datos, keys, hdr: hdr3(t, ORD), vo: ORD, rows }); XLSX.utils.book_append_sheet(wb, fin(ws, w || [38, 18, 20, 18]), nombre); };
   tp('Por Linea', [{ r: 5, lab: 'Periodo', val: '(Todas)', col: 'A', num: 1 }, { r: 6, lab: 'Desc Ciudad  Cliente_factura', val: '(Todas)', col: 'D' }], 9, { r: 8, c: 1 }, ['H'], 'Desc_criterio_mayor_item_2', PIV(F, f => [f[5]]));
   tp('Por Tipo Dcto', [{ r: 1, lab: 'Periodo', val: '(Todas)', col: 'A', num: 1 }, { r: 2, lab: 'Desc Ciudad  Cliente_factura', val: '(Todas)', col: 'D' }], 5, { r: 4, c: 1 }, ['I'], 'Tipo de Documento', PIV(F, f => [f[6]]));
   tp('Por Cliente', [{ r: 1, lab: 'Periodo', val: '(Todas)', col: 'A', num: 1 }, { r: 2, lab: 'Desc Ciudad  Cliente_factura', val: '(Todas)', col: 'D' }], 5, { r: 4, c: 1 }, ['C'], 'Nombre Cliente_factura', PIV(F, f => [f[2]]), [44, 18, 20, 18]);
-  { const ws = {}; PV(ws, { filt: [{ r: 0, lab: 'Periodo', val: '(Todas)', col: 'A', num: 1 }], hr: 2, keys: ['F', 'H'], hdr: ['Canal', 'Línea', ...ORD.map(k => ' ' + VD[k].t)], vo: ORD, rows: PIV(F, f => [cn(f[4]), f[5]], (a, b) => a.k[0].localeCompare(b.k[0], 'es') || a.k[1].localeCompare(b.k[1], 'es')) }); XLSX.utils.book_append_sheet(wb, fin(ws, [22, 30, 18, 20, 18]), 'Hoja1'); }
+  { const ws = {}; PV(ws, { filt: [{ r: 0, lab: 'Periodo', val: '(Todas)', col: 'A', num: 1 }], hr: 3, datos: { r: 2, c: 2 }, keys: ['F', 'H'], hdr: ['Canal', 'Línea', ...ORD.map(k => 'Suma de ' + VD[k].t)], vo: ORD, rows: PIV(F, f => [cn(f[4]), f[5]], (a, b) => a.k[0].localeCompare(b.k[0], 'es') || a.k[1].localeCompare(b.k[1], 'es')) }); XLSX.utils.book_append_sheet(wb, fin(ws, [22, 30, 18, 20, 18]), 'Hoja1'); }
   { const lst = [...new Set(F.map(f => f[5]))].sort(), tps = [...new Set(F.map(f => f[6]))].sort(), cns = [...new Set(F.map(f => f[4]))].sort(), cds = [...new Set(F.map(f => f[3]))].sort();
     const n2 = Math.max(lst.length, tps.length, cns.length, cds.length), h2 = [['Criterio_mayor_item_2', 'Desc_criterio_mayor_item_2', 'Tipo de Documento', 'Id_mayor_cli_1', 'Mayor_cli_1', 'Desc Ciudad  Cliente_factura']];
     for (let i = 0; i < n2; i++) h2.push([lst[i] ? LC[lst[i]] || '' : '', lst[i] || '', tps[i] || '', cns[i] || '', cns[i] ? cn(cns[i]) : '', cds[i] || '']);
@@ -905,13 +958,13 @@ function infExcel(F, CAN, d, h, nLin, SL) {
   { const Fs = F.filter(f => f[2] === sodN && f[3] === bogN), ws = {}, o = { filt: [{ r: 0, lab: 'Periodo', val: '(Todas)', col: 'A', num: 1 }, { r: 1, lab: 'Nombre Cliente_factura', val: sodN, col: 'C' }, { r: 2, lab: 'Desc Ciudad  Cliente_factura', val: bogN, col: 'D' }], hr: 5, keys: ['I', 'H'], hdr: ['Tipo de Documento', 'Desc_criterio_mayor_item_2', 'Suma de Valor_dscto_local', 'Suma de Valor_sub_local', 'Suma de Valor Bruto'], vo: ['dscto', 'sub', 'bruto'], rows: tdl(Fs), sub: true, datos: { r: 4, c: 2 } };
     const p = PV(ws, o), c = cuadro(ws, p, Fs);
     put(ws, 6, 6, 'Bruto '); setF(ws, 6, 7, c.f1('N', c.nV), c.br); put(ws, 7, 6, 'Descuento'); setF(ws, 7, 7, '-' + c.f1('K'), -c.ds); put(ws, 8, 6, 'Devolucion'); setF(ws, 8, 7, c.f1('N', c.vN), c.dv);
-    put(ws, 9, 6, 'Venta neta '); setF(ws, 9, 7, 'SUM(H7:H9)', c.br - c.ds + c.dv); put(ws, 11, 6, 'Control: venta neta - Total general (debe ser 0)'); setF(ws, 11, 7, 'H10-D' + (p.tot + 1), 0);
+    put(ws, 9, 6, 'Venta neta '); setF(ws, 9, 7, 'SUM(H7:H9)', c.br - c.ds + c.dv); put(ws, 11, 6, 'Control: venta neta - Total general (debe ser 0)'); setF(ws, 11, 7, 'H10-GETPIVOTDATA("Suma de Valor_sub_local",$A$' + (o.hr + 2) + ')', 0);
     XLSX.utils.book_append_sheet(wb, fin(ws, [20, 28, 24, 24, 22, 3, 38, 18]), 'Sodimac'); }
   { const Fb = F.filter(f => f[3] === bogN), ws = {}, o = { filt: [{ r: 0, lab: 'Periodo', val: '(Todas)', col: 'A', num: 1 }, { r: 1, lab: 'Nombre Cliente_factura', val: '(Todas)', col: 'C' }, { r: 2, lab: 'Desc Ciudad  Cliente_factura', val: bogN, col: 'D' }], hr: 5, keys: ['I', 'H'], hdr: ['Tipo de Documento', 'Desc_criterio_mayor_item_2', 'Suma de Valor Bruto', 'Suma de Valor_dscto_local', 'Suma de Valor_sub_local'], vo: ['bruto', 'dscto', 'sub'], rows: tdl(Fb), datos: { r: 4, c: 2 } };
     const p = PV(ws, o), c = cuadro(ws, p, Fb);
     setF(ws, 11, 6, c.f1('N', c.nV), c.br); put(ws, 11, 7, 'BRUTO'); setF(ws, 15, 6, '-' + c.f1('K'), -c.ds); put(ws, 15, 7, 'DESCUENTO'); setF(ws, 16, 6, c.f1('N', c.vN), c.dv); put(ws, 16, 7, 'DEVOLUCION');
     setF(ws, 17, 6, 'SUM(G12:G17)', c.br - c.ds + c.dv); put(ws, 20, 6, 'MENOS FLETES'); put(ws, 20, 7, 0); put(ws, 22, 6, 'NETO DE VENTA'); setF(ws, 22, 7, 'G18-H21', c.br - c.ds + c.dv);
-    put(ws, 25, 6, 'CCIAL'); setF(ws, 25, 7, 'E' + (p.tot + 1), sumI(Fb, 7)); put(ws, 27, 6, '(-) FLETES'); setF(ws, 27, 7, 'H21', 0); put(ws, 28, 6, 'VR A BASE DE VENTA'); setF(ws, 28, 7, 'H26-H27-H28', sumI(Fb, 7));
+    put(ws, 25, 6, 'CCIAL'); setF(ws, 25, 7, 'GETPIVOTDATA("Suma de Valor_sub_local",$A$' + (o.hr + 2) + ')', sumI(Fb, 7)); put(ws, 27, 6, '(-) FLETES'); setF(ws, 27, 7, 'H21', 0); put(ws, 28, 6, 'VR A BASE DE VENTA'); setF(ws, 28, 7, 'H26-H27-H28', sumI(Fb, 7));
     put(ws, 30, 6, 'Control: neto de venta - base de venta (debe ser 0)'); setF(ws, 30, 7, 'H23-H29', 0);
     XLSX.utils.book_append_sheet(wb, fin(ws, [20, 28, 22, 24, 22, 3, 30, 18]), 'Vta Bogota'); }
   // Resumen
@@ -935,7 +988,12 @@ function infExcel(F, CAN, d, h, nLin, SL) {
   }
   const limpia = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').slice(0, 32000);
   wb.SheetNames.forEach(n => { const w = wb.Sheets[n]; Object.keys(w).forEach(k => { if (k[0] === '!') return; const c = w[k]; if (c && typeof c.v === 'string') c.v = limpia(c.v); if (c && typeof c.f === 'string') c.f = limpia(c.f); if (c && c.t === 'n' && (typeof c.v !== 'number' || !isFinite(c.v))) c.v = 0; }); });
-  XLSX.writeFile(wb, 'INFORME_DE_VENTAS_CLIENTES_' + d + '_a_' + h + '.xlsx');
+  { const fn = 'INFORME_DE_VENTAS_CLIENTES_' + d + '_a_' + h + '.xlsx', defs = [];
+    wb.SheetNames.forEach(n => { const q = wb.Sheets[n]['!pv']; if (q) defs.push({ sheet: n, rows: q.o.keys.map(colN), pages: q.o.filt.map(x => ({ fld: colN(x.col), val: x.val })), data: q.o.vo.map(k => ({ name: 'Suma de ' + VD[k].t, fld: colN(VD[k].c) })), sub: !!q.o.sub, top: q.o.datos.r + 1, end: q.end + 1 }); });
+    const bdv = bd.map(f => [Number(f[0]), f[1], f[2], f[3], f[4], cn(f[4]), LC[f[5]] || '', f[5], f[6], f[7], f[8], f[9], f[10], f[11]]);
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array', compression: true });
+    infPivotInject(buf, wb, bdv, ['Periodo', 'Cliente_factura', 'Nombre Cliente_factura', 'Desc Ciudad  Cliente_factura', 'Id_mayor_cli_1', 'Mayor_cli_1', 'Criterio_mayor_item_2', 'Desc_criterio_mayor_item_2', 'Tipo de Documento', 'Valor_sub_local', 'Valor_dscto_local', 'Valor_imp_docto', 'Valor_neto_local', 'Valor Bruto'], defs)
+      .then(u8 => infSave(u8, fn)).catch(e => { console.warn(e); XLSX.writeFile(wb, fn); infMsg('⚠ No pude crear las tablas dinámicas (' + (e && e.message) + '); se descargó con las tablas sin pivote.'); }); }
   const res = [['Ventas brutas (facturas)', sm(fa, 11)], ['Descuentos', -sm(fa, 8)], ['Ventas netas facturas (subtotal)', sm(fa, 7)], ['Notas crédito/débito (subtotal)', sm(no, 7)], ['VENTA NETA TOTAL (subtotal)', sm(F, 7)]];
   if (SLn.length) res.push(['Sin línea (referencias por corregir) · ' + new Set(SLn.map(x => x[6])).size + ' referencias', SLn.reduce((a, x) => a + x[10], 0)]);
   INF.res = { rango: d + ' a ' + h, t: res }; infMsg('✅ Listo: ' + F.length + ' filas de BD (' + nLin + ' líneas de Siesa). El archivo se descargó.');
