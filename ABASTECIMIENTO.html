@@ -20725,11 +20725,24 @@ async function ivsNuevasCargar() {
   } catch (e) { console.warn('Referencias nuevas:', e); IVS.nuevas = new Set(); }
   if (typeof ivsPintar === 'function' && document.getElementById('inv-seg')) ivsPintar();
 }
+// Precio de venta por referencia (lista P1; si no tiene, la lista Home Center) para valorar el inventario disponible a precio de venta
+async function ivsPvCargar() {
+  if (IVS._pvCarg) return; IVS._pvCarg = true;
+  try {
+    const refs = (IVS._C ? IVS._C.refs : []).filter(p => p.disp > 0).map(p => ({ referencia: p.ref }));
+    await invListasCargar(refs); IVS.pv = {};
+    refs.forEach(r => { const k = pvClaveRef(r.referencia), ls = (INV_LISTAS_REF[k] || []).filter(l => l.precio > 0), l = ls.find(x => String(x.lista) === INV_LISTA_BASE) || ls.find(x => String(x.lista) === '11'); if (l) IVS.pv[k] = l.precio; });
+    IVS._pvOk = true;
+  } catch (e) { console.warn('Precio de venta del inventario:', e); IVS._pvCarg = false; IVS._pvOk = null; }
+  if (document.getElementById('inv-seg')) ivsPintar();
+}
 function ivsPintar() {
   const seg = document.getElementById('inv-seg'); if (!seg) return;
   if (typeof INV_VPROM !== 'undefined' && !INV_VPROM && !INV_VFALLO) invVentasCargar();
   if (!IVS.nuevas) ivsNuevasCargar();
   const C = ivsCalc(); IVS._C = C; const reg = C.refs.filter(p => !p.desc_), des = C.refs.filter(p => p.desc_);
+  if (!IVS._pvCarg) ivsPvCargar();
+  C.refs.forEach(p => { p.pv = p.disp > 0 ? p.disp * ((IVS.pv && IVS.pv[pvClaveRef(p.ref)]) || 0) : 0; p.sinPv = p.disp > 0 && !(IVS.pv && IVS.pv[pvClaveRef(p.ref)]); });
   const sum = (L, k) => L.reduce((a, p) => a + p[k], 0), hay = !!(IVS.clasif && IVS.clasif.d);
   const tile = (v, l, c) => '<div class="sc" style="background:#fff;border:1px solid var(--b1);border-radius:10px;padding:8px 14px;min-width:150px;"><div style="font-size:20px;font-weight:800;color:' + (c || 'var(--tx)') + ';">' + v + '</div><div style="font-size:10.5px;color:var(--mu);">' + l + '</div></div>';
   const totDisp = sum(C.refs, 'valor'), totTr = C.tr.reduce((a, x) => a + x.cop, 0); { const kv = document.getElementById('inv-kpi-val'); if (kv) kv.textContent = ivsM(totDisp); const kt = document.getElementById('inv-kpi-tr'); if (kt) { kt.textContent = ivsM(totTr); const kl = document.getElementById('inv-kpi-tr-l'); if (kl) kl.textContent = 'En tránsito · TRM ' + ivsN(IVS.trmFijo || IVS.trm || 0) + ' × ' + ivsFac(); } }
@@ -20754,7 +20767,7 @@ function ivsPintar() {
     + porCanal.map(x => resRow(x.c, regB.filter(p => canalDe(p).includes(x.c)).length, ago.filter(a => a.canales.includes(x.c)), IVS.canal === x.c)).join('') + resRow(null, regB.length, ago, false) + '</tbody></table></div><div style="height:10px;"></div>';
   const par = (tit, val, nota, k, st) => '<label title="' + ivsE(nota) + '" style="display:flex;align-items:center;gap:6px;background:#fff;border:1.5px solid var(--bl);border-radius:8px;padding:3px 8px;cursor:text;"><span style="font-size:10px;font-weight:800;color:var(--bl);text-transform:uppercase;white-space:nowrap;">' + tit + '</span><input type="number" step="' + st + '" class="inp" style="width:84px;font-size:13px;font-weight:800;padding:1px 6px;" value="' + ivsE(val) + '" placeholder="auto" onchange="ivsSetParam(\'' + k + '\', this.value)"></label>';
   const th = (t, r) => '<th' + (r ? ' style="text-align:right;"' : '') + '>' + t + '</th>';
-  seg.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">${tile(ivsM(totDisp), 'Inventario DISPONIBLE · bodegas ' + IVS.bodegas.join(', '), 'var(--bl)')}${tile(ivsM(totTr), 'En tránsito (ordenado sin ingresar) · USD × ' + ivsFac() + ' × TRM', '#b45309')}${tile(ivsM(totDisp + totTr), 'Disponible + tránsito')}${tile(ago.length + '', 'Regulares agotados', ago.length ? '#991b1b' : '#16a34a')}<div style="display:flex;flex-direction:column;gap:6px;justify-content:center;"><span class="arte-mu" style="font-size:10.5px;">${ivsTrmTxt()}</span></div><div style="display:flex;flex-direction:column;gap:6px;justify-content:center;">${par('TRM', IVS.trmFijo || '', IVS.trm ? 'Aplica a todas las órdenes · vacío = la de cada OC / última registrada (' + ivsE(IVS.trm) + ')' : 'Aplica a todas las órdenes', 'trm', '0.01')}${par('Factor import.', IVS.factor, 'Multiplica el valor FOB en USD (flete, seguro, aranceles…)', 'factor', '0.01')}</div></div>
+  seg.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">${tile(ivsM(totDisp), 'Inventario DISPONIBLE · bodegas ' + IVS.bodegas.join(', '), 'var(--bl)')}${tile(ivsM(totTr), 'En tránsito (ordenado sin ingresar) · USD × ' + ivsFac() + ' × TRM', '#b45309')}${tile(ivsM(totDisp + totTr), 'Disponible + tránsito')}${tile(IVS._pvOk ? ivsM(C.refs.reduce((a, p) => a + p.pv, 0)) : 'Calculando…', 'Inventario DISPONIBLE a precio de venta (P1)' + (IVS._pvOk ? ' · activo ' + ivsM(reg.reduce((a, p) => a + p.pv, 0)) + ' · descontinuado ' + ivsM(des.reduce((a, p) => a + p.pv, 0)) + (C.refs.some(p => p.sinPv) ? ' · ' + C.refs.filter(p => p.sinPv).length + ' ref. sin precio' : '') : ''), '#15803d')}${tile(ago.length + '', 'Regulares agotados', ago.length ? '#991b1b' : '#16a34a')}<div style="display:flex;flex-direction:column;gap:6px;justify-content:center;"><span class="arte-mu" style="font-size:10.5px;">${ivsTrmTxt()}</span></div><div style="display:flex;flex-direction:column;gap:6px;justify-content:center;">${par('TRM', IVS.trmFijo || '', IVS.trm ? 'Aplica a todas las órdenes · vacío = la de cada OC / última registrada (' + ivsE(IVS.trm) + ')' : 'Aplica a todas las órdenes', 'trm', '0.01')}${par('Factor import.', IVS.factor, 'Multiplica el valor FOB en USD (flete, seguro, aranceles…)', 'factor', '0.01')}</div></div>
   ${ivsGrafCard()}
   ${ivsDCard()}
   ${ivsAveCard()}
