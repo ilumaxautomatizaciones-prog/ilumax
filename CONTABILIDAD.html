@@ -524,6 +524,7 @@ function icaAtajo(v) {
   ICA.desde = d; ICA.hasta = h; icaSel(true);
 }
 function icaHtml() {
+  if (!ICA.upInit) { ICA.upInit = true; setTimeout(icaUpCargar, 0); }
   if (!ICA.desde) { const h = new Date(Date.now() - 5 * 3600e3), m = Math.floor(h.getUTCMonth() / 2) * 2 - 2, y = m < 0 ? h.getUTCFullYear() - 1 : h.getUTCFullYear(), a = m < 0 ? m + 12 : m; ICA.desde = new Date(Date.UTC(y, a, 1)).toISOString().slice(0, 10); ICA.hasta = new Date(Date.UTC(y, a + 2, 0)).toISOString().slice(0, 10); }
   const sel = 'style="padding:7px;border:1px solid #cbd5e1;border-radius:8px"', D = ICA.D;
   let h = '<div class="card"><h2>🧾 Liquidación ICA</h2><div class="bar" style="flex-wrap:wrap;gap:10px;align-items:end">'
@@ -546,7 +547,7 @@ function icaHtml() {
   return h;
 }
 function icaMsg(t) { ICA.msg = t; const e = $('ica_msg'); if (e) e.textContent = t; }
-function icaSel(a) { if (!a) { ICA.desde = $('ica_d').value || ICA.desde; ICA.hasta = $('ica_h').value || ICA.hasta; } const hoy = infHoy(); if (ICA.hasta > hoy) ICA.hasta = hoy; if (ICA.desde > ICA.hasta) ICA.desde = ICA.hasta; ICA.D = null; ICA.msg = ''; pintar(); }
+function icaSel(a) { icaUpCargar(); if (!a) { ICA.desde = $('ica_d').value || ICA.desde; ICA.hasta = $('ica_h').value || ICA.hasta; } const hoy = infHoy(); if (ICA.hasta > hoy) ICA.hasta = hoy; if (ICA.desde > ICA.hasta) ICA.desde = ICA.hasta; ICA.D = null; ICA.msg = ''; pintar(); }
 async function icaCalcular() {
   const ps = icaMeses(); if (!ps.length) { icaMsg('Ese periodo todavía no empieza.'); return; }
   ICA.busy = true; pintar(); ICA.msg = '';
@@ -579,7 +580,7 @@ async function icaCalcular() {
     const A = {}; ICA_CONT.forEach(nit => { A[nit] = { bru: 0, dsc: 0, dev: 0 }; });
     au.filas.forEach(f => { const o = A[f[3]]; if (!o) return; if (/^4135/.test(f[1])) o.bru -= f[7]; else if (/^41751/.test(f[1])) o.dev += f[7]; else if (/^41752/.test(f[1])) o.dsc += f[7]; });
     ICA.SG = g.filas; ICA.src = { F, A, ps }; ICA.D = icaCalc(F, icaGastos(g.filas, ps), ps, A); ICA.vista = 'ciu';
-    ICA.msg = '✅ ' + F.length + ' filas de ventas, ' + g.filas.length + ' de descuentos confidenciales (' + g.lineas + ' movimientos de Siesa) y la contabilidad de Sodimac y Jerónimo Martins (' + au.lineas + ' movimientos).';
+    ICA.msg = '✅ ' + F.length + ' filas de ventas, ' + g.filas.length + ' de descuentos confidenciales (' + g.lineas + ' movimientos de Siesa) y la contabilidad de Sodimac y Jerónimo Martins (' + au.lineas + ' movimientos).' + (ICA.UP ? ' Descuentos confidenciales: se usó el informe de gastos por tercero subido' + (ICA.cmp && ICA.cmp.length ? ' (' + ICA.cmp.length + ' diferencias con Siesa en la pestaña «Diferencias vs Siesa»)' : ' (sin diferencias con Siesa)') + '.' : '');
   } catch (e) { if (String(e.message) !== 'auth') ICA.msg = 'No se pudo calcular: ' + e.message; }
   finally { ICA.busy = false; pintar(); }
 }
@@ -609,13 +610,17 @@ async function icaUpGasto(inp) {
       const k = per + '|' + cta + '|' + nit, v = parseFloat(r[iV]) || 0, o = m.get(k); if (o) o[6] += v; else m.set(k, [per, cta, String(iN >= 0 ? r[iN] : '').trim(), nit, String(iNT >= 0 ? r[iNT] : '').trim(), String(iC >= 0 ? r[iC] : '').trim() || 'SIN CIUDAD', v]);
     }
     const filas = [...m.values()].map(g => (g[6] = Math.round(g[6] * 100) / 100, g)); if (!filas.length) throw new Error('El archivo no trae filas de las cuentas 53053…');
+    icaMsg('Guardando el informe…'); const sv = await api('contabilidad-gastos-up', { accion: 'subir' }, { nombre: f.name, filas }); if (!sv || !sv.ok) throw new Error((sv && sv.error) || 'No se pudo guardar el informe');
     ICA.UP = { nombre: f.name, filas };
     if (ICA.src) { ICA.D = icaCalc(ICA.src.F, icaGastos(ICA.SG, ICA.src.ps), ICA.src.ps, ICA.src.A); const bt = g => g.filter(x => icaBog(x[5])).reduce((t, x) => t + x[6], 0); ICA.msg = '✅ Informe de gastos subido (' + filas.length + ' filas). Confidenciales Bogotá: ' + fm(Math.round(bt(ICA.D.G))) + ' (consulta de Siesa: ' + fm(Math.round(bt(ICA.SG || []))) + '). ' + (ICA.cmp && ICA.cmp.length ? ICA.cmp.length + ' diferencias en la pestaña «Diferencias vs Siesa».' : 'Sin diferencias con Siesa.'); if (ICA.cmp && ICA.cmp.length) ICA.vista = 'dif'; }
-    else ICA.msg = '✅ Informe de gastos subido (' + filas.length + ' filas). Pulsa «Calcular desde Siesa»: se usará este informe y se compararán las diferencias.';
+    else { ICA.msg = ''; pintar(); await icaCalcular(); return; }
   } catch (e) { ICA.msg = 'No pude leer el informe: ' + e.message; }
   pintar();
 }
-function icaUpQuitar() { ICA.UP = null; ICA.cmp = null; if (ICA.vista === 'dif') ICA.vista = 'ciu'; if (ICA.src) ICA.D = icaCalc(ICA.src.F, ICA.SG || [], ICA.src.ps, ICA.src.A); ICA.msg = 'Informe quitado: vuelve a usarse la consulta de Siesa.'; pintar(); }
+async function icaUpCargar() {
+  try { const ps = icaMeses(); if (!ps.length) return; const r = await api('contabilidad-gastos-up', { accion: 'leer', p1: ps[0].p, p2: ps[ps.length - 1].p }); const had = !!ICA.UP; ICA.UP = r && r.ok && r.filas.length ? { nombre: r.nombre || 'informe guardado', filas: r.filas } : null; if (had !== !!ICA.UP) pintar(); } catch (e) { }
+}
+async function icaUpQuitar() { try { const ps = [...new Set(ICA.UP.filas.map(g => g[0]))].sort(); await api('contabilidad-gastos-up', { accion: 'quitar', p1: ps[0], p2: ps[ps.length - 1] }); } catch (e) { if (String(e.message) !== 'auth') { ICA.msg = 'No se pudo quitar: ' + e.message; pintar(); } return; } ICA.UP = null; ICA.cmp = null; if (ICA.vista === 'dif') ICA.vista = 'ciu'; if (ICA.src) ICA.D = icaCalc(ICA.src.F, ICA.SG || [], ICA.src.ps, ICA.src.A); ICA.msg = 'Informe quitado: vuelve a usarse la consulta de Siesa.'; pintar(); }
 function icaCalc(F, G, ps, A) {
   const ciu = new Map(), get = c => { let o = ciu.get(c); if (!o) { o = { ciu: c, bru: 0, dsc: 0, dev: 0, conf: 0, mb: 0, md: 0, mv: 0 }; ciu.set(c, o); } return o; };
   const aj = ICA_AJ.map(a => ({ nit: a.nit, n: a.n, bru: 0, dsc: 0, dev: 0 })), z = () => ({ bru: 0, dsc: 0, dev: 0 }), X = { bB: z(), bA: z(), J: z(), C: z(), S: { all: z(), bB: z(), bA: z() } }, JB = z();
