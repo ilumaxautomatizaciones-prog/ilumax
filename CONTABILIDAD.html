@@ -633,32 +633,50 @@ function icaLlenar(wb, I) {
   // Cuenta 4 (Estado de resultados integral · NIIF)
   if (I.c4) {
     const ps = I.ps, mk = p => { const m = new Map(); (I.c4 || []).forEach(f => { if (f[3] === p && !/^421020/.test(f[0])) m.set(f[0], (m.get(f[0]) || 0) + f[2]); }); (I.g || []).forEach(g => { if (g[0] === p) m.set(g[1], (m.get(g[1]) || 0) + g[6]); }); return m; };
-    const maps = [mk(ps[0].p), ps[1] ? mk(ps[1].p) : new Map()], rows = [];
-    for (let r = 11; r <= 90; r++) { const a = C4.getCell('A' + r).value, code = a == null ? '' : String(a).trim(); if (/^\d+$/.test(code)) rows.push({ r, code }); }
-    const leaf = rows.filter(x => x.code.length >= 8), leafCodes = new Set(leaf.map(x => x.code));
-    rows.forEach((x, i) => {
-      [['G', 0], ['H', 1]].forEach(([c, k]) => {
+    const maps = [mk(ps[0].p), ps[1] ? mk(ps[1].p) : new Map()];
+    const dsc = new Map(); (I.c4 || []).forEach(f => dsc.set(f[0], f[1])); (I.g || []).forEach(g => { if (!dsc.has(g[1])) dsc.set(g[1], g[2]); });
+    // 1) Filas de la plantilla (con su estilo) y cuentas con movimiento que la plantilla no trae
+    const COLS = 'ABCDEFGHIJKLMN'.split(''), cl = o => JSON.parse(JSON.stringify(o || {})), T = [];
+    for (let r = 13; r <= 90; r++) { const a = C4.getCell('A' + r).value, code = a == null ? '' : String(a).trim(); if (/^\d+$/.test(code)) { const x = { r, code, A: C4.getCell('A' + r).value, B: C4.getCell('B' + r).value, st: {} }; COLS.forEach(c => { x.st[c] = cl(C4.getCell(c + r).style); }); const kv = C4.getCell('K' + r).value; x.K = kv && kv.formula ? kv.formula : null; T.push(x); } }
+    const stOf = r => (T.find(x => x.r === r) || T[0]).st, STL = { 1: stOf(13), 2: stOf(14), 4: stOf(22), 6: stOf(19), 8: stOf(20) }, IND = { 1: 15, 2: 16, 4: 17, 6: 18, 8: 18 };
+    const known = new Set(T.map(x => x.code)), L2 = T.map(x => ({ code: x.code, old: x }));
+    const extra = [...new Set(maps.flatMap(m => [...m.entries()].filter(([acc, val]) => !known.has(acc) && Math.abs(val) >= 1).map(([acc]) => acc)))].sort();
+    const cpl = (a, b) => { let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++; return i; };
+    const ins = (code, desc) => {
+      let bi = -1, bc = -1; L2.forEach((x, i) => { const c = cpl(x.code, code) + (code.startsWith(x.code) ? 0.5 : 0); if (c >= bc) { bc = c; bi = i; } });
+      const b = L2[bi]; let j = bi + 1; while (j < L2.length && L2[j].code.startsWith(b.code) && L2[j].code.length > b.code.length) j++;
+      let pos = j;
+      if (code.startsWith(b.code)) for (let q = bi + 1; q < j; q++) if (L2[q].code.length === code.length && L2[q].code > code) { pos = q; break; }
+      L2.splice(pos, 0, { code, desc });
+    };
+    extra.forEach(acc => { const d0 = String(dsc.get(acc) || '').trim(); [1, 2, 4, 6].forEach(n => { if (n < acc.length && !L2.some(x => x.code === acc.slice(0, n))) ins(acc.slice(0, n), d0); }); ins(acc, d0); });
+    // 2) Se reescribe la tabla desde la fila 13 con todas las filas en su lugar (las filas nuevas se insertan en orden de cuenta)
+    const nr = new Map(); L2.forEach((x, i) => { if (x.old) nr.set(x.old.r, 13 + i); });
+    const mapF = f => String(f).replace(/\bI(\d+)\b/g, (m0, n) => 'I' + (nr.get(+n) || n));
+    const end = 13 + L2.length - 1, clearTo = Math.max(end, 90);
+    for (let r = 13; r <= clearTo; r++) COLS.forEach(c => { C4.getCell(c + r).value = null; });
+    const leafs = new Set(L2.filter(x => x.code.length >= 8).map(x => x.code));
+    L2.forEach((x, i) => {
+      const r = 13 + i, sa = x.old ? x.old.st : STL[x.code.length] || STL[8];
+      COLS.forEach(c => { C4.getCell(c + r).style = cl(sa[c]); });
+      C4.getCell('A' + r).value = x.old ? x.old.A : x.code.padEnd(20); C4.getCell('B' + r).value = x.old ? x.old.B : ' '.repeat(IND[x.code.length] || 18) + String(x.desc || '').padEnd(40);
+      const gh = [0, 1].map(k => {
         let s = 0;
         if (x.code.length >= 8) s = maps[k].get(x.code) || 0;
-        else {
-          for (let q = i + 1; q < rows.length && rows[q].code.length > x.code.length; q++) if (rows[q].code.length >= 8) s += maps[k].get(rows[q].code) || 0;
-          maps[k].forEach((val, acc) => { if (!leafCodes.has(acc) && (acc.startsWith(x.code) || (/^5305/.test(acc) && ['417520', '4175', '41', '4'].includes(x.code)))) s += val; });
-        }
-        C4.getCell(c + x.r).value = r2(s);
+        else for (let q = i + 1; q < L2.length && L2[q].code.length > x.code.length; q++) if (L2[q].code.length >= 8) s += maps[k].get(L2[q].code) || 0;
+        return r2(s);
       });
+      C4.getCell('G' + r).value = gh[0]; C4.getCell('H' + r).value = gh[1]; C4.getCell('I' + r).value = { formula: '+G' + r + '+H' + r, result: r2(gh[0] + gh[1]) };
+      if (x.old && x.old.K) C4.getCell('K' + r).value = { formula: mapF(x.old.K) };
     });
-    const dsc = new Map(); (I.c4 || []).forEach(f => dsc.set(f[0], f[1])); (I.g || []).forEach(g => { if (!dsc.has(g[1])) dsc.set(g[1], g[2]); });
-    const extra = [...new Set(maps.flatMap(m => [...m.entries()].filter(([acc, val]) => !leafCodes.has(acc) && Math.abs(val) >= 1).map(([acc]) => acc)))].sort();
-    if (extra.length) {
-      // Cuentas con movimiento que la plantilla no trae: van debajo (filas 64+, sin mover las filas que usa LIQUIDACION) y ya están sumadas en los totales de arriba.
-      const stL = {}; ['A', 'B', 'G', 'H', 'I'].forEach(c => { stL[c] = C4.getCell(c + '59').style; });
-      C4.getCell('B63').value = 'Cuentas con movimiento que no tienen fila en la plantilla (ya incluidas en los totales de arriba)'; C4.getCell('B63').style = stL.B;
-      extra.forEach((acc, i) => { const r = 64 + i, g0 = r2(maps[0].get(acc) || 0), h0 = r2(maps[1].get(acc) || 0);
-        C4.getCell('A' + r).value = acc; C4.getCell('B' + r).value = String(dsc.get(acc) || '').trim(); C4.getCell('G' + r).value = g0; C4.getCell('H' + r).value = h0;
-        C4.getCell('I' + r).value = { formula: '+G' + r + '+H' + r, result: r2(g0 + h0) };
-        ['A', 'B', 'G', 'H', 'I'].forEach(c => { C4.getCell(c + r).style = stL[c]; }); });
-      aviso.sinFila = extra.map(acc => acc + ' ' + Math.round((maps[0].get(acc) || 0) + (maps[1].get(acc) || 0)));
-    }
+    // 3) Fórmulas de LIQUIDACION que apuntan a Cuenta 4 (las filas se corrieron al insertar)
+    const rowOf = code => { const i = L2.findIndex(x => x.code === code); return i < 0 ? null : 13 + i; }, setL = (a, f) => { L.getCell(a).value = { formula: f }; };
+    const ref = (a, col, code, sg, extraF) => { const r = rowOf(code); if (r) setL(a, (sg || '') + "'Cuenta 4'!" + col + r + (extraF || '')); };
+    if (rowOf('4135')) setL('F16', "(-'Cuenta 4'!K" + rowOf('4135') + ')-C16');
+    ref('G22', 'I', '420510', '-'); ref('G23', 'I', '421005', '-'); ref('G26', 'I', '4220', '-'); ref('G27', 'I', '4235', '-'); ref('G29', 'I', '4250', '-'); ref('G33', 'I', '4295', '-');
+    setL('G30', "+'Cuenta 4'!I" + (end + 3)); ref('F47', 'K', '41752105', '', '-C47'); ref('F52', 'I', '417510', '', '-C52');
+    if (rowOf('413538')) setL('F18', "(-'Cuenta 4'!I" + rowOf('413538') + ')-C18');
+    if (extra.length) aviso.sinFila = extra.map(acc => acc + ' ' + Math.round((maps[0].get(acc) || 0) + (maps[1].get(acc) || 0)));
     const f = p => p.slice(0, 4) + '/' + p.slice(4); C4.getCell('G10').value = f(ps[0].p) + '-' + f(ps[0].p); C4.getCell('H10').value = ps[1] ? f(ps[1].p) + '-' + f(ps[1].p) : null;
     C4.getCell('I9').value = ps[1] ? 'TOTAL BIMESTRE ' : 'TOTAL MES ';
   }
@@ -681,7 +699,7 @@ async function icaExcel() {
       v: { bruB: X.bB.bru, bruA: X.bA.bru, dscB: X.bB.dsc, dscA: X.bA.dsc, devB: X.bB.dev, devA: X.bA.dev, conf: L.conf, confTot: D.confTot }, J: X.J, C: X.C, S: X.S });
     const out = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'LIQ_IMPUESTO_ICA_' + texto + '_' + D.ps[0].p.slice(0, 4) + '.xlsx'; a.click();
     const dc = D.c4.filter(f => /^421020/.test(f[0])).reduce((t, f) => t + f[2], 0);
-    ICA.msg = '✅ Excel descargado.' + (Math.abs(dc) >= 1 ? ' Diferencia en cambio (42102005, ' + fm(Math.round(dc)) + ') está en Siesa pero no se incluye, igual que en tu Cuenta 4 NIIF.' : '') + (av.sinFila.length ? ' Cuentas sin fila en la plantilla, agregadas al final de la hoja Cuenta 4 (filas 64 en adelante) y ya sumadas en los totales: ' + av.sinFila.join(', ') + '.' : '') + ' La hoja Retencionenlafuente lleva lo contabilizado en Siesa (13551821): cámbialo por el valor enviado por cada cliente si difiere.';
+    ICA.msg = '✅ Excel descargado.' + (Math.abs(dc) >= 1 ? ' Diferencia en cambio (42102005, ' + fm(Math.round(dc)) + ') está en Siesa pero no se incluye, igual que en tu Cuenta 4 NIIF.' : '') + (av.sinFila.length ? ' Cuentas que la plantilla no traía, insertadas en su lugar en la hoja Cuenta 4 y sumadas en los totales: ' + av.sinFila.join(', ') + '.' : '') + ' La hoja Retencionenlafuente lleva lo contabilizado en Siesa (13551821): cámbialo por el valor enviado por cada cliente si difiere.';
   } catch (e) { if (String(e.message) !== 'auth') ICA.msg = 'No se pudo armar el Excel: ' + e.message; }
   pintar();
 }
