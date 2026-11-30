@@ -18374,6 +18374,7 @@ async function ocpAplicarPIaOC(directo){
       cbm: plan.cbm.map(c=>({id:c.id, ref:c.ref, cbm:c.de}))};
     try{ await ocpGuardar(true); }catch(e){ OCP.d.pi.respaldo_oc = null; if(typeof toast==='function') toast('No pude guardar el respaldo de la OC, no se aplicó nada','er'); return; }
   } else if(!OCP.d.pi.respaldo_oc.cbm) OCP.d.pi.respaldo_oc.cbm = plan.cbm.map(c=>({id:c.id, ref:c.ref, cbm:c.de}));
+  OCP.d.pi.nov_previas = ocpNovConPrevias(); // las diferencias de la PI quedan guardadas para el histórico aunque la OC ya se haya actualizado
   const refsQF = new Set([...plan.qty, ...plan.fob].map(x=>x.ref));
   for(const f of (OCP.d.pi.filas||[]).filter(f=>refsQF.has(f.ref))){
     const its = (REABAST.ocItems[o.id]||[]).filter(it=>ocpNormRef(it.referencia)===f.ref);
@@ -18413,6 +18414,12 @@ async function ocpDeshacerAplicarPI(){
   if(typeof toast==='function') toast(`OC restaurada: ${n} ítem(s) volvieron a su valor anterior`+(fallas.length?` · revisar: ${fallas.join(', ')}`:''), fallas.length?'wa':'ok');
   ocpRefrescarPI();
 }
+function ocpNovConPrevias(){
+  const a = ocpNovedadesDePI(), prev = (OCP.d.pi.nov_previas||[]), k = n=>n.ref+'|'+n.campo, vis = new Set(a.map(k));
+  return a.concat(prev.filter(n=>!vis.has(k(n))));
+}
+// Al aceptar las diferencias de la PI, la OC (cantidad y precio FOB) y el CBM se actualizan solos
+async function ocpAceptarYAplicar(){ if(ocpPlanAceptar().hay) await ocpAplicarPIaOC(true); }
 function ocpNovedadesDePI(){
   const p = OCP.d.pi; const out = []; const motivo = 'Aceptado en la PI'; const nota = p.nota||'';
   const base = {etapa:'pi_confirmada', etapa_nombre:'Confirmar PI', origen:'PI '+(p.pi_no||p.original_nombre||''), motivo, nota};
@@ -18500,7 +18507,8 @@ async function ocpConfirmar(){
     extra.adjunto_url = OCP.d.envio.pdf_url || null;
     extra.comentario_extra = OCP.d.envio.enviado_por_erp ? `OCI enviada desde el ERP a ${OCP.d.envio.enviado_a}${OCP.d.envio.enviado_cc?' (CC '+OCP.d.envio.enviado_cc+')':''} con el PDF adjunto.` : `OCI enviada por fuera del ERP a ${(document.getElementById('ocp-para')||{}).value || OCP.prov.correo || 'proveedor'}.`;
   } else {
-    const p = OCP.d.pi; const dif = ocpNovedadesDePI().length;
+    if(ocpPlanAceptar().hay) await ocpAplicarPIaOC(true); // si quedó algo de la PI sin pasar a la OC, se actualiza automáticamente al confirmar
+    const p = OCP.d.pi; const dif = ocpNovConPrevias().length;
     extra.adjunto_url = p.sellado_url;
     extra.comentario_extra = `PI ${p.pi_no||p.original_nombre} confirmada y sellada · Total US$ ${ocpNum(p.total)}${dif?' · '+dif+' cambio(s) del proveedor registrados en el histórico':' · coincide con la OC'} · Lead time confirmado por el proveedor: ${p.lead_time} d.`;
     // el lead time confirmado manda sobre los 45 d estándar: se guarda en la etapa de producción
@@ -18508,7 +18516,7 @@ async function ocpConfirmar(){
       if(prod && lt>0 && Number(prod.dias_esperado)!==lt){ const ant = Number(prod.dias_esperado)||null; await sbReabast.patch('oc_etapas','id=eq.'+prod.id,{dias_esperado:lt}); prod.dias_esperado = lt;
         ocnAgregar(ocId, [{tipo:'demora', campo:'Lead time de producción', antes: ant?ant+' d':'', despues: lt+' d', motivo:'Lead time confirmado por el proveedor en la PI', origen:'Confirmar PI'}]).catch(()=>{}); } }
     catch(e){ if(typeof toast==='function') toast('No se pudo guardar el lead time: '+e.message,'er'); return; }
-    try{ await ocnAgregar(ocId, ocpNovedadesDePI()); }catch(e){ if(typeof toast==='function') toast('No se pudo guardar el histórico de cambios: '+e.message,'er'); return; }
+    try{ await ocnAgregar(ocId, ocpNovConPrevias()); }catch(e){ if(typeof toast==='function') toast('No se pudo guardar el histórico de cambios: '+e.message,'er'); return; }
   }
   ocpLog('completada', extra.comentario_extra);
   try{ await ocpGuardar(); }catch(e){ return; }
