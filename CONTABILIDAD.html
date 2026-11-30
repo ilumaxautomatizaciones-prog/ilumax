@@ -508,6 +508,7 @@ function pintar() {
 
 /* ===== Liquidación ICA (ventas Bogotá + descuentos confidenciales de Siesa) ===== */
 const ICA = { desde: '', hasta: '', tarifa: 11.04, busy: false, msg: '', D: null, vista: 'ciu', auto: false };
+const ICA_CONT = ['800242106', '900480569']; // Sodimac y Jerónimo Martins: los valores salen de la contabilidad (módulo financiero de Siesa), no del informe de ventas
 const ICA_AJ = [{ nit: '900480569', n: 'JERONIMO MARTINS COLOMBIA' }, { nit: '800242106', n: 'SODIMAC COLOMBIA' }, { nit: '860007336', n: 'COLSUBSIDIO (solo Madrid)', ci: ['Madrid'] }, { nit: '830069115', n: 'RIZOMA EU' }];
 const icaBog = c => /^BOGOT/i.test(c || '');
 function icaAlin() { const d = ICA.desde, h = ICA.hasta, hoy = infHoy(); if (d.slice(8) !== '01') return false; const ult = new Date(Date.UTC(+h.slice(0, 4), +h.slice(5, 7), 0)).toISOString().slice(0, 10); return h === ult || (h >= hoy && h.slice(0, 7) === hoy.slice(0, 7)); }
@@ -532,7 +533,7 @@ function icaHtml() {
     + '<label class="n">Tarifa (por mil)<br><input id="ica_t" type="number" step="0.01" value="' + ICA.tarifa + '" onchange="ICA.tarifa=parseFloat(this.value)||0;pintar()" style="width:90px;padding:7px;border:1px solid #cbd5e1;border-radius:8px"></label>'
     + '<button class="btn" ' + (ICA.busy ? 'disabled' : '') + ' onclick="icaCalcular()">' + (ICA.busy ? '⏳ Consultando…' : '🔄 Calcular desde Siesa') + '</button>' + (D ? '<button class="btn g" onclick="icaExcel()">⬇ Descargar Excel</button>' : '') + '</div>'
     + '<div class="n" id="ica_msg" style="padding:8px 14px">' + esc(ICA.msg) + '</div>'
-    + '<div class="n" style="padding:0 14px 12px;color:#64748b">Con meses completos, las ventas salen del <b>informe de ventas por cliente</b> guardado (el mes debe estar actualizado allí); con un rango parcial se consultan directo en Siesa. La Cuenta 4 y las retenciones del Excel se leen por mes contable (máximo 2 meses). Los <b>descuentos confidenciales</b> se leen de Siesa (cuentas 53053505, 10, 15, 30, 55, 36, 37, 56 y 70, solo documentos aprobados) por tercero y su ciudad. «Ajuste de conciliación»: lo que Jerónimo Martins, Sodimac, Colsubsidio (Madrid) y Rizoma vendieron <i>fuera</i> de Bogotá se suma a Bogotá y se resta de su ciudad.</div></div>';
+    + '<div class="n" style="padding:0 14px 12px;color:#64748b">Con meses completos, las ventas salen del <b>informe de ventas por cliente</b> guardado (el mes debe estar actualizado allí); con un rango parcial se consultan directo en Siesa. La Cuenta 4 y las retenciones del Excel se leen por mes contable (máximo 2 meses). <b>Sodimac y Jerónimo Martins</b> salen de la contabilidad (módulo financiero de Siesa: cuentas 4135 ventas, 41751 devoluciones y 41752 descuentos por tercero); de ellos solo se le resta lo de Bogotá, que sale del informe. Los <b>descuentos confidenciales</b> se leen de Siesa (cuentas 53053505, 10, 15, 30, 55, 36, 37, 56 y 70, solo documentos aprobados) por tercero y su ciudad. «Ajuste de conciliación»: lo que Jerónimo Martins, Sodimac, Colsubsidio (Madrid) y Rizoma vendieron <i>fuera</i> de Bogotá se suma a Bogotá y se resta de su ciudad.</div></div>';
   if (D) {
     const L = D.liq, row = (t, v, b) => '<tr' + (b ? ' style="font-weight:800;background:#f1f5f9"' : '') + '><td>' + t + '</td><td style="text-align:right">' + fm(v) + '</td></tr>';
     h += '<div class="card"><h2>Declaración Bogotá · ' + esc(D.rango) + '</h2><div class="tw"><table><tr><th>Concepto</th><th style="text-align:right">Valor</th></tr>'
@@ -571,24 +572,36 @@ async function icaCalcular() {
     icaMsg('Siesa: descuentos confidenciales por tercero…');
     const g = await api('contabilidad-ica', { accion: 'gastos', desde: ps[0].ini, hasta: ps[ps.length - 1].fin });
     if (!g || !g.ok) throw new Error((g && g.error) || 'Siesa no respondió');
-    ICA.D = icaCalc(F, g.filas, ps); ICA.vista = 'ciu';
-    ICA.msg = '✅ ' + F.length + ' filas de ventas y ' + g.filas.length + ' de descuentos confidenciales (' + g.lineas + ' movimientos de Siesa).';
+    icaMsg('Siesa (módulo financiero): ventas y devoluciones de Sodimac y Jerónimo Martins…');
+    let au = null; for (let t = 0; t < 2 && !(au && au.ok); t++) au = await api('contabilidad-ica', { accion: 'auxiliar', cuenta: '41', p1: ps[0].p, p2: ps[ps.length - 1].p });
+    if (!au || !au.ok) throw new Error((au && au.error) || 'Siesa no respondió (contabilidad de Sodimac / Jerónimo Martins)');
+    const A = {}; ICA_CONT.forEach(nit => { A[nit] = { bru: 0, dsc: 0, dev: 0 }; });
+    au.filas.forEach(f => { const o = A[f[3]]; if (!o) return; if (/^4135/.test(f[1])) o.bru -= f[7]; else if (/^41751/.test(f[1])) o.dev += f[7]; else if (/^41752/.test(f[1])) o.dsc += f[7]; });
+    ICA.D = icaCalc(F, g.filas, ps, A); ICA.vista = 'ciu';
+    ICA.msg = '✅ ' + F.length + ' filas de ventas, ' + g.filas.length + ' de descuentos confidenciales (' + g.lineas + ' movimientos de Siesa) y la contabilidad de Sodimac y Jerónimo Martins (' + au.lineas + ' movimientos).';
   } catch (e) { if (String(e.message) !== 'auth') ICA.msg = 'No se pudo calcular: ' + e.message; }
   finally { ICA.busy = false; pintar(); }
 }
-function icaCalc(F, G, ps) {
+function icaCalc(F, G, ps, A) {
   const ciu = new Map(), get = c => { let o = ciu.get(c); if (!o) { o = { ciu: c, bru: 0, dsc: 0, dev: 0, conf: 0, mb: 0, md: 0, mv: 0 }; ciu.set(c, o); } return o; };
-  const aj = ICA_AJ.map(a => ({ nit: a.nit, n: a.n, bru: 0, dsc: 0, dev: 0 })), z = () => ({ bru: 0, dsc: 0, dev: 0 }), X = { bB: z(), bA: z(), J: z(), C: z(), S: { all: z(), bB: z(), bA: z() } };
+  const aj = ICA_AJ.map(a => ({ nit: a.nit, n: a.n, bru: 0, dsc: 0, dev: 0 })), z = () => ({ bru: 0, dsc: 0, dev: 0 }), X = { bB: z(), bA: z(), J: z(), C: z(), S: { all: z(), bB: z(), bA: z() } }, JB = z();
   F.forEach(f => {
     const dev = /^VN/i.test(f[6]), o = get(f[3] || 'SIN CIUDAD'), b = dev ? 0 : f[11], d = dev ? 0 : f[8], v = dev ? -f[7] : 0;
     o.bru += b; o.dsc += d; o.dev += v;
     const as = /ASEO/i.test(f[5]), add = t => { t.bru += b; t.dsc += d; t.dev += v; };
     if (icaBog(f[3])) add(as ? X.bA : X.bB);
-    if (f[1] === '900480569' && !icaBog(f[3])) add(X.J);
+    if (f[1] === '900480569') add(icaBog(f[3]) ? JB : X.J);
     if (f[1] === '860007336' && f[3] === 'Madrid') add(X.C);
     if (f[1] === '800242106') { add(X.S.all); if (icaBog(f[3])) add(as ? X.S.bA : X.S.bB); }
     ICA_AJ.forEach((a, i) => { if (f[1] === a.nit && (!a.ci || a.ci.includes(f[3])) && !icaBog(f[3])) { aj[i].bru += b; aj[i].dsc += d; aj[i].dev += v; o.mb += b; o.md += d; o.mv += v; } });
   });
+  // Sodimac y Jerónimo Martins: el valor total sale de la contabilidad (Siesa, módulo financiero); a Jerónimo se le resta lo de Bogotá y a Sodimac se le resta lo de Bogotá en la hoja
+  if (A) {
+    const sa = A['800242106'], ja = A['900480569'], ia = ICA_AJ.findIndex(a => a.nit === '800242106'), ij = ICA_AJ.findIndex(a => a.nit === '900480569');
+    X.S.all = { bru: sa.bru, dsc: sa.dsc, dev: sa.dev }; X.J = { bru: ja.bru - JB.bru, dsc: ja.dsc - JB.dsc, dev: ja.dev - JB.dev };
+    aj[ia].bru = sa.bru - X.S.bB.bru - X.S.bA.bru; aj[ia].dsc = sa.dsc - X.S.bB.dsc - X.S.bA.dsc; aj[ia].dev = sa.dev - X.S.bB.dev - X.S.bA.dev;
+    aj[ij].bru = X.J.bru; aj[ij].dsc = X.J.dsc; aj[ij].dev = X.J.dev;
+  }
   G.forEach(g => { get(g[5] || 'SIN CIUDAD').conf += g[6]; });
   const sum = (A, k) => A.reduce((a, x) => a + x[k], 0), ajT = { bru: sum(aj, 'bru'), dsc: sum(aj, 'dsc'), dev: sum(aj, 'dev') };
   const rows = [...ciu.values()].map(o => {
