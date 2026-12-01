@@ -197,17 +197,44 @@ function pinOk() {
   cargar();
 }
 function pinSalir() { try { localStorage.removeItem('rv_pin'); } catch (e) {} location.reload(); }
-const DIA = { on: false };
+const DIA = { on: false, q: '', rg: null };
 function diaToggle() { DIA.on = !DIA.on; if (DIA.on && !DET.cargado) { cargarDet(LAST ? LAST.corte.slice(0, 7) : ''); return; } pintar(LAST); }
 const DSEM = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+const DIA_COLS = [
+  { k: 'dia', t: 'Día', v: r => r.k, date: 1, h: r => dmy(r.k) + ' <span style="color:#64748b">' + DSEM[new Date(r.k + 'T12:00:00').getDay()] + '</span>' },
+  { k: 'n', t: 'Facturas', v: r => r.n, num: 1, sum: 1 },
+  { k: 'v', t: 'Venta (sin IVA)', v: r => Math.round(r.v), num: 1, sum: 1, h: r => '<b>' + $(r.v) + '</b>' },
+  { k: 'tk', t: 'Ticket promedio', v: r => r.n ? Math.round(r.v / r.n) : 0, num: 1, h: r => $(r.n ? r.v / r.n : 0) }];
+function diaRows() {
+  const rg = DIA.rg, q = DIA.q || '', M = new Map();
+  DET.rows.forEach(x => { if (x[0] >= rg[0] && x[0] <= rg[1] && okF(x, q ? { q } : {})) { const o = M.get(x[0]) || { k: x[0], n: 0, v: 0 }; o.n++; o.v += x[5]; M.set(x[0], o); } });
+  return [...M.values()].sort((a, b) => a.k.localeCompare(b.k));
+}
+function diaPaint() {
+  if (!document.getElementById('hg_dia')) return;
+  const g = HGS.dia; g.rows = diaRows(); g.cols = DIA_COLS; g.attr = r => dr({ a: r.k, b: r.k, q: DIA.q || undefined }); HG = g; hgPaint();
+}
+function diaBuscar(v) { DIA.q = v; clearTimeout(window.__diaT); window.__diaT = setTimeout(diaPaint, 200); }
+function diaTodas() { abrirDr({ a: DIA.rg[0], b: DIA.rg[1], q: DIA.q || undefined }); }
+async function diaExcel() {
+  try {
+    await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+    HG = HGS.dia; const V = hgView(), cols = HG.cols.filter(c => !HG.hide.has(c.k)), wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Día a día');
+    ws.addRow(cols.map(c => c.t)); ws.getRow(1).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } }; });
+    V.forEach(r => { const w = ws.addRow(cols.map(c => hgV(c, r))); cols.forEach((c, i) => { if (c.num) w.getCell(i + 1).numFmt = '#,##0'; }); });
+    cols.forEach((c, i) => { ws.getColumn(i + 1).width = 18; }); ws.views = [{ state: 'frozen', ySplit: 1 }];
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'Venta_dia_a_dia_' + DIA.rg[0] + '_' + DIA.rg[1] + '.xlsx'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { alert('No se pudo generar el Excel: ' + e.message); }
+}
 function diaCard(rg, F) {
   if (!DIA.on) return '';
   if (!DET.cargado) return '<div class="warn">Cargando ventas por día…</div>';
-  const M = new Map(); DET.rows.forEach(x => { if (x[0] >= rg[0] && x[0] <= rg[1]) { const o = M.get(x[0]) || { n: 0, v: 0 }; o.n++; o.v += x[5]; M.set(x[0], o); } });
-  const L = [...M.keys()].sort(), tot = L.reduce((a, k) => a + M.get(k).v, 0), nf = L.reduce((a, k) => a + M.get(k).n, 0); let ac = 0;
-  const fila = k => { const o = M.get(k); ac += o.v; const w = DSEM[new Date(k + 'T12:00:00').getDay()]; return '<tr' + dr({ a: k, b: k }) + '><td style="text-align:left">' + dmy(k) + ' <span style="color:#64748b">' + w + '</span></td><td>' + o.n + '</td><td style="font-weight:700">' + $(o.v) + '</td><td>' + $(ac) + '</td><td>' + (tot ? Math.round(o.v / tot * 100) + '%' : '') + '</td></tr>'; };
-  return '<div class="card tw" style="margin-bottom:10px"><div style="font-weight:800;padding:10px 12px 0">📅 Venta día a día · ' + dmy(rg[0]) + ' al ' + dmy(rg[1]) + ' <span style="font-weight:400;font-size:12px;color:#64748b">· toca un día para ver sus facturas</span></div>'
-    + (L.length ? '<table><thead><tr><th style="text-align:left">Día</th><th>Facturas</th><th>Venta (sin IVA)</th><th>Acumulado</th><th>% del período</th></tr></thead><tbody>' + L.map(fila).join('') + '<tr class="tot"' + dr(F({})) + '><td style="text-align:left">Total</td><td>' + nf + '</td><td>' + $(tot) + '</td><td></td><td></td></tr></tbody></table>' : '<div class="hint" style="padding:12px">Sin ventas en este período.</div>') + '</div>';
+  DIA.rg = rg; setTimeout(diaPaint, 0);
+  return '<div class="card" style="margin-bottom:10px;padding:10px 12px"><div style="font-weight:800;margin-bottom:6px">📅 Venta día a día · ' + dmy(rg[0]) + ' al ' + dmy(rg[1]) + ' <span style="font-weight:400;font-size:12px;color:#64748b">· toca un día para ver sus facturas</span></div>'
+    + '<div class="bar"><input id="diaQ" placeholder="🔎 Buscar cliente, asesor, canal o documento…" value="' + esc(DIA.q || '') + '" oninput="diaBuscar(this.value)" style="min-width:260px">'
+    + '<button class="btn" onclick="hgCols(event,\'dia\')">▦ Columnas</button><button class="btn" onclick="hgLimpiar(\'dia\')">✖ Quitar filtros y orden</button><button class="btn" onclick="diaTodas()">🧾 Ver todas las facturas</button><button class="btn" onclick="diaExcel()">⬇ Excel de esta vista</button></div>'
+    + '<div class="card tw" id="hg_dia"></div></div>';
 }
 let LAST = null, RANGO = 'mes', ACC = null, CUST = null, MESEL = '';
 const qMes = () => MESEL ? '&mes=' + MESEL : '';
@@ -830,7 +857,7 @@ function pintarDet() {
 const GRPM = { 'ESPECIALIZADO': 'ESP', 'CANAL MIXTO': 'MIX', 'PROYECTOS': 'PRO', 'ONLINE': 'ONL', 'CANAL HOMECENTER': 'HOM', 'DISTRIBUIDOR': 'DIS' };
 const DR = { f: null, rows: null, q: '' };
 const nz = s => String(s == null ? '' : s).trim().toUpperCase();
-const okF = (x, f) => (!f.a || x[0] >= f.a) && (!f.b || x[0] <= f.b) && (!f.ase || nz(x[3]) === nz(f.ase)) && (!f.can || nz(x[4]) === nz(f.can)) && (!f.g || (f.g === 'OTR' ? !GRPM[nz(x[4])] : GRPM[nz(x[4])] === f.g)) && (!f.cli || nz(x[2]) === nz(f.cli));
+const okF = (x, f) => (!f.a || x[0] >= f.a) && (!f.b || x[0] <= f.b) && (!f.ase || nz(x[3]) === nz(f.ase)) && (!f.can || nz(x[4]) === nz(f.can)) && (!f.g || (f.g === 'OTR' ? !GRPM[nz(x[4])] : GRPM[nz(x[4])] === f.g)) && (!f.cli || nz(x[2]) === nz(f.cli)) && (!f.q || nz(x[2] + ' ' + x[1] + ' ' + x[3] + ' ' + x[4]).includes(nz(f.q)));
 async function abrirDr(f) {
   DR.f = f; DR.q = ''; DR.rows = null; document.getElementById('dmq').value = '';
   document.getElementById('dm').classList.add('on'); document.body.style.overflow = 'hidden';
@@ -1460,7 +1487,8 @@ function homVista(R) {
   });
 }
 /* ===== Rejilla tipo Excel (igual a la de Cartera): ordenar y filtrar desde el encabezado, elegir columnas ===== */
-const HG = { rows: [], cols: [], sort: null, f: {}, hide: new Set(), limit: 800 };
+const HGS = { hom: { id: 'hom', box: 'hg_hom', rows: [], cols: [], sort: null, f: {}, hide: new Set(), limit: 800 }, dia: { id: 'dia', box: 'hg_dia', rows: [], cols: [], sort: null, f: {}, hide: new Set(), limit: 800 } };
+let HG = HGS.hom;
 const hgNz = s => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
 const hgV = (c, r) => { const v = c.v(r); return v == null ? '' : v; };
 const hgFecha = v => v ? new Date(v + 'T12:00:00').toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
@@ -1483,33 +1511,33 @@ function hgView() {
     return true;
   }));
   if (g.sort) { const c = g.cols.find(x => x.k === g.sort.k), d = g.sort.dir; if (c) R = R.map((r, i) => [r, i]).sort((a, b) => { const x = hgV(c, a[0]), y = hgV(c, b[0]); let o; if (c.num) o = (x === '' ? -Infinity : Number(x)) - (y === '' ? -Infinity : Number(y)); else o = String(x).localeCompare(String(y), 'es', { numeric: true }); return (o || a[1] - b[1]) * (o ? d : 1); }).map(x => x[0]); }
-  else R = R.map((r, i) => [r, i]).sort((a, b) => (a[0].stock === b[0].stock ? 0 : a[0].stock === 'agotada' ? -1 : 1) || (a[0].inv - b[0].inv) || (a[1] - b[1])).map(x => x[0]);
+  else if (g.id === 'hom') R = R.map((r, i) => [r, i]).sort((a, b) => (a[0].stock === b[0].stock ? 0 : a[0].stock === 'agotada' ? -1 : 1) || (a[0].inv - b[0].inv) || (a[1] - b[1])).map(x => x[0]);
   return R;
 }
 const hgOn = f => f && (f.sel || (f.min !== '' && f.min != null) || (f.max !== '' && f.max != null));
 function hgPaint() {
-  const g = HG, box = document.getElementById('hg_hom'); if (!box) return; const V = hgView(), cols = g.cols.filter(c => !g.hide.has(c.k));
+  const g = HG, box = document.getElementById(g.box); if (!box) return; const V = hgView(), cols = g.cols.filter(c => !g.hide.has(c.k));
   const al = c => c.num ? 'right' : 'left';
-  const th = cols.map(c => { const s = g.sort && g.sort.k === c.k ? (g.sort.dir > 0 ? ' ▲' : ' ▼') : ''; return '<th class="xgh" style="text-align:' + al(c) + '"><span style="cursor:pointer" onclick="hgSort(\'' + c.k + '\')">' + esc(c.t) + s + '</span><button class="xgb' + (hgOn(g.f[c.k]) ? ' on' : '') + '" onclick="hgMenu(event,\'' + c.k + '\')">▾</button></th>'; }).join('');
-  const rows = V.slice(0, g.limit).map((r, i) => '<tr style="background:' + (i % 2 ? '#eff6ff' : '#fff') + '">' + cols.map(c => '<td style="text-align:' + al(c) + (c.mono ? ';font-family:monospace' : '') + (c.wrap ? ';white-space:normal;min-width:240px;max-width:460px' : '') + '">' + (c.h ? c.h(r) : esc(String(hgV(c, r)))) + '</td>').join('') + '</tr>').join('');
+  const th = cols.map(c => { const s = g.sort && g.sort.k === c.k ? (g.sort.dir > 0 ? ' ▲' : ' ▼') : ''; return '<th class="xgh" style="text-align:' + al(c) + '"><span style="cursor:pointer" onclick="hgSort(\'' + c.k + '\',\'' + g.id + '\')">' + esc(c.t) + s + '</span><button class="xgb' + (hgOn(g.f[c.k]) ? ' on' : '') + '" onclick="hgMenu(event,\'' + c.k + '\',\'' + g.id + '\')">▾</button></th>'; }).join('');
+  const rows = V.slice(0, g.limit).map((r, i) => '<tr' + (g.attr ? g.attr(r) : '') + ' style="background:' + (i % 2 ? '#eff6ff' : '#fff') + '">' + cols.map(c => '<td style="text-align:' + al(c) + (c.mono ? ';font-family:monospace' : '') + (c.wrap ? ';white-space:normal;min-width:240px;max-width:460px' : '') + '">' + (c.h ? c.h(r) : esc(String(hgV(c, r)))) + '</td>').join('') + '</tr>').join('');
   const tot = '<tr class="tot">' + cols.map((c, i) => '<td style="text-align:' + al(c) + '">' + (i === 0 ? V.length + ' filas' : c.sum ? V.reduce((s, r) => s + (Number(hgV(c, r)) || 0), 0).toLocaleString('es-CO') : '') + '</td>').join('') + '</tr>';
   box.innerHTML = '<table><thead><tr>' + th + '</tr></thead><tbody>' + (rows || '<tr><td colspan="' + cols.length + '" style="text-align:center;padding:20px;color:#64748b">Sin resultados</td></tr>') + '</tbody><tfoot>' + tot + '</tfoot></table>' + (V.length > g.limit ? '<div class="foot">Se muestran ' + g.limit + ' de ' + V.length + '; filtra para ver el resto (el Excel trae todas).</div>' : '');
-  const n = document.getElementById('homN'); if (n) n.textContent = V.length + ' referencias';
+  const n = g.id === 'hom' && document.getElementById('homN'); if (n) n.textContent = V.length + ' referencias';
 }
-function hgSort(k) { const g = HG; g.sort = !g.sort || g.sort.k !== k ? { k, dir: 1 } : g.sort.dir > 0 ? { k, dir: -1 } : null; hgPaint(); }
-function hgLimpiar() { HG.f = {}; HG.sort = null; hgPaint(); }
+function hgSort(k, id) { HG = HGS[id || 'hom']; const g = HG; g.sort = !g.sort || g.sort.k !== k ? { k, dir: 1 } : g.sort.dir > 0 ? { k, dir: -1 } : null; hgPaint(); }
+function hgLimpiar(id) { HG = HGS[id || 'hom']; HG.f = {}; HG.sort = null; hgPaint(); }
 function hgCerrar() { const m = document.getElementById('xgm'); if (m) m.remove(); }
 document.addEventListener('click', hgCerrar);
 function hgPos(d, ev) { const b = ev.currentTarget.getBoundingClientRect(); d.style.top = Math.max(8, Math.min(b.bottom + 4, innerHeight - 440)) + 'px'; d.style.left = Math.max(8, Math.min(b.left - 120, innerWidth - 280)) + 'px'; }
-function hgCols(ev) {
-  ev.stopPropagation(); hgCerrar(); const g = HG, d = document.createElement('div'); d.id = 'xgm'; d.className = 'xgm'; d.onclick = e => e.stopPropagation(); hgPos(d, ev);
+function hgCols(ev, id) {
+  HG = HGS[id || 'hom']; ev.stopPropagation(); hgCerrar(); const g = HG, d = document.createElement('div'); d.id = 'xgm'; d.className = 'xgm'; d.onclick = e => e.stopPropagation(); hgPos(d, ev);
   d.innerHTML = '<b>Columnas visibles</b><div class="li" style="max-height:300px">' + g.cols.map((c, i) => '<label><input type="checkbox" ' + (g.hide.has(c.k) ? '' : 'checked') + ' onchange="hgToggle(' + i + ',this.checked)"> ' + esc(c.t) + '</label>').join('') + '</div>';
   document.body.appendChild(d);
 }
 function hgToggle(i, on) { const g = HG, k = g.cols[i].k; if (on) g.hide.delete(k); else g.hide.add(k); hgPaint(); }
 let HGM = null;
-function hgMenu(ev, k) {
-  ev.stopPropagation(); hgCerrar(); const g = HG, c = g.cols.find(x => x.k === k), f = g.f[k] || {}, d = document.createElement('div'); d.id = 'xgm'; d.className = 'xgm'; d.onclick = e => e.stopPropagation(); hgPos(d, ev);
+function hgMenu(ev, k, id) {
+  HG = HGS[id || 'hom']; ev.stopPropagation(); hgCerrar(); const g = HG, c = g.cols.find(x => x.k === k), f = g.f[k] || {}, d = document.createElement('div'); d.id = 'xgm'; d.className = 'xgm'; d.onclick = e => e.stopPropagation(); hgPos(d, ev);
   const vals = c.num || c.date ? null : [...new Set(g.rows.map(r => String(hgV(c, r))))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true })).slice(0, 600);
   HGM = { k, vals };
   const num = c.num ? 'menor a mayor' : 'A → Z', num2 = c.num ? 'mayor a menor' : 'Z → A';
@@ -1540,7 +1568,7 @@ function pintarHom() {
   const cnt = re => R.filter(r => re.test(r.rep)).length;
   const sems = ['verde', 'amarillo', 'naranja', 'rojo', 'gris'].map(k => '<span onclick="HOM.sem=HOM.sem===\'' + k + '\'?\'\':\'' + k + '\';pintarHom()" style="cursor:pointer;margin-right:12px;font-size:12px;font-weight:' + (HOM.sem === k ? 800 : 600) + ';' + (HOM.sem === k ? 'text-decoration:underline' : '') + '">' + homDot(k) + HOM_SEM[k][1] + ' (' + ag.filter(r => r.sem === k).length + ')</span>').join('');
   const opt = (arr, cur) => arr.map(o => '<option value="' + o[0] + '"' + (cur === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('');
-  HG.rows = L; HG.cols = HOM_COLS;
+  HG = HGS.hom; HG.rows = L; HG.cols = HOM_COLS;
   el.innerHTML = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">'
     + chip('Agotados (inv. ≤ 0)', ag.length, 'agotados', '#dc2626') + chip('Próximos a agotarse (1-50)', px.length, 'proximos', '#ea580c') + chip('PULL', cnt(/pull/i), 'pull', '#1d4ed8') + chip('PUSH', cnt(/push/i), 'push', '#5b21b6') + chip('IN / OUT', cnt(/in.?out/i), 'inout', '#0f766e') + chip('Portafolio completo', R.length, 'todo', '#1e3a8a') + '</div>'
     + '<div class="card" style="padding:10px 14px;margin-bottom:12px"><div style="font-size:12px;font-weight:800;margin-bottom:6px">Agotados: cuándo llegan (' + ag.length + ' referencias · ' + agConLl.length + ' con fecha · ' + agSin + ' sin fecha · ' + agRojo + ' con más de 45 días o sin fecha)</div>' + sems + '</div>'
