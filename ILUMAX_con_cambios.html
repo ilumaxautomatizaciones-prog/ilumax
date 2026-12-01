@@ -11600,6 +11600,7 @@ async function cargarOC(){
   try{ await cbmAutoAplicar(); }catch(e){ console.warn('CBM auto:', e.message); }
   try{ await artepasosCargar(); }catch(e){}
   try{ await insppCargar(); }catch(e){}
+  try{ await ocibCargar(); }catch(e){}
   try{ await embCargar(); }catch(e){}
   try{ await refchkCargar(); }catch(e){}
 }
@@ -14476,7 +14477,7 @@ const SEG_COLS = [
   {id:'arte',       lbl:'Artes',             etapas:['arte_reimpresion_solicitada','arte_preprensa_corta','arte_solicitud_calidad','arte_revision_calidad','arte_diseno_elaborado','arte_aprobacion_calidad','arte_enviado_proveedor','arte_aprobado_proveedor','arte_preprensa_larga']},
   {id:'anticipo',   lbl:'Anticipo',          etapas:['anticipo_pagado'], usd:true},
   {id:'produccion', lbl:'Producción',        etapas:['produccion']},
-  {id:'inspeccion', lbl:'Inspección',        etapas:['inspeccion_calidad']},
+  {id:'inspeccion', lbl:'Checklist',         etapas:['inspeccion_calidad']},
   {id:'embarque',   lbl:'Embarque',          etapas:['embarque']},
   {id:'transito',   lbl:'Tránsito',          etapas:['transito_maritimo']},
   {id:'nacional',   lbl:'Nacionalización',   etapas:['nacionalizacion']},
@@ -15116,6 +15117,34 @@ const INSPP_DEF = [
   {n:1, t:'Abastecimiento envía a Calidad', area:'Abastecimiento', quien:['compras','abastecimiento'], dias:1, det:'Abastecimiento envía a Calidad lo de la inspección del proveedor (reporte de inspección, fotos y empaque) para su revisión.'},
   {n:2, t:'Calidad responde', area:'Calidad', quien:['calidad'], dias:2, det:'Calidad revisa y responde: aprueba el despacho o pide correcciones al proveedor. Con este paso la referencia queda inspeccionada.'}
 ];
+const INSPP_RES = [['Cumple','#bbf7d0','#14532d'],['No Cumple','#fecaca','#7f1d1d'],['No Aplica','#ffffff','#0f172a'],['No especifica','#fde68a','#78350f'],['Información incompleta','#ffffff','#0f172a'],['Imágenes en baja resolución','#6b7280','#ffffff'],['Pendiente por recibir','#ffffff','#0f172a'],['Aprobado','#bfdbfe','#1e3a8a']];
+function insppResSel(o, it, ix, dis){
+  const d = insppDe(o.id,it), v = d.res || '', c = INSPP_RES.find(x=>x[0]===v) || ['','#fff','#0f172a'];
+  return `<select ${dis?'disabled':''} style="font-size:11.5px;font-weight:700;border:1px solid var(--b2);border-radius:6px;padding:3px 4px;max-width:170px;background:${c[1]};color:${c[2]};" onchange="insppResultado('${o.id}',${ix},this.value)" title="${v&&d[2]?reabastEsc((d[2].q||'')+' · '+new Date(d[2].t).toLocaleDateString('es-CO')):'Respuesta de Calidad'}"><option value="">— elegir —</option>${INSPP_RES.map(x=>`<option value="${reabastEsc(x[0])}" ${v===x[0]?'selected':''} style="background:${x[1]};color:${x[2]};">${reabastEsc(x[0])}</option>`).join('')}</select>`;
+}
+// Cualquier respuesta distinta de «Pendiente por recibir» cuenta como que Calidad respondió (paso 2)
+async function insppResultado(ocId, ix, val){
+  const it = (REABAST.ocItems[ocId]||[])[ix]; if(!it) return;
+  const k = refchkKey(it), quien = (CU && CU.nombre) || '', t = new Date().toISOString(), resp = !!val && val!=='Pendiente por recibir', n = INSPP_DEF.length;
+  const aplicar = d => { d[ocId] = d[ocId]||{}; const r = d[ocId][k] = d[ocId][k]||{}; if(val) r.res = val; else delete r.res; if(resp){ if(!r[n]) r[n] = {t, q:quien}; } else delete r[n]; };
+  aplicar(INSPP.datos); reabastPintar();
+  try{
+    let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_insp_pasos'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
+    aplicar(remoto); INSPP.datos = remoto;
+    await sb.upsert('configuracion', {clave:'oc_insp_pasos', valor:JSON.stringify(remoto), tipo:'json'}, 'clave');
+  }catch(e){ if(typeof toast==='function') toast('No se pudo guardar la respuesta: '+e.message,'er'); return; }
+  await insppSincEtapa(ocId);
+}
+// Inspección en bodega por OC: {ocId:{t:fecha ISO, q:quién}} en configuracion.oc_insp_bodega
+const OCIB = { cargado:false, m:{} };
+async function ocibCargar(){ OCIB.cargado = true; try{ const r = await sb.get('configuracion','clave=eq.oc_insp_bodega'); OCIB.m = (r && r[0] && r[0].valor) ? (JSON.parse(r[0].valor)||{}) : {}; }catch(e){ console.warn('Inspección en bodega:', e.message); } }
+async function ocibGuardar(ocId, on, fecha){
+  const quien = (CU && CU.nombre) || '', f = fecha ? new Date(fecha+'T12:00:00').toISOString() : new Date().toISOString();
+  const aplicar = m => { if(on) m[ocId] = {t:f, q:quien}; else delete m[ocId]; };
+  let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_insp_bodega'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
+  aplicar(remoto); OCIB.m = remoto; OCIB.cargado = true;
+  await sb.upsert('configuracion', {clave:'oc_insp_bodega', valor:JSON.stringify(remoto), tipo:'json'}, 'clave');
+}
 async function insppCargar(){
   try{ const r = await sb.get('configuracion','clave=eq.oc_insp_pasos'); INSPP.datos = (r && r[0] && r[0].valor) ? (JSON.parse(r[0].valor)||{}) : {}; }
   catch(e){ console.warn('Inspección por referencia:', e.message); }
@@ -15163,7 +15192,7 @@ async function insppMarcar(ocId, ix, n, on, ev, fechaManual){
   if(ev) ev.stopPropagation();
   const it = (REABAST.ocItems[ocId]||[])[ix]; if(!it) return;
   const k = refchkKey(it), quien = (CU && CU.nombre) || '', t = fechaManual ? new Date(fechaManual).toISOString() : new Date().toISOString();
-  const aplicar = d => { d[ocId] = d[ocId]||{}; d[ocId][k] = d[ocId][k]||{}; if(on) d[ocId][k][n] = {t, q:quien}; else for(let i=n;i<=INSPP_DEF.length;i++) delete d[ocId][k][i]; };
+  const aplicar = d => { d[ocId] = d[ocId]||{}; d[ocId][k] = d[ocId][k]||{}; if(on) d[ocId][k][n] = {t, q:quien}; else { for(let i=n;i<=INSPP_DEF.length;i++) delete d[ocId][k][i]; delete d[ocId][k].res; } };
   aplicar(INSPP.datos); reabastPintar();
   try{
     let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_insp_pasos'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
@@ -16616,7 +16645,7 @@ function comprasPintar(){
   el.innerHTML = `<div style="padding:14px;">
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
       <div style="font-weight:800;font-size:16px;">🛒 Módulo de compras</div>
-      <div style="display:inline-flex;border:1px solid var(--b2);border-radius:8px;overflow:hidden;flex-wrap:wrap;">${bt('ordenes','📝 Órdenes')}${bt('pi','📑 PI')}${bt('artes','🎨 Artes')}${bt('anticipos','💸 Anticipos')}${bt('produccion','🏭 Producción')}${bt('inspeccion','🔍 Inspección')}${bt('embarque','🚢 Embarque')}${bt('trading','🏷️ Factura trading')}</div>
+      <div style="display:inline-flex;border:1px solid var(--b2);border-radius:8px;overflow:hidden;flex-wrap:wrap;">${bt('ordenes','📝 Órdenes')}${bt('pi','📑 PI')}${bt('artes','🎨 Artes')}${bt('anticipos','💸 Anticipos')}${bt('produccion','🏭 Producción')}${bt('inspeccion','🔍 Checklist')}${bt('embarque','🚢 Embarque')}${bt('trading','🏷️ Factura trading')}</div>
       <input class="inp" id="comp-q" placeholder="🔎 Buscar OC, proveedor o referencia…" value="${E(COMP.q)}" style="flex:1;min-width:220px;max-width:380px;" oninput="COMP.q=this.value;clearTimeout(COMP._t);COMP._t=setTimeout(()=>{comprasPintar();const i=document.getElementById('comp-q');if(i){i.focus();i.setSelectionRange(i.value.length,i.value.length);}},300)">
       ${reabastEsAdmin()?'<button class="btn btn-bl btn-sm" onclick="abrirModalOC()">+ Nueva OC</button>':''}
       ${comprasFiltroUI()}
@@ -16657,12 +16686,12 @@ function comprasTabOrdenes(L){
   const cant = o=>(REABAST.ocItems[o.id]||[]).filter(i=>comprasItemOk(o,i)).reduce((a,i)=>a+(Number(i.cantidad)||0),0);
   L = comprasOrdenar('ordenes', L, {oc:o=>ocNumKeyC(o), prov:o=>o.proveedor||'', fecha:o=>o.fecha_orden?+new Date(o.fecha_orden):0, items:o=>(REABAST.ocItems[o.id]||[]).length, cant, oci:o=>comprasStKey(comprasEtapa(o,'oc_creada')), pi:o=>comprasStKey(comprasEtapa(o,'pi_confirmada')), ant:o=>comprasStKey(comprasEtapa(o,'anticipo_pagado'))});
   const T = (k,l,n)=>comprasTh('ordenes',k,l,n);
-  return `<div class="tw"><table style="font-size:12px;"><thead><tr>${T('oc','OC')}${T('prov','Proveedor')}${T('fecha','Fecha')}${T('items','Ítems',1)}${T('cant','Cantidad',1)}${T('oci','Enviar OCI')}${T('pi','PI confirmada')}${T('ant','Anticipo')}<th></th></tr></thead><tbody>${L.map(o=>{
+  return `<div class="tw"><table style="font-size:12px;"><thead><tr>${T('oc','OC')}${T('prov','Proveedor')}${T('fecha','Fecha')}${T('items','Ítems',1)}${T('cant','Cantidad',1)}${T('oci','Enviar OCI')}${T('pi','PI confirmada')}${T('ant','Anticipo')}<th>Fact. Trading</th><th>Insp. bodega</th><th></th></tr></thead><tbody>${L.map(o=>{
     const its = REABAST.ocItems[o.id]||[], pi = comprasEtapa(o,'pi_confirmada'), oci = comprasEtapa(o,'oc_creada'), an = comprasEtapa(o,'anticipo_pagado'), ab = comprasAb(o), nv = its.filter(i=>comprasItemOk(o,i)).length;
     const piCel = pi && pi.estado!=='completada' ? (pi.estado==='pendiente' ? '<span class="arte-mu">Falta enviar la OCI</span>' : ed ? `<button class="btn btn-gr btn-xs" onclick="event.stopPropagation();comprasConfirmarPI('${o.id}')">Subir y confirmar PI</button>` : '<span class="arte-mu">Pendiente</span>') : comprasBadge(pi,'Confirmada');
     const ociCel = oci && oci.estado!=='completada' && ed ? `${comprasBadge(oci,'Enviada')}<button class="btn btn-gr btn-xs" onclick="event.stopPropagation();comprasEnviarOCI('${o.id}')">Enviar OCI</button>` : comprasBadge(oci,'Enviada');
     const anCel = comprasBadge(an,'Pagado') + (an && an.estado!=='completada' ? '<a href="javascript:void(0)" style="font-size:10.5px;color:var(--bl);" onclick="event.stopPropagation();goPage(\'tesoreria\')">Tesorería ›</a>' : '');
-    return `<tr style="cursor:pointer;" onclick="comprasTogg('${o.id}')"><td><b>${ab?'▾':'▸'} ${E(o.numero_oc)}</b></td><td>${E(o.proveedor||'')}</td><td style="white-space:nowrap;">${o.fecha_orden?new Date(o.fecha_orden+'T12:00:00').toLocaleDateString('es-CO',{day:'2-digit',month:'short',year:'2-digit'}):'—'}</td><td style="text-align:right;">${nv<its.length?nv+' de '+its.length:its.length}</td><td style="text-align:right;">${infFmt(cant(o))}</td><td>${ociCel}</td><td>${piCel}</td><td>${anCel}</td><td style="white-space:nowrap;"><button class="btn btn-bl btn-xs" onclick="event.stopPropagation();comprasFoco('${o.id}')">🎯 Trabajar</button> <button class="btn btn-g btn-xs" onclick="event.stopPropagation();reabastAbrirDetalleOC('${o.id}')">Ver OC</button></td></tr>`+(ab?comprasItemsDet(o,9):''); }).join('')}</tbody></table></div>`;
+    return `<tr style="cursor:pointer;" onclick="comprasTogg('${o.id}')"><td><b>${ab?'▾':'▸'} ${E(o.numero_oc)}</b></td><td>${E(o.proveedor||'')}</td><td style="white-space:nowrap;">${o.fecha_orden?new Date(o.fecha_orden+'T12:00:00').toLocaleDateString('es-CO',{day:'2-digit',month:'short',year:'2-digit'}):'—'}</td><td style="text-align:right;">${nv<its.length?nv+' de '+its.length:its.length}</td><td style="text-align:right;">${infFmt(cant(o))}</td><td>${ociCel}</td><td>${piCel}</td><td>${anCel}</td><td style="white-space:nowrap;">${E(o.facturas_trading||'—')}</td><td style="white-space:nowrap;">${OCIB.m[o.id]?'✅ '+new Date(OCIB.m[o.id].t).toLocaleDateString('es-CO',{day:'2-digit',month:'short'}):'—'}</td><td style="white-space:nowrap;"><button class="btn btn-bl btn-xs" onclick="event.stopPropagation();comprasFoco('${o.id}')">🎯 Trabajar</button> <button class="btn btn-g btn-xs" onclick="event.stopPropagation();reabastAbrirDetalleOC('${o.id}')">Ver OC</button></td></tr>`+(ab?comprasItemsDet(o,11):''); }).join('')}</tbody></table></div>`;
 }
 function ocNumKeyC(o){ const m = String(o.numero_oc||'').match(/(\d+)\s*$/); return (m?+m[1]:0) + (/^OCI/i.test(o.numero_oc)?0.5:0); }
 async function comprasConfirmarPI(ocId){
@@ -16783,7 +16812,7 @@ function comprasFoco0(id){ COMP.foco = id; try{ localStorage.setItem('ilx_comp_f
 function comprasFoco(id){ COMP.foco = id||null; try{ if(id) localStorage.setItem('ilx_comp_foco', String(id)); else localStorage.removeItem('ilx_comp_foco'); }catch(e){} comprasPintar(); }
 COMP.fil = {}; COMP.filAb = false; COMP.todas = {};
 const COMP_TABK = {pi:'pi', artes:'arte', anticipos:'anticipo', produccion:'produccion', inspeccion:'inspeccion', embarque:'embarque'};
-const COMP_FIL_DEF = [['oci','Enviar OCI'],['pi','PI confirmada'],['anticipo','Anticipo pagado'],['arte','Artes confirmadas'],['produccion','Producción terminada'],['inspeccion','Inspección'],['embarque','Embarque']];
+const COMP_FIL_DEF = [['oci','Enviar OCI'],['pi','PI confirmada'],['anticipo','Anticipo pagado'],['arte','Artes confirmadas'],['produccion','Producción terminada'],['inspeccion','Checklist'],['embarque','Embarque']];
 function comprasListo(o, k){
   const et = id=>{ const e = comprasEtapa(o,id); return !e || e.estado==='completada'; };
   if(k==='oci') return et('oc_creada'); if(k==='pi') return et('pi_confirmada'); if(k==='anticipo') return et('anticipo_pagado') || segSinAnticipo(o, comprasEtapa(o,'anticipo_pagado'));
@@ -16868,6 +16897,7 @@ function comprasTabInspeccion(L){
     const head = `<span style="font-weight:700;color:${n===its.length&&its.length?'#16a34a':'var(--mu)'};">${n}/${its.length} inspeccionadas</span>${comprasAvisoProd(o)}${e&&e.estado==='completada'?'<span style="color:#16a34a;font-weight:700;">✅ habilitado el embarque</span>':''}`;
     const rows = its.map((it,ix)=>{ if(!comprasItemOk(o,it)) return ''; const d = insppDe(o.id,it);
       const cel = INSPP_DEF.map((p,i)=>{ const x = d[p.n], prevOk = i===0 || !!d[INSPP_DEF[i-1].n], dis = (!x && !prevOk) || !insppPuede(p);
+        if(p.n===INSPP_DEF.length) return `<td style="text-align:center;">${insppResSel(o,it,ix,dis)}</td>`;
         return `<td style="text-align:center;" title="${x?E((x.q||'')+' · '+new Date(x.t).toLocaleDateString('es-CO')):''}"><input type="checkbox" ${x?'checked':''} ${dis?'disabled':''} style="width:16px;height:16px;accent-color:#16a34a;cursor:pointer;" onchange="insppMarcar('${o.id}',${ix},${p.n},this.checked,event)"></td>`; }).join('');
       return `<tr><td style="font-family:monospace;"><b>${E(it.referencia||'')}</b></td><td>${E(it.descripcion||'')}</td><td style="text-align:right;">${infFmt(it.cantidad)}</td>${cel}</tr>`; }).join('');
     return comprasOCBloque(o, head, `<th>Referencia</th><th>Descripción</th><th style="text-align:right;">Cantidad</th>${th}`, rows); }).join('');
@@ -21651,6 +21681,7 @@ function reabastAbrirDetalleOC(ocId){
         <div class="fg"><label class="fl">Destino (To:)</label><input class="inp" id="ocd-destino" value="${reabastEsc(o.destino||'To: Buenaventura (COL) final destination: Cali (COL).')}"></div>
         <div class="fg"><label class="fl">% Depósito (ej: 10 = 10%)</label><input class="inp" type="number" step="0.01" id="ocd-deposito" value="${depositoInputPct}"></div>
         <div class="fg"><label class="fl">Costo extra (US$) — manejo, políticas del proveedor…</label><input class="inp" type="number" step="0.01" min="0" id="ocd-extra" value="${Number(o.costo_extra_usd)||''}" placeholder="0.00"></div>
+        <div class="fg"><label class="fl">Inspección en bodega</label><div style="display:flex;gap:8px;align-items:center;"><label style="display:flex;gap:6px;align-items:center;font-size:12px;"><input type="checkbox" id="ocd-insp" ${OCIB.m[o.id]?'checked':''} onchange="if(this.checked&&!document.getElementById('ocd-insp-f').value)document.getElementById('ocd-insp-f').value=new Date().toISOString().slice(0,10)"> Realizada</label><input class="inp" type="date" id="ocd-insp-f" value="${OCIB.m[o.id]?reabastEsc(String(OCIB.m[o.id].t).slice(0,10)):''}" title="Fecha de la inspección en bodega"></div></div>
         <div class="fg"><label class="fl">Motivo del costo extra</label><input class="inp" id="ocd-extra-motivo" value="${reabastEsc(o.costo_extra_motivo||'')}" placeholder="Ej: Handling fee"></div>
         ${(()=>{ const pr = (REABAST.etapasDe ? null : null) || (REABAST.ocEtapas[o.id]||[]).find(e=>e.etapa_id==='produccion'); if(!pr) return ''; const fin = pr.estado==='completada';
           return `<div class="fg"><label class="fl">Lead time producción (días)</label><input class="inp" type="number" min="1" step="1" id="ocd-lead" value="${Number(pr.dias_esperado)||''}" ${fin?'disabled title="La producción ya terminó"':'title="Al cambiarlo se recalculan todas las fechas de la OC"'}></div>`; })()}
@@ -21829,6 +21860,7 @@ async function reabastGuardarDatosDocOC(ocId){
     await sbReabast.patch('ordenes_compra', 'id=eq.'+ocId, payload);
     const o = (REABAST.ordenesCompra||[]).find(x=>x.id===ocId);
     if(o) Object.assign(o, payload);
+    try{ const ck = document.getElementById('ocd-insp'); if(ck){ const f = document.getElementById('ocd-insp-f').value, ant = OCIB.m[ocId]; if(!!ant !== ck.checked || (ck.checked && String((ant||{}).t||'').slice(0,10) !== f)) await ocibGuardar(ocId, ck.checked, f); } }catch(e){ if(typeof toast==='function') toast('No se pudo guardar la inspección en bodega: '+e.message,'er'); }
     if(extraAntes !== payload.costo_extra_usd){
       try{ await ocnAgregar(ocId, [{tipo:'condiciones', campo:'Costo extra (US$)', antes: extraAntes ? 'US$ '+extraAntes.toFixed(2) : '—', despues: payload.costo_extra_usd ? 'US$ '+payload.costo_extra_usd.toFixed(2) : '—', motivo: payload.costo_extra_motivo || motivoAntes || 'Costo adicional del proveedor', origen:'detalle de la OC'}]); }catch(e){}
     }
