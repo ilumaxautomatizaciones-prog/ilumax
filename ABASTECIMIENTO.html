@@ -9485,11 +9485,29 @@ function tcxpHtml(){
     <label style="font-size:12px;">TRM <input class="inp" type="number" style="width:90px;" value="${trm||''}" placeholder="opcional" onchange="TCXP.trm=Number(this.value)||0;try{localStorage.setItem('tcxp_trm',TCXP.trm)}catch(e){};comprasPintar()"></label>
     <button class="btn btn-bl btn-sm" onclick="TCXP.verSiesa=!TCXP.verSiesa;comprasPintar()" title="Muestra tal cual lo que devuelve Siesa">🔎 Ver datos de Siesa</button>
     <button class="btn btn-g btn-sm" onclick="TCXP.cargado=false;TCXP.siesa=null;comprasPintar()" title="Vuelve a leer las facturas abiertas y vencimientos desde Siesa">🔄 Actualizar desde Siesa</button>
-    <button class="btn btn-bl btn-sm" onclick="tcxpExcel()" title="Excel con Resumen, semanas, meses, ventanas, vencido y detalle con fórmulas">📊 Informe Excel</button><span style="font-size:11px;color:var(--mu);">${E(TCXP.siesaMsg||'')} · US$ del reporte: ${E(C.archivo||'')} · cargado ${E(C.fecha||'')} ${E(C.quien||'')}</span></div>
+    <button class="btn btn-bl btn-sm" onclick="tcxpExcel()" title="Excel con Resumen, semanas, meses, ventanas, vencido y detalle con fórmulas">📊 Informe Excel</button><button class="btn btn-bl btn-sm" onclick="tcxpGiro()" title="Formato COE-FOR-002 de programación semanal de giros con las facturas de la Trading vencidas y las que vencen esta semana">📄 Giro semanal Trading</button><span style="font-size:11px;color:var(--mu);">${E(TCXP.siesaMsg||'')} · US$ del reporte: ${E(C.archivo||'')} · cargado ${E(C.fecha||'')} ${E(C.quien||'')}</span></div>
   <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">${kp('US$ '+tcxpUsd(tot),'Total por pagar a la Trading ('+F.length+' facturas)')}${kp('US$ '+tcxpUsd(venT),'Vencido ('+ven.length+' facturas)','#dc2626')}${kp('US$ '+tcxpUsd(s7),'Vence en los próximos 7 días','#ea580c')}${kp('US$ '+tcxpUsd(s30),'Vence en los próximos 30 días')}${kp(F.filter(x=>x.fuenteF.startsWith('Sistema')).length+' de '+F.length,'facturas con fecha del sistema'+(TCXP.sis?'':' (cargando…)'))}</div>
   ${tcxpSiesaHtml()}
   <div style="display:inline-flex;border:1px solid var(--b2);border-radius:8px;overflow:hidden;margin-bottom:10px;">${bt('semana','📅 Por semana')}${bt('mes','🗓️ Por mes')}${bt('ventana','⏱️ Ventanas')}${bt('detalle','📋 Detalle')}</div>${cuerpo}
   <div style="font-size:11px;color:var(--mu);margin-top:8px;">Las facturas abiertas y su vencimiento se leen de Siesa (en vivo); los US$ salen del último PDF cargado. Fecha de pago = la que tiene el sistema en Programación de pagos para la OC de cada factura; si la OC no tiene fecha pendiente, se usa el vencimiento del PDF (columna «Fuente»; las facturas incluyen el 1,015 de la Trading: se cruzan con el pago de la OC dividiendo entre 1,015; «aprox.» = no cuadró el monto y se tomó la fecha de la OC). «Vencido» = ya pasó la fecha. Días calculados contra hoy. Solo incluye lo que trae el reporte de contabilidad; para actualizar, sube el PDF nuevo.</div>`;
+}
+// Formato COE-FOR-002 (programación semanal de giros) con las facturas por pagar a ILUMAX TRADING: vencidas + las que vencen esta semana
+async function tcxpGiro(){
+  if(!TCXP.cfg) return;
+  try{ await ppCargarExcelJS(); }catch(e){ toast('No cargó el generador de Excel','er'); return; }
+  const r2 = n => Math.round(n*100)/100, hoy = new Date(), lun = ppLunes(hoy), fin = ppFinSemana(), finIso = ppIso(fin);
+  const sel = tcxpFilas().filter(x=>x.saldo>0.5 && x.vence && x.vence<=finIso).sort((a,b)=>a.vence.localeCompare(b.vence)||String(a.doc).localeCompare(String(b.doc),'es',{numeric:true}));
+  if(!sel.length){ toast('No hay facturas de la Trading vencidas ni que venzan esta semana','wa'); return; }
+  const filas = sel.map(x=>{ const doc = String(x.doc||'').replace(/\s+/g,''), oc = String(x.oc||'').replace(/\s+/g,'');
+    return {oc: oc || doc, prov:'ILUMAX TRADING CORP', concepto:'FACTURA '+doc+(x.vence<ppIso(lun) ? ' (VENCIDA '+x.vence.slice(8)+'/'+x.vence.slice(5,7)+')' : ' · VENCE '+x.vence.slice(8)+'/'+x.vence.slice(5,7)), valor:r2(x.saldo), anticipo:0}; });
+  const dm = d => d.toLocaleDateString('es-CO',{day:'2-digit',month:'2-digit'});
+  try{
+    const buf = Uint8Array.from(atob(GIRO_TPL_B64), c=>c.charCodeAt(0)).buffer;
+    const wb = await ppGiroLlenar(ExcelJS, buf, filas, {fecha:hoy, hoja:'Giro Trading '+dm(hoy).replace('/','-'), obs:'ILUMAX TRADING CORP · facturas por pagar vencidas y que vencen del '+dm(lun)+' al '+dm(fin)+' · '+filas.length+' facturas'});
+    const out = await wb.xlsx.writeBuffer(), a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})); a.download = 'COE-FOR-002_Giro_Trading_'+ppIso(hoy)+'.xlsx'; document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },1500);
+    toast('📄 Giro semanal de la Trading generado con '+filas.length+' facturas (US$ '+tcxpUsd(filas.reduce((q,f)=>q+f.valor,0))+')','ok');
+  }catch(e){ console.error(e); toast('No se pudo generar el formato: '+e.message,'er'); }
 }
 async function tcxpExcel(){
   if(!TCXP.cfg) return;
