@@ -204,7 +204,7 @@ async function traerVentas() {
     const d = await api('contabilidad-datos', { mes: S.mes });
     if (!d.ok) { alert(d.error || 'No se pudo traer las ventas'); } else {
       const mapa = {}, sinNit = {}; d.clientes.forEach(c => { if (c.nit) mapa[c.nit] = (mapa[c.nit] || 0) + c.venta; else sinNit[c.nombre.toUpperCase()] = (sinNit[c.nombre.toUpperCase()] || 0) + c.venta; });
-      S.v = { total: d.total, docs: d.docs, notas: d.notas, mapa, sinNit, porTipo: d.porTipo, reconc: d.reconc || null, ts: new Date().toISOString() }; S.ventas[S.mes] = S.v; guardarBase(true);
+      S.v = { total: d.total, docs: d.docs, notas: d.notas, mapa, sinNit, porTipo: d.porTipo, act: d.actualizado || null, ts: new Date().toISOString() }; S.ventas[S.mes] = S.v; guardarBase(true);
     }
   } catch (e) { if (e.message !== 'auth') alert('Sin conexión con el servidor.'); }
   pintar();
@@ -252,6 +252,71 @@ async function descargar(modo) {
   if (modo === 'completo') { const ks = clavesRegla(p); p.rows.forEach((r, i) => { if (!r.off) g[ks[i]] = r.dto; }); }
   S.gen[genKey(p)] = g; S.msg = 'Marcado como generado. Guardando…'; pintar(); guardarBase();
 }
+// ---------- Excel del plano (hojas Plano, Resumen y Movimientos, con fórmulas y gráficas) ----------
+function xlGrafica(items, titulo, color) {
+  const W = 900, Hh = 60 + items.length * 30 + 20, c = document.createElement('canvas'); c.width = W; c.height = Hh; const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, Hh); g.fillStyle = '#0f172a'; g.font = 'bold 16px Arial'; g.fillText(titulo, 16, 28);
+  const mx = Math.max(1, ...items.map(x => x[1])), x0 = 300, aw = W - x0 - 130;
+  items.forEach((it, i) => { const y = 50 + i * 30, w = Math.max(1, aw * it[1] / mx); g.fillStyle = '#334155'; g.font = '12px Arial'; g.textAlign = 'right'; g.fillText(String(it[0]).slice(0, 38), x0 - 10, y + 15); g.fillStyle = color; g.fillRect(x0, y, w, 20); g.fillStyle = '#0f172a'; g.textAlign = 'left'; g.fillText(Math.round(it[1]).toLocaleString('es-CO'), x0 + w + 6, y + 15); });
+  return { b64: c.toDataURL('image/png').split(',')[1], w: W, h: Hh };
+}
+async function descargarXlsx() {
+  if (!S.v) { await traerVentas(); if (!S.v) return; }
+  const p = S.planos[S.sel]; calcPlano(p); const rows = p.rows.filter(r => !r.off);
+  if (!rows.length) { alert('No hay líneas activas en el plano.'); return; }
+  try { await icaCargarExcelJS(); } catch (e) { alert(e.message); return; }
+  const dec = p.tipo === 'MODERNO' ? 0 : 2, wb = new ExcelJS.Workbook(), F = { name: 'Arial', size: 10 }, HD = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+  const fill = a => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: a } }), NUM = '#,##0.00;[Red]-#,##0.00;"-"', PCT = '0.00%';
+  const hdr = (ws, r, vals) => { const row = ws.getRow(r); vals.forEach((v, i) => { const c = row.getCell(i + 1); c.value = v; c.font = HD; c.fill = fill('FF0F172A'); c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }; }); row.height = 30; };
+  // --- Hoja Plano ---
+  const ws = wb.addWorksheet('Plano', { views: [{ state: 'frozen', ySplit: 7 }] });
+  ws.getCell('A1').value = 'ILUMAX · Descuentos confidenciales ' + p.tipo + ' · plano CPR'; ws.getCell('A1').font = { name: 'Arial', size: 14, bold: true };
+  [['Lapso', p.lapso], ['Fecha del documento', p.fecha], ['Notas', p.notas], ['Ventas Siesa del mes', S.mes]].forEach((x, i) => { ws.getCell('A' + (i + 2)).value = x[0]; ws.getCell('A' + (i + 2)).font = { name: 'Arial', size: 10, bold: true }; ws.getCell('C' + (i + 2)).value = x[1]; ws.getCell('C' + (i + 2)).font = F; });
+  hdr(ws, 7, ['#', 'NIT', 'Cliente', 'C. costo', 'Detalle', 'Cuenta débito (gasto)', 'Cuenta crédito (CxP)', 'Venta del mes', '% descuento', 'Valor fijo', 'Descuento']);
+  const r0 = 8; rows.forEach((r, i) => {
+    const n = r0 + i, row = ws.getRow(n);
+    row.values = [i + 1, r.nit, r.cli, r.cc, r.det, r.db, r.cr, Math.round(r.venta), r.pct || 0, r.fijo || 0, null];
+    row.getCell(11).value = r.manual != null ? { formula: 'ROUND(' + r.manual + ',2)', result: r.dto } : { formula: 'IF(I' + n + '>0,ROUND(H' + n + '*I' + n + ',' + dec + '),J' + n + ')', result: r.dto };
+    row.eachCell(c => { c.font = F; }); row.getCell(8).numFmt = NUM; row.getCell(9).numFmt = PCT; row.getCell(10).numFmt = NUM; row.getCell(11).numFmt = NUM; row.getCell(8).font = { ...F, color: { argb: 'FF0000FF' } }; row.getCell(9).font = { ...F, color: { argb: 'FF0000FF' } }; row.getCell(10).font = { ...F, color: { argb: 'FF0000FF' } };
+    if (r.manual != null) row.getCell(11).fill = fill('FFFEF3C7');
+    if (i % 2) row.eachCell(c => { if (!c.fill || !c.fill.fgColor || c.fill.fgColor.argb !== 'FFFEF3C7') c.fill = fill('FFF1F5F9'); });
+  });
+  const rf = r0 + rows.length - 1, rt = rf + 1;
+  ws.getCell('A' + rt).value = 'TOTAL'; ws.getCell('H' + rt).value = { formula: 'SUM(H' + r0 + ':H' + rf + ')', result: rows.reduce((a, r) => a + Math.round(r.venta), 0) }; ws.getCell('K' + rt).value = { formula: 'SUM(K' + r0 + ':K' + rf + ')', result: rows.reduce((a, r) => a + r.dto, 0) };
+  for (let c = 1; c <= 11; c++) { const x = ws.getCell(rt, c); x.font = HD; x.fill = fill('FF0F172A'); if (c === 8 || c === 11) x.numFmt = NUM; }
+  ws.getCell('A' + (rt + 2)).value = 'Azul = dato que se puede cambiar (venta, % o valor fijo); el descuento se recalcula solo. Amarillo = valor puesto a mano. Venta redondeada al peso.'; ws.getCell('A' + (rt + 2)).font = { name: 'Arial', size: 9, italic: true };
+  [5, 14, 38, 9, 42, 16, 16, 18, 12, 14, 18].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+  ws.autoFilter = { from: { row: 7, column: 1 }, to: { row: rf, column: 11 } };
+  const PL = n => "Plano!" + n, RG = c => "Plano!$" + c + "$" + r0 + ":$" + c + "$" + rf;
+  // --- Hoja Resumen ---
+  const rs = wb.addWorksheet('Resumen'); rs.getCell('A1').value = 'Resumen del plano ' + p.tipo + ' ' + p.lapso; rs.getCell('A1').font = { name: 'Arial', size: 14, bold: true };
+  rs.getCell('A3').value = 'Total descuentos (débito)'; rs.getCell('C3').value = { formula: PL('K' + rt), result: rows.reduce((a, r) => a + r.dto, 0) };
+  rs.getCell('A4').value = 'Total créditos (CxP)'; rs.getCell('C4').value = { formula: 'C3', result: rows.reduce((a, r) => a + r.dto, 0) };
+  rs.getCell('A5').value = 'Venta del mes (clientes del plano)'; rs.getCell('C5').value = { formula: PL('H' + rt), result: rows.reduce((a, r) => a + Math.round(r.venta), 0) };
+  rs.getCell('A6').value = 'Descuento sobre venta'; rs.getCell('C6').value = { formula: 'IF(C5=0,0,C3/C5)', result: 0 }; rs.getCell('C6').numFmt = PCT;
+  rs.getCell('A7').value = 'Líneas con descuento'; rs.getCell('C7').value = { formula: 'COUNTIF(' + RG('K') + ',"<>0")', result: rows.filter(r => r.dto).length };
+  ['A3', 'A4', 'A5', 'A6', 'A7'].forEach(a => { rs.getCell(a).font = { name: 'Arial', size: 10, bold: true }; }); ['C3', 'C4', 'C5', 'C7'].forEach(a => { rs.getCell(a).font = F; if (a !== 'C7') rs.getCell(a).numFmt = NUM; });
+  const cu = [...new Set(rows.map(r => r.db))].sort(); hdr(rs, 9, ['Cuenta débito', '', 'Descuento', 'Líneas']);
+  cu.forEach((c, i) => { const n = 10 + i; rs.getCell('A' + n).value = c; rs.getCell('C' + n).value = { formula: 'SUMIF(' + RG('F') + ',A' + n + ',' + RG('K') + ')', result: rows.filter(r => r.db === c).reduce((a, r) => a + r.dto, 0) }; rs.getCell('D' + n).value = { formula: 'COUNTIF(' + RG('F') + ',A' + n + ')', result: rows.filter(r => r.db === c).length }; rs.getCell('C' + n).numFmt = NUM; ['A', 'C', 'D'].forEach(k => { rs.getCell(k + n).font = F; }); });
+  const g1 = 10 + cu.length + 1, ccr = [...new Set(rows.map(r => r.cr))].sort(); hdr(rs, g1, ['Cuenta crédito (CxP)', '', 'Descuento', 'Líneas']);
+  ccr.forEach((c, i) => { const n = g1 + 1 + i; rs.getCell('A' + n).value = c; rs.getCell('C' + n).value = { formula: 'SUMIF(' + RG('G') + ',A' + n + ',' + RG('K') + ')', result: rows.filter(r => r.cr === c).reduce((a, r) => a + r.dto, 0) }; rs.getCell('D' + n).value = { formula: 'COUNTIF(' + RG('G') + ',A' + n + ')', result: rows.filter(r => r.cr === c).length }; rs.getCell('C' + n).numFmt = NUM; ['A', 'C', 'D'].forEach(k => { rs.getCell(k + n).font = F; }); });
+  const por = {}; rows.forEach(r => { por[r.cli] = (por[r.cli] || 0) + r.dto; }); const top = Object.entries(por).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const g2 = g1 + 1 + ccr.length + 1; hdr(rs, g2, ['Cliente (top 12)', '', 'Descuento', '% del total']);
+  top.forEach((t, i) => { const n = g2 + 1 + i; rs.getCell('A' + n).value = t[0]; rs.getCell('C' + n).value = { formula: 'SUMIF(' + RG('C') + ',A' + n + ',' + RG('K') + ')', result: t[1] }; rs.getCell('D' + n).value = { formula: 'IF($C$3=0,0,C' + n + '/$C$3)', result: 0 }; rs.getCell('C' + n).numFmt = NUM; rs.getCell('D' + n).numFmt = PCT; ['A', 'C', 'D'].forEach(k => { rs.getCell(k + n).font = F; }); });
+  [34, 4, 20, 14].forEach((w, i) => { rs.getColumn(i + 1).width = w; });
+  const gr = xlGrafica(top, 'Descuento por cliente · ' + p.tipo + ' ' + p.lapso, '#f5c518'), im = wb.addImage({ base64: gr.b64, extension: 'png' });
+  rs.addImage(im, { tl: { col: 5, row: 1 }, ext: { width: gr.w * 0.8, height: gr.h * 0.8 } });
+  const gc = xlGrafica(cu.map(c => [c, rows.filter(r => r.db === c).reduce((a, r) => a + r.dto, 0)]), 'Descuento por cuenta de gasto', '#2563eb'), im2 = wb.addImage({ base64: gc.b64, extension: 'png' });
+  rs.addImage(im2, { tl: { col: 5, row: 2 + Math.ceil(gr.h * 0.8 / 20) }, ext: { width: gc.w * 0.8, height: gc.h * 0.8 } });
+  // --- Hoja Movimientos (líneas del plano: débito al gasto, crédito a la CxP del tercero) ---
+  const mv = wb.addWorksheet('Movimientos', { views: [{ state: 'frozen', ySplit: 1 }] }); hdr(mv, 1, ['Tipo', 'Fecha', 'Cuenta', 'NIT tercero', 'C. costo', 'Débito', 'Crédito', 'Notas']);
+  let k = 2; rows.forEach((r, i) => { const n = r0 + i; [[r.db, r.cc, 'D'], [r.cr, '', 'C']].forEach(x => { const row = mv.getRow(k++); row.values = ['CPR', p.fecha, x[0], r.nit, x[1], null, null, p.notas]; const f = { formula: PL('K' + n), result: r.dto }; row.getCell(x[2] === 'D' ? 6 : 7).value = f; row.getCell(x[2] === 'D' ? 7 : 6).value = 0; row.getCell(6).numFmt = NUM; row.getCell(7).numFmt = NUM; row.eachCell(c => { c.font = F; }); }); });
+  mv.getCell('A' + k).value = 'TOTAL'; mv.getCell('F' + k).value = { formula: 'SUM(F2:F' + (k - 1) + ')', result: 0 }; mv.getCell('G' + k).value = { formula: 'SUM(G2:G' + (k - 1) + ')', result: 0 }; mv.getCell('H' + k).value = { formula: 'IF(ROUND(F' + k + '-G' + k + ',2)=0,"✔ Cuadra","✖ No cuadra")', result: '✔ Cuadra' };
+  for (let c = 1; c <= 8; c++) { const x = mv.getCell(k, c); x.font = HD; x.fill = fill('FF0F172A'); if (c === 6 || c === 7) x.numFmt = NUM; }
+  [6, 10, 14, 14, 9, 18, 18, 48].forEach((w, i) => { mv.getColumn(i + 1).width = w; });
+  const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'Confidenciales_' + (p.tipo === 'MODERNO' ? 'Moderno' : 'Otros') + '_' + p.lapso + '.xlsx'; a.click();
+  S.msg = '✅ Excel descargado (' + rows.length + ' líneas).'; pintar();
+}
 function reiniciaGen() { const p = S.planos[S.sel]; if (!confirm('¿Borrar la marca de "ya generado" de ' + p.tipo + ' ' + p.lapso + '? Los pendientes volverán a ser todo el mes.')) return; delete S.gen[genKey(p)]; guardarBase(); }
 // ---------- Cuentas por pagar (VPP/MAS) abiertas frente a lo provisionado ----------
 async function verCxp(nit) {
@@ -286,7 +351,7 @@ function planoHtml(p) {
   return '<div class="card"><h2>📄 Plano CPR ' + esc(p.tipo) + ' <span class="n" style="font-weight:400">· ' + esc(p.nombre) + '</span></h2>'
     + '<div class="bar"><label>Fecha <input value="' + esc(p.fecha) + '" style="width:90px" onchange="S.planos[S.sel].fecha=this.value.replace(/\\D/g,\'\')"></label><label>Lapso <input value="' + esc(p.lapso) + '" style="width:70px" onchange="S.planos[S.sel].lapso=this.value.replace(/\\D/g,\'\')"></label><label>Notas <input value="' + esc(p.notas) + '" style="width:280px" onchange="S.planos[S.sel].notas=this.value"></label></div>'
     + '<div class="kpis"><div class="kpi"><div class="l">Líneas con descuento</div><div class="v">' + p.act.length + '</div></div><div class="kpi"><div class="l">Total descuentos</div><div class="v">' + fd(p.tot) + '</div><div class="s">' + (dif == null ? '' : dif === 0 || Math.abs(dif) < 1 ? '<span class="ok">= al archivo</span>' : 'archivo ' + fd(p.totDtoArch) + ' · dif ' + fd(dif)) + '</div></div><div class="kpi"><div class="l">Ventas usadas</div><div class="v" style="font-size:14px">' + (S.v ? 'Siesa ' + S.mes : 'Pendiente: traer ventas') + '</div><div class="s">Amarillo = difiere del archivo</div></div></div>'
-    + (S.v ? '' : '<div class="inf" style="background:#fef3c7;border-color:#f59e0b">⚠ Aún no has traído las ventas de Siesa: sin ellas solo salen los valores fijos. Al descargar las traigo automáticamente (~1 min).</div>') + '<div class="bar"><button class="btn" onclick="descargar(\'completo\')">⬇ Plano COMPLETO del mes</button><button class="btn" onclick="descargar(\'pend\')">⬇ Solo PENDIENTES (' + lineasPlano(p, 'pend').length + ')</button><button class="btn g" onclick="reiniciaGen()">↺ Reiniciar «ya generado»</button><span class="n">' + (Object.keys(S.gen[genKey(p)] || {}).length ? 'Ya generado este mes: ' + Object.keys(S.gen[genKey(p)]).length + ' reglas. Pendientes = reglas nuevas o con valor distinto (se baja la diferencia).' : 'Aún no has generado plano de este mes.') + '</span></div>'
+    + (S.v ? '' : '<div class="inf" style="background:#fef3c7;border-color:#f59e0b">⚠ Aún no has traído las ventas de Siesa: sin ellas solo salen los valores fijos. Al descargar las traigo automáticamente (~1 min).</div>') + '<div class="bar"><button class="btn" onclick="descargar(\'completo\')">⬇ Plano COMPLETO del mes</button><button class="btn" onclick="descargar(\'pend\')">⬇ Solo PENDIENTES (' + lineasPlano(p, 'pend').length + ')</button> <button class="btn" onclick="descargarXlsx()">📊 Excel del plano</button><button class="btn g" onclick="reiniciaGen()">↺ Reiniciar «ya generado»</button><span class="n">' + (Object.keys(S.gen[genKey(p)] || {}).length ? 'Ya generado este mes: ' + Object.keys(S.gen[genKey(p)]).length + ' reglas. Pendientes = reglas nuevas o con valor distinto (se baja la diferencia).' : 'Aún no has generado plano de este mes.') + '</span></div>'
     + '<div class="tw"><table><thead><tr><th></th><th class="l">NIT</th><th class="l">Cliente</th><th>C. costo</th><th class="l">Detalle</th><th>%</th><th>' + (S.edit ? 'Valor fijo' : 'Venta') + '</th><th>Descuento</th><th>Cta DB</th><th>Cta CxP</th></tr></thead><tbody>' + trs + (S.edit ? '' : '<tr class="tot"><td colspan="7">TOTAL</td><td>' + fd(p.tot) + '</td><td colspan="2"></td></tr>') + '</tbody></table></div>'
     + (S.edit ? '<div class="inf"><b>➕ Nueva negociación</b> (' + esc(p.tipo) + ')</div><div class="bar"><input id="nNit" placeholder="NIT" style="width:90px"><input id="nCli" placeholder="Cliente" style="width:160px"><input id="nCc" placeholder="C. costo" style="width:70px"><input id="nDet" placeholder="Detalle (ej. VOLUMEN)" style="width:190px"><input id="nPct" placeholder="% (ej. 2)" style="width:60px"><input id="nFijo" placeholder="o valor fijo $" style="width:100px"><input id="nDb" placeholder="Cta DB (5305…)" style="width:100px"><input id="nCr" placeholder="Cta CxP (233595…)" style="width:110px"><button class="btn" onclick="nuevaRegla()">Agregar</button></div><div class="n">Después de agregar o editar, pulsa «Guardar base».</div>' : '') + '</div>' + cxpHtml(p);
 }
@@ -494,7 +559,7 @@ function revHtml() {
 function pintar() {
   const v = S.v, tc = S.tc, dif = v && tc ? v.total - tc : null;
   let h = '<div class="card"><h2>1 · Ventas del mes (Siesa)</h2><div class="bar"><label>Mes <input type="month" value="' + esc(S.mes) + '" onchange="S.mes=this.value;S.v=S.ventas[S.mes]||null;aplicaMes();pintar()"></label><button class="btn" id="bVen" onclick="traerVentas()">' + (v ? '🔄 Actualizar ventas de Siesa' : 'Traer ventas de Siesa') + '</button><label>Total ventas contabilidad <input id="tcIn" value="' + (tc ? tc.toLocaleString('es-CO') : '') + '" placeholder="1.643.654.616" style="width:130px" onchange="S.tc=parseFloat(this.value.replace(/\\./g,\'\').replace(\',\',\'.\'))||null;pintar()"></label></div>';
-  if (v) h += '<div class="kpis"><div class="kpi"><div class="l">Ventas Siesa ' + esc(S.mes) + '</div><div class="v">' + fm(v.total) + '</div><div class="s">' + v.docs + ' facturas · ' + v.notas + ' notas</div>' + (v.reconc && v.reconc.n ? '<div class="s" style="color:#b45309">+' + v.reconc.n + ' facturas (' + fm(v.reconc.valor) + ') que Siesa en vivo no trajo, completadas con el reporte diario</div>' : '') + (v.ts ? '<div class="s">💾 Guardadas el ' + esc(new Date(v.ts).toLocaleString('es-CO')) + '</div>' : '') + '</div>' + (tc ? '<div class="kpi"><div class="l">Contabilidad</div><div class="v">' + fm(tc) + '</div></div><div class="kpi"><div class="l">Diferencia</div><div class="v ' + (Math.abs(dif) < 1 ? 'ok' : 'mal') + '">' + fm(dif) + '</div><div class="s">' + (Math.abs(dif) < 1 ? 'Cuadra' : 'Clientes sin regla de descuento no afectan el plano') + '</div></div>' : '') + '</div>';
+  if (v) h += '<div class="kpis"><div class="kpi"><div class="l">Ventas Siesa ' + esc(S.mes) + '</div><div class="v">' + fm(v.total) + '</div><div class="s">' + v.docs + ' facturas · ' + v.notas + ' notas</div>' + (v.act ? '<div class="s">📊 Mismo dato del reporte diario · Siesa al ' + esc(new Date(v.act).toLocaleString('es-CO')) + '</div>' : '') + (v.ts ? '<div class="s">💾 Guardadas el ' + esc(new Date(v.ts).toLocaleString('es-CO')) + '</div>' : '') + '</div>' + (tc ? '<div class="kpi"><div class="l">Contabilidad</div><div class="v">' + fm(tc) + '</div></div><div class="kpi"><div class="l">Diferencia</div><div class="v ' + (Math.abs(dif) < 1 ? 'ok' : 'mal') + '">' + fm(dif) + '</div><div class="s">' + (Math.abs(dif) < 1 ? 'Cuadra' : 'Clientes sin regla de descuento no afectan el plano') + '</div></div>' : '') + '</div>';
   h += '</div><div class="card"><h2>2 · Base de negociaciones (guardada)</h2><div class="bar"><button class="btn ' + (S.dirty ? '' : 'g') + '" onclick="guardarBase()">💾 Guardar base' + (S.dirty ? ' (cambios sin guardar)' : '') + '</button><button class="btn g" onclick="S.edit=!S.edit;pintar()">' + (S.edit ? '✔ Terminar edición' : '✏️ Editar / agregar negociaciones') + '</button><span class="n">' + esc(S.msg) + '</span><label class="n">Reemplazar desde Excel (opcional): <input type="file" multiple accept=".xlsb,.xlsx,.xlsm" onchange="subirBase(this)"></label></div>';
   if (S.planos.length) h += '<div class="tabs">' + S.planos.map((p, i) => '<div class="tab ' + (i === S.sel ? 'on' : '') + '" onclick="S.sel=' + i + ';pintar()">' + esc(p.tipo) + ' · ' + p.rows.length + ' reglas</div>').join('') + '</div>';
   h += '</div>';
