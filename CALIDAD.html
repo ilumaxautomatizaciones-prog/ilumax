@@ -7693,6 +7693,42 @@ async function artepasosComentarGuardar(ocId, ix, n){
   }catch(e){ if(typeof toast==='function') toast('No se pudo guardar el comentario: '+e.message,'er'); return; }
   artepasosComentar(ocId, ix, n); reabastPintar();
 }
+// ── Panel de comentarios del arte de una OC: lista todos (o los de un paso) con ref + comentario y casilla «Revisado» (se guarda en el comentario: r={t,q}) ──
+function artepasosComRows(ocId, n){
+  const its = REABAST.ocItems[ocId]||[], rows = [];
+  its.forEach((it,ix)=>{ const c = artepasosDe(ocId,it)._c||{}; ARTEPASOS_DEF.forEach(p=>{ if(n && p.n!==n) return; (c[p.n]||[]).forEach(x=>rows.push({it,ix,p,x})); }); });
+  rows.sort((a,b)=>String(a.it.referencia||'').localeCompare(String(b.it.referencia||''),undefined,{numeric:true}) || a.p.n-b.p.n || new Date(a.x.t)-new Date(b.x.t));
+  return rows;
+}
+function artepasosComPanel(ocId, n, ev){
+  if(ev) ev.stopPropagation();
+  const E = reabastEsc, rows = artepasosComRows(ocId, n), pend = rows.filter(r=>!r.x.r).length, p0 = n ? ARTEPASOS_DEF.find(p=>p.n===n) : null;
+  const fh = t => new Date(t).toLocaleString('es-CO',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+  document.getElementById('mo-det-t').textContent = '💬 Comentarios del arte · '+ocId+(p0?' · paso '+p0.n+': '+p0.t:'');
+  document.getElementById('mo-det-b').innerHTML = `<div style="font-size:12px;margin-bottom:8px;"><b>${rows.length}</b> comentario${rows.length===1?'':'s'} · <b style="color:${pend?'#b45309':'#15803d'};">${pend?pend+' por revisar':'todos revisados ✓'}</b></div>`
+    + (rows.length ? rows.map(r=>`<div style="border:1.5px solid ${r.x.r?'#86efac':'#f59e0b'};background:${r.x.r?'#f0fdf4':'#fffbeb'};border-radius:8px;padding:7px 10px;margin-bottom:7px;white-space:normal;">
+      <div style="font-size:12px;font-weight:800;">Ref ${E(r.it.referencia||'')} <span class="arte-mu" style="font-weight:600;">· paso ${r.p.n}: ${E(r.p.t)}</span></div>
+      <div class="arte-mu" style="font-size:10px;margin:2px 0;">${E(r.x.q||'')} · ${fh(r.x.t)}</div>
+      <div style="font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;">${E(r.x.x||'')}</div>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap;">
+        <label style="font-size:11.5px;font-weight:700;cursor:pointer;display:flex;gap:5px;align-items:center;"><input type="checkbox" ${r.x.r?'checked':''} style="width:16px;height:16px;accent-color:#16a34a;" onchange="artepasosRevisar('${ocId}',${r.ix},${r.p.n},'${E(r.x.t)}',this.checked,${n||0})"> Revisado</label>
+        ${r.x.r?`<span class="arte-mu" style="font-size:10px;">por ${E(r.x.r.q||'')} · ${fh(r.x.r.t)}</span>`:''}
+        <button class="btn btn-g btn-xs" style="margin-left:auto;font-size:10.5px;" onclick="artepasosComentar('${ocId}',${r.ix},${r.p.n},event)">💬 Comentar</button></div></div>`).join('') : '<div class="arte-mu">No hay comentarios.</div>');
+  document.getElementById('mo-det-f').innerHTML = `<button class="btn btn-g" onclick="closeMo('mo-det')">Cerrar</button>${pend?`<button class="btn btn-gr" onclick="artepasosRevisar('${ocId}',-1,0,'',true,${n||0})">✔ Marcar todos como revisados (${pend})</button>`:''}`;
+  openMo('mo-det');
+}
+async function artepasosRevisar(ocId, ix, n, t, on, panelN){
+  const quien = (CU && CU.nombre) || '', ahora = new Date().toISOString();
+  const aplicar = d => { const o = d[ocId]; if(!o) return;
+    (REABAST.ocItems[ocId]||[]).forEach((it,i)=>{ if(ix>=0 && i!==ix) return; const c = (o[refchkKey(it)]||{})._c||{};
+      Object.keys(c).forEach(pn=>{ if(ix<0 && panelN && +pn!==panelN) return; if(ix>=0 && +pn!==n) return; (c[pn]||[]).forEach(x=>{ if(ix>=0 && x.t!==t) return; if(on){ if(!x.r) x.r = {t:ahora, q:quien}; } else delete x.r; }); }); }); };
+  aplicar(ARTEPASOS.datos); artepasosComPanel(ocId, panelN); reabastPintar();
+  try{
+    let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_arte_pasos'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
+    aplicar(remoto); ARTEPASOS.datos = remoto;
+    await sb.upsert('configuracion', {clave:'oc_arte_pasos', valor:JSON.stringify(remoto), tipo:'json'}, 'clave');
+  }catch(e){ if(typeof toast==='function') toast('No se pudo guardar: '+e.message,'er'); }
+}
 // ── Informe de Artes: estado de cada orden y cuántas referencias faltan por pasar (días hábiles) ──
 function artepasosInformeDatos(){
   const N = ARTEPASOS_DEF.length, hoy = new Date(), ordenes = [], refs = [];
@@ -9674,18 +9710,18 @@ function comprasTabArtes(L){
   const th = ARTEPASOS_DEF.map(p=>`<th style="text-align:center;font-size:10px;max-width:84px;white-space:normal;" title="${E(p.area+': '+p.det)}">${p.n}. ${E(p.t)}<div class="arte-mu" style="font-size:9px;">${E(p.area)}</div></th>`).join('');
   return `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">${ed?`<button class="btn btn-gr btn-sm" ${pend.length?'':'disabled'} onclick="comprasArtesTodas()">✔ Confirmar todas las artes de las OC visibles (${pend.length})</button>`:''}<button class="btn btn-bl btn-sm" onclick="artepasosInformeExcel()" title="Descarga el informe en Excel">📊 Informe de Artes (Excel)</button><button class="btn btn-g btn-sm" onclick="artepasosInforme()" title="Verlo en pantalla">👁 Ver en pantalla</button><span class="arte-mu" style="font-size:11px;">Cada referencia pasa por los ${ARTEPASOS_DEF.length} pasos del arte (en orden, con días hábiles). El último paso deja la referencia con el arte terminado; al quedar todas, la etapa de Artes de la OC se termina sola.</span></div>`
   + L.map(o=>{ const k = refchkConteo(o,'arte'), todo = refchkEtapaOk(o,'arte'), its = REABAST.ocItems[o.id]||[];
-    const nComOC = its.reduce((a,it)=> a + Object.values(artepasosDe(o.id,it)._c||{}).reduce((b,l)=>b+(l||[]).length,0), 0);
-    const head = `<span style="font-weight:700;color:${k.n===k.t&&k.t?'#16a34a':'var(--mu)'};">${k.n}/${k.t} artes</span>` + (nComOC?` <span style="font-weight:800;font-size:11px;background:#f59e0b;color:#fff;border-radius:10px;padding:2px 9px;margin-left:6px;" title="Hay comentarios en los pasos del arte de esta OC">💬 ${nComOC} comentario${nComOC>1?'s':''}</span>`:'') + (ed&&!todo&&k.t&&k.n<k.t?`<button class="btn btn-gr btn-xs" style="margin-left:auto;" onclick="refchkTodas('${o.id}','arte',true,event)">✔ Seleccionar todas</button>`:'');
+    const nComOC = its.reduce((a,it)=> a + Object.values(artepasosDe(o.id,it)._c||{}).reduce((b,l)=>b+(l||[]).length,0), 0), nPenOC = its.reduce((a,it)=> a + Object.values(artepasosDe(o.id,it)._c||{}).reduce((b,l)=>b+(l||[]).filter(x=>!x.r).length,0), 0);
+    const head = `<span style="font-weight:700;color:${k.n===k.t&&k.t?'#16a34a':'var(--mu)'};">${k.n}/${k.t} artes</span>` + (nComOC?` <span style="cursor:pointer;font-weight:800;font-size:11px;background:${nPenOC?'#f59e0b':'#16a34a'};color:#fff;border-radius:10px;padding:2px 9px;margin-left:6px;" title="Clic para ver los comentarios del arte de esta OC" onclick="artepasosComPanel('${o.id}',0,event)">${nPenOC?'💬 '+nPenOC+' por revisar · '+nComOC+' en total':'✓ '+nComOC+' comentario'+(nComOC>1?'s':'')+' revisado'+(nComOC>1?'s':'')}</span>`:'') + (ed&&!todo&&k.t&&k.n<k.t?`<button class="btn btn-gr btn-xs" style="margin-left:auto;" onclick="refchkTodas('${o.id}','arte',true,event)">✔ Seleccionar todas</button>`:'');
     const rows = its.map((it,ix)=>{ if(!comprasItemOk(o,it)) return ''; const d = artepasosDe(o.id,it), st = refchkEstado(o,it,'arte');
       const cel = ARTEPASOS_DEF.map((p,i)=>{ const x = d[p.n], ok = !!x || st.on, prevOk = i===0 || !!d[ARTEPASOS_DEF[i-1].n] || st.on, dis = (!x && !prevOk) || !artepasosPuede(p) || st.todo || (st.on && !x);
-        const nC = ((d._c||{})[p.n]||[]).length;
-        return `<td style="text-align:center;${nC?'background:#fef3c7;box-shadow:inset 0 0 0 2px #f59e0b;':''}" title="${x?E((x.q||'')+' · '+new Date(x.t).toLocaleDateString('es-CO')):''}"><input type="checkbox" ${ok?'checked':''} ${dis?'disabled':''} style="width:16px;height:16px;accent-color:#16a34a;cursor:pointer;" onchange="artepasosMarcar('${o.id}',${ix},${p.n},this.checked,event)"><br>${nC?`<span style="cursor:pointer;font-size:10.5px;font-weight:800;background:#f59e0b;color:#fff;border-radius:10px;padding:1px 8px;display:inline-block;margin-top:2px;" title="Ver los comentarios de este paso" onclick="artepasosComentar('${o.id}',${ix},${p.n},event)">💬 ${nC}</span>`:`<span style="cursor:pointer;font-size:10px;color:var(--bl);opacity:.55;" title="Comentar este paso" onclick="artepasosComentar('${o.id}',${ix},${p.n},event)">💬</span>`}</td>`; }).join('');
+        const nC = ((d._c||{})[p.n]||[]).length, nP = ((d._c||{})[p.n]||[]).filter(x=>!x.r).length;
+        return `<td style="text-align:center;${nP?'background:#fef3c7;box-shadow:inset 0 0 0 2px #f59e0b;':nC?'background:#f0fdf4;':''}" title="${x?E((x.q||'')+' · '+new Date(x.t).toLocaleDateString('es-CO')):''}"><input type="checkbox" ${ok?'checked':''} ${dis?'disabled':''} style="width:16px;height:16px;accent-color:#16a34a;cursor:pointer;" onchange="artepasosMarcar('${o.id}',${ix},${p.n},this.checked,event)"><br>${nC?`<span style="cursor:pointer;font-size:10.5px;font-weight:800;background:${nP?'#f59e0b':'#16a34a'};color:#fff;border-radius:10px;padding:1px 8px;display:inline-block;margin-top:2px;" title="Ver los comentarios de este paso${nP?'':' (todos revisados)'}" onclick="artepasosComentar('${o.id}',${ix},${p.n},event)">${nP?'💬 '+nC:'✓ '+nC}</span>`:`<span style="cursor:pointer;font-size:10px;color:var(--bl);opacity:.55;" title="Comentar este paso" onclick="artepasosComentar('${o.id}',${ix},${p.n},event)">💬</span>`}</td>`; }).join('');
       const hechos = ARTEPASOS_DEF.filter(p=>d[p.n]).length, sig = ARTEPASOS_DEF.find(p=>!d[p.n]), puede = hechos===ARTEPASOS_DEF.length ? false : (sig && artepasosPuede(sig));
       const bt = hechos===ARTEPASOS_DEF.length||(st.on&&!hechos) ? '<span class="arte-mu">✅</span>' : puede ? `<button class="btn btn-gr btn-xs" style="white-space:nowrap;" onclick="comprasArteItem('${o.id}',${ix},true)">✔ Seleccionar todas</button>` : '';
       return `<tr><td style="font-family:monospace;"><b>${E(it.referencia||'')}</b></td><td>${E(it.descripcion||'')}</td><td style="text-align:right;">${infFmt(it.cantidad)}</td>${cel}<td style="text-align:center;">${bt}</td></tr>`; }).join('');
     const elegibles = p => its.filter(it=>{ if(!comprasItemOk(o,it)) return false; const d = artepasosDe(o.id,it), st = refchkEstado(o,it,'arte'); return !d[p.n] && !st.on && !st.todo && (p.n===1 || !!d[p.n-1]); }).length;
-    const comPaso = p => its.reduce((a,it)=> a + (comprasItemOk(o,it) ? ((artepasosDe(o.id,it)._c||{})[p.n]||[]).length : 0), 0);
-    const th0 = ARTEPASOS_DEF.map(p=>{ const n = artepasosPuede(p) ? elegibles(p) : 0, nc = comPaso(p); return `<th style="text-align:center;border-bottom:0;${nc?'background:#fef3c7;box-shadow:inset 0 3px 0 #f59e0b;':''}">${nc?`<div style="font-size:11px;font-weight:800;color:#b45309;margin-bottom:3px;">💬 ${nc} comentario${nc>1?'s':''}</div>`:''}${n?`<button class="btn btn-gr btn-xs" style="white-space:nowrap;font-size:10px;" title="Marcar el paso ${p.n} en las ${n} referencias que lo tienen disponible" onclick="comprasArtePasoTodas('${o.id}',${p.n})">✔ Seleccionar todas</button>`:''}</th>`; }).join('');
+    const comPaso = p => its.reduce((a,it)=> a + (comprasItemOk(o,it) ? ((artepasosDe(o.id,it)._c||{})[p.n]||[]).length : 0), 0), pendPaso = p => its.reduce((a,it)=> a + (comprasItemOk(o,it) ? ((artepasosDe(o.id,it)._c||{})[p.n]||[]).filter(x=>!x.r).length : 0), 0);
+    const th0 = ARTEPASOS_DEF.map(p=>{ const n = artepasosPuede(p) ? elegibles(p) : 0, nc = comPaso(p), np = pendPaso(p); return `<th style="text-align:center;border-bottom:0;${np?'background:#fef3c7;box-shadow:inset 0 3px 0 #f59e0b;':nc?'background:#f0fdf4;box-shadow:inset 0 3px 0 #16a34a;':''}">${nc?`<div style="font-size:11px;font-weight:800;color:${np?'#b45309':'#15803d'};margin-bottom:3px;cursor:pointer;text-decoration:underline;" title="Clic para ver los comentarios" onclick="artepasosComPanel('${o.id}',${p.n},event)">${np?'💬 '+nc+' comentario'+(nc>1?'s':'')+' · ver':'✓ '+nc+' revisado'+(nc>1?'s':'')}</div>`:''}${n?`<button class="btn btn-gr btn-xs" style="white-space:nowrap;font-size:10px;" title="Marcar el paso ${p.n} en las ${n} referencias que lo tienen disponible" onclick="comprasArtePasoTodas('${o.id}',${p.n})">✔ Seleccionar todas</button>`:''}</th>`; }).join('');
     return comprasOCBloque(o, head, `<th colspan="3" style="border-bottom:0;"></th>${th0}<th style="border-bottom:0;"></th></tr><tr><th>Referencia</th><th>Descripción</th><th style="text-align:right;">Cantidad</th>${th}<th style="text-align:center;font-size:10px;">Todos los pasos<div class="arte-mu" style="font-size:9px;">de la referencia</div></th>`, rows); }).join('');
 }
 async function comprasArtePasoTodas(ocId, n){
