@@ -2767,7 +2767,7 @@ function cbaSubirMov() {
       const A = CBA.d[r.banco] = CBA.d[r.banco] || { filas: [], archivos: [] }, k = x => [x.fecha, x.desc, x.monto, x.det.slice(0, 60)].join('|'), cnt = {}; A.filas.forEach(x => { cnt[k(x)] = (cnt[k(x)] || 0) + 1; });
       const vis = {}; r.filas.forEach(x => { const kk = k(x); vis[kk] = (vis[kk] || 0) + 1; if (vis[kk] > (cnt[kk] || 0)) { A.filas.push(x); n++; } });
       A.archivos.push(f.name); CBA.banco = r.banco; } catch (e) { bad.push(f.name); } }
-    cbaGuardar(); CBA.est = n + ' movimientos nuevos' + (bad.length ? ' · no pude leer: ' + bad.join(', ') : ''); cbaVista();
+    cbaGuardar(); CBA.est = n + ' movimientos nuevos' + (bad.length ? ' · no pude leer: ' + bad.join(', ') : ''); cbaVista(); if (n) cbaTraerPE(true);
   }; i.click();
 }
 // Egresos PE de Siesa (consulta auditoría de documentos / CxP): se buscan filas con un documento PE, su fecha y su valor
@@ -2787,6 +2787,17 @@ function cbaLeerPE(rows) {
   });
   return out;
 }
+// Egresos PE directo de Siesa (Cuentas por pagar): se consultan por el rango de fechas de los movimientos cargados
+const EGR_API = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-egresos';
+async function cbaTraerPE(auto) {
+  const F = Object.values(CBA.d).flatMap(a => a.filas), fe = F.map(f => f.fecha).filter(Boolean).sort();
+  if (!fe.length) { alert('Primero sube el movimiento diario del banco: así sé de qué fechas traer los egresos.'); return; }
+  const d0 = new Date(Date.parse(fe[0] + 'T12:00:00Z') - 15 * 864e5).toISOString().slice(0, 10), d1 = new Date(Math.min(Date.parse(fe[fe.length - 1] + 'T12:00:00Z') + 7 * 864e5, Date.now())).toISOString().slice(0, 10);
+  CBA.est = 'Trayendo egresos PE de Siesa (' + d0 + ' a ' + d1 + ')…'; cbaVista();
+  let j; try { const r = await fetch(EGR_API + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ desde: d0, hasta: d1 }) }); j = await r.json(); } catch (e) { j = { error: 'Sin conexión' }; }
+  if (!j || !j.ok) { CBA.est = ''; cbaVista(); if (!auto) alert((j && j.error) || 'No se pudieron traer los egresos de Siesa'); else CBA.est = 'No pude traer los PE de Siesa: ' + ((j && j.error) || ''); cbaVista(); return; }
+  CBA.pes = j.egresos; CBA.pesArchivo = 'Siesa (automático) ' + d0 + ' a ' + d1; cbaGuardar(); CBA.est = new Set(j.egresos.map(x => x.doc)).size + ' egresos PE traídos de Siesa'; cbaVista();
+}
 function cbaSubirPE() {
   if (typeof XLSX === 'undefined') { alert('No cargó la librería de Excel. Revisa la conexión.'); return; }
   const i = document.createElement('input'); i.type = 'file'; i.accept = '.xlsx,.xls,.csv'; i.multiple = true;
@@ -2798,7 +2809,8 @@ function cbaSubirPE() {
 }
 // Cruce: cada débito de clase PE busca un PE de igual valor (±$1) con la fecha más cercana; un PE se usa una sola vez
 function cbaCruzar(filas) {
-  const pes = (CBA.pes || []).map(p => Object.assign({ usado: false }, p)); filas.forEach(f => { f.pe = ''; f.est = ''; f.dd = null; });
+  const todos = CBA.pes || []; let base = todos.filter(p => !p.banco || nz(p.banco).includes(nz(CBA.banco))); if (!base.length) base = todos;   // PE de la cuenta de ese banco (si Siesa no trae el banco, se usan todos)
+  const pes = base.map(p => Object.assign({ usado: false }, p)); filas.forEach(f => { f.pe = ''; f.est = ''; f.dd = null; });
   filas.forEach(f => { if (f.clase === 'PE' && f.peMan) { f.pe = f.peMan; f.est = 'ok'; const q = pes.find(p => !p.usado && p.doc === f.peMan); if (q) { q.usado = true; f.tercero = q.tercero; } } });
   const dia = s => s ? Date.parse(s + 'T12:00:00') / 864e5 : null;
   filas.filter(f => f.clase === 'PE' && !f.peMan).sort((a, b) => a.fecha.localeCompare(b.fecha)).forEach(f => {
@@ -2811,10 +2823,9 @@ function cbaCruzar(filas) {
 const CBA_COLS = [
   { k: 'fecha', t: 'Fecha', date: 1, v: r => r.fecha, h: r => esc(r.fecha.slice(8, 10) + '/' + r.fecha.slice(5, 7) + '/' + r.fecha.slice(2, 4)) },
   { k: 'desc', t: 'Descripción', wrap: 1, v: r => r.desc, h: r => esc(r.desc) + (r.det ? '<div style="font-size:10px;color:#64748b">' + esc(r.det.slice(0, 90)) + '</div>' : '') },
-  { k: 'clase', t: 'Tipo', v: r => CBA_CL[r.clase][0], h: r => '<select title="Cambia el tipo si este movimiento sí necesita su egreso (PE)" onchange="cbaSet(' + r._i + ',\'clase\',this.value)" style="background:' + CBA_CL[r.clase][1] + ';border:1px solid #cbd5e1;border-radius:99px;padding:2px 6px;font-size:11px;font-weight:700">' + Object.keys(CBA_CL).map(c => '<option value="' + c + '"' + (c === r.clase ? ' selected' : '') + '>' + CBA_CL[c][0] + '</option>').join('') + '</select>' + (r.man ? '<div style="font-size:9px;color:#64748b">cambiado a mano</div>' : '') },
   { k: 'monto', t: 'Valor', num: 1, sum: 1, dec: 1, v: r => r.monto, h: r => '<b>' + fm2(r.monto) + '</b>' },
-  { k: 'est', t: 'Estado', v: r => r.est === 'ok' ? 'Con egreso' : r.est === 'fecha' ? 'Con egreso (fecha distinta)' : r.est === 'falta' ? (CBA.pes ? 'Falta egreso' : 'Sin PE cargados') : r.clase === 'CONT' ? 'Hacer documento contable' : 'No lleva PE', h: r => r.est === 'ok' ? '<span style="color:#16a34a;font-weight:700">✔ Con egreso</span>' : r.est === 'fecha' ? '<span style="color:#d97706;font-weight:700" title="El PE tiene el mismo valor pero la fecha está a ' + r.dd + ' días">⚠ Con egreso (fecha distinta)</span>' : r.est === 'falta' ? (CBA.pes ? '<span style="color:#dc2626;font-weight:700">✖ Falta egreso</span>' : '<span class="n">Sin PE cargados</span>') : r.clase === 'CONT' ? '<span style="color:#b45309;font-weight:700">📝 Hacer documento contable</span>' : '<span class="n">No lleva PE</span>' },
-  { k: 'pe', t: 'PE (Siesa)', v: r => r.pe || '', h: r => (r.pe && !r.peMan ? '<b>' + esc(r.pe) + '</b>' + (r.tercero ? '<div style="font-size:10px;color:#64748b">' + esc(r.tercero.slice(0, 40)) + '</div>' : '') : '') + (r.clase === 'PE' ? '<input value="' + esc(r.peMan || '') + '" placeholder="N.º egreso" title="Escribe el número del egreso (PE) de este movimiento" onchange="cbaSet(' + r._i + ',\'pe\',this.value)" style="width:90px;font-size:11px;padding:2px 4px' + (r.peMan ? ';font-weight:700' : '') + '">' : '') },
+  { k: 'clase', t: 'Tipo', v: r => CBA_CL[r.clase][0], h: r => '<select title="Cambia el tipo si este movimiento sí necesita su egreso (PE)" onchange="cbaSet(' + r._i + ',\'clase\',this.value)" style="background:' + CBA_CL[r.clase][1] + ';border:1px solid #cbd5e1;border-radius:99px;padding:2px 6px;font-size:11px;font-weight:700">' + Object.keys(CBA_CL).map(c => '<option value="' + c + '"' + (c === r.clase ? ' selected' : '') + '>' + CBA_CL[c][0] + '</option>').join('') + '</select>' + (r.man ? '<div style="font-size:9px;color:#64748b">cambiado a mano</div>' : '') },
+  { k: 'pe', t: 'PE (Siesa)', v: r => r.pe || '', h: r => (r.clase === 'PE' && r.est === 'falta' && CBA.pes ? '<div style="color:#dc2626;font-weight:700;font-size:11px">✖ Falta egreso</div>' : '') + (r.est === 'fecha' ? '<div style="color:#d97706;font-size:10px" title="El PE tiene el mismo valor pero la fecha está a ' + r.dd + ' días">⚠ fecha distinta</div>' : '') + (r.pe && !r.peMan ? '<b>' + esc(r.pe) + '</b>' + (r.tercero ? '<div style="font-size:10px;color:#64748b">' + esc(r.tercero.slice(0, 40)) + '</div>' : '') : '') + (r.clase === 'PE' ? '<input value="' + esc(r.peMan || '') + '" placeholder="N.º egreso" title="Escribe el número del egreso (PE) de este movimiento" onchange="cbaSet(' + r._i + ',\'pe\',this.value)" style="width:90px;font-size:11px;padding:2px 4px' + (r.peMan ? ';font-weight:700' : '') + '">' : '') },
   { k: 'nota', t: 'Anotado por tesorería', v: r => r.nota || '' }];
 const CBA_FIL = [['', 'Todos'], ['falta', 'Falta egreso'], ['ok', 'Con egreso'], ['CONT', 'Contabilidad'], ['NOM', 'Nómina'], ['TF', 'Traslados'], ['EG', 'Cheques']];
 function cbaSet(i, k, v) {
@@ -2833,7 +2844,7 @@ function cbaVista() {
   const gr = {}; cont.forEach(f => { const k = f.fecha + '|' + f.desc; gr[k] = gr[k] || { fecha: f.fecha, desc: f.desc, n: 0, monto: 0 }; gr[k].n++; gr[k].monto += f.monto; });
   const GC = Object.values(gr).sort((a, b) => a.fecha.localeCompare(b.fecha) || a.desc.localeCompare(b.desc));
   box.innerHTML = '<div class="bar" style="margin-bottom:8px">' + bancos.map(b => '<div class="chip' + (CBA.banco === b ? ' on' : '') + '" onclick="CBA.banco=\'' + b + '\';CBA.fil=\'\';cbaVista()">🏦 ' + esc(b) + ' (' + (CBA.d[b] ? CBA.d[b].filas.length : 0) + ')</div>').join('')
-    + '<button class="btn" onclick="cbaSubirMov()">📥 Subir movimiento diario del banco</button><button class="btn" onclick="cbaSubirPE()">📥 Subir egresos PE de Siesa</button>' + (bancos.length || CBA.pes ? '<button class="btn g" onclick="cbaLimpiar()">🗑 Limpiar</button>' : '') + '<span class="n">' + esc(CBA.est) + '</span></div>'
+    + '<button class="btn" onclick="cbaSubirMov()">📥 Subir movimiento diario del banco</button><button class="btn" onclick="cbaTraerPE()" title="Consulta los egresos PE directamente en Siesa (Cuentas por pagar)">🔄 Traer PE de Siesa</button><button class="btn g" onclick="cbaSubirPE()" title="Si prefieres, sube el Excel de egresos">📥 PE desde archivo</button>' + (bancos.length || CBA.pes ? '<button class="btn g" onclick="cbaLimpiar()">🗑 Limpiar</button>' : '') + '<span class="n">' + esc(CBA.est) + '</span></div>'
     + '<div class="n" style="margin:0 2px 10px">Solo se toman los <b>débitos</b> (Bogotá: indicador D · Bancolombia: valores con «−»). Comisiones, IVA y gravamen (GMF) van a <b>documento contable</b>; nómina, traslados y cheques no llevan PE. El resto debe tener su <b>egreso PE</b>: súbelo desde Siesa (consulta auditoría de documentos, solo tipo PE) para ver cuáles <b>faltan</b>.' + (CBA.pes ? ' · PE cargados: ' + CBA.pes.length + ' (' + esc(CBA.pesArchivo) + ')' : '') + '</div>'
     + (A ? '<div class="kpis">' + kp('Débitos del banco', fm(sum(F)), F.length + ' movimientos') + kp('Con egreso PE', fm(sum(con)), con.length + ' de ' + P.length, '#16a34a') + kp('Falta egreso', CBA.pes ? fm(sum(fal)) : '—', CBA.pes ? fal.length + ' movimientos' : 'sube los PE de Siesa', '#dc2626') + kp('Para contabilidad', fm(sum(cont)), cont.length + ' (comisiones, IVA, GMF)', '#b45309') + kp('Nómina / traslados / cheques', fm(sum(F.filter(f => ['NOM', 'TF', 'EG'].includes(f.clase)))), F.filter(f => ['NOM', 'TF', 'EG'].includes(f.clase)).length + ' movimientos') + (CBA.pes ? kp('PE sin movimiento en este extracto', String(sobran.length), fm(sum(sobran.map(p => ({ monto: p.valor })))) + ' · pueden ser de otro banco o de otra fecha') : '') + '</div>'
       + '<div class="bar" style="margin-bottom:8px">' + CBA_FIL.map(x => '<div class="chip' + (fil === x[0] ? ' on' : '') + '" onclick="CBA.fil=\'' + x[0] + '\';cbaVista()">' + x[1] + '</div>').join('') + '</div>'
