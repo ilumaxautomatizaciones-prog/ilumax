@@ -799,7 +799,76 @@ function clientes(D) {
   const o = DET.ord; arr.sort((a, b) => { const x = a[o], y = b[o]; return (typeof x === 'string' ? x.localeCompare(y) : (x == null ? -1e18 : x) - (y == null ? -1e18 : y)) * DET.dir; });
   return arr;
 }
+
+/* ===== Versus: varios meses o todo el año (pestaña Por asesor / clientes) ===== */
+const CMP = { sel: [], data: {}, por: 'cli', q: '', ord: 'tot', dir: -1, cargando: false };
+function cmpAbrir() { if (!CMP.sel.length) { CMP.sel = [DET.prev, DET.mes].filter(m => m && DET.meses.includes(m)).sort(); } DET.sub = 'cmp'; cmpCargar(); }
+function cmpSalir() { DET.sub = 'cli'; pintarDet(); }
+function cmpTog(m) { const i = CMP.sel.indexOf(m); if (i >= 0) CMP.sel.splice(i, 1); else CMP.sel.push(m); CMP.sel.sort(); cmpCargar(); }
+function cmpAnio() { const y = DET.mes.slice(0, 4); CMP.sel = DET.meses.filter(m => m.startsWith(y)).sort(); cmpCargar(); }
+function cmpSet(k, v) { CMP[k] = v; if (k === 'por') { CMP.ord = 'tot'; CMP.dir = -1; } pintarCmp(); }
+function cmpOrd(k) { if (CMP.ord === k) CMP.dir = -CMP.dir; else { CMP.ord = k; CMP.dir = k === 'nom' ? 1 : -1; } pintarCmp(); }
+async function cmpCargar() {
+  const falta = CMP.sel.filter(m => !CMP.data[m]);
+  if (!falta.length) { pintarCmp(); return; }
+  CMP.cargando = true; pintarCmp();
+  try {
+    for (let i = 0; i < falta.length; i += 4) {
+      await Promise.all(falta.slice(i, i + 4).map(async m => {
+        const r = await fetch(API_DET + '?k=' + encodeURIComponent(token()) + '&mes=' + m, { cache: 'no-store' }), d = await r.json();
+        if (!r.ok || d.error) throw new Error(d.error || ('Error en ' + m));
+        CMP.data[m] = d.facturas.filter(f => f[0].slice(0, 7) === m);
+      }));
+    }
+  } catch (e) { CMP.cargando = false; document.getElementById('det').innerHTML = '<div class="err"><b>No se pudo cargar.</b><br>' + esc(e.message) + '</div>'; return; }
+  CMP.cargando = false; pintarCmp();
+}
+function cmpFilas() {
+  const K = { cli: 2, ase: 3, can: 4 }[CMP.por], q = CMP.q.trim().toUpperCase(), M = {};
+  CMP.sel.forEach(m => (CMP.data[m] || []).forEach(f => {
+    if (DET.ase !== 'TODOS' && f[3] !== DET.ase) return;
+    const nom = f[K]; if (q && !nom.toUpperCase().includes(q) && !String(f[1]).includes(q)) return;
+    const o = M[nom] || (M[nom] = { nom, m: {}, tot: 0 }); o.m[m] = (o.m[m] || 0) + f[5]; o.tot += f[5];
+  }));
+  const A = Object.values(M), a = CMP.sel[0], b = CMP.sel[CMP.sel.length - 1], T = A.reduce((x, r) => x + r.tot, 0);
+  A.forEach(r => { r.var = CMP.sel.length > 1 ? vp(r.m[b] || 0, r.m[a] || 0) : null; r.vd = (r.m[b] || 0) - (r.m[a] || 0); r.pct = T ? r.tot / T : 0; });
+  const o = CMP.ord, g = r => o === 'nom' ? r.nom : o === 'var' ? (r.var == null ? -1e18 : r.var) : o === 'vd' ? r.vd : o === 'pct' ? r.pct : o.startsWith('m_') ? (r.m[o.slice(2)] || 0) : r.tot;
+  A.sort((x, y) => { const p = g(x), q2 = g(y); return (typeof p === 'string' ? p.localeCompare(q2) : p - q2) * CMP.dir; });
+  return A;
+}
+function pintarCmp() {
+  const el = document.getElementById('det'); if (!el) return;
+  const opt = (v, l, s) => '<option value="' + esc(v) + '"' + (s ? ' selected' : '') + '>' + esc(l) + '</option>';
+  const asesores = [...new Set(DET.rows.map(f => f[3]))].sort(), y = DET.mes.slice(0, 4);
+  let h = '<div class="bar" style="flex-wrap:wrap"><button class="btn g" onclick="cmpSalir()">← Volver al mes</button>'
+    + '<div class="chip' + (DET.meses.filter(m => m.startsWith(y)).every(m => CMP.sel.includes(m)) ? ' on' : '') + '" onclick="cmpAnio()">Todo el año ' + y + '</div>'
+    + DET.meses.slice().sort().map(m => '<div class="chip' + (CMP.sel.includes(m) ? ' on' : '') + '" onclick="cmpTog(\'' + m + '\')">' + mesLbl(m) + '</div>').join('') + '</div>'
+    + '<div class="bar"><select onchange="setDet(\'ase\',this.value);pintarCmp()">' + opt('TODOS', 'Todo el equipo', DET.ase === 'TODOS') + asesores.map(a => opt(a, a, a === DET.ase)).join('') + '</select>'
+    + '<select onchange="cmpSet(\'por\',this.value)">' + opt('cli', 'Por cliente', CMP.por === 'cli') + opt('ase', 'Por asesor', CMP.por === 'ase') + opt('can', 'Por canal', CMP.por === 'can') + '</select>'
+    + '<input placeholder="🔍 Buscar…" value="' + esc(CMP.q) + '" onchange="cmpSet(\'q\',this.value)"><button class="btn" onclick="cmpExcel()">📥 Excel de esta vista</button></div>';
+  if (!CMP.sel.length) { el.innerHTML = h + '<div class="warn">Elige uno o varios meses (o «Todo el año») para compararlos.</div>'; return; }
+  if (CMP.cargando) { el.innerHTML = h + '<div class="err">Cargando ' + CMP.sel.length + ' meses…</div>'; return; }
+  const R = cmpFilas(), T = R.reduce((a, r) => a + r.tot, 0), Th = (k, t) => '<th class="s" onclick="cmpOrd(\'' + k + '\')">' + t + (CMP.ord === k ? (CMP.dir > 0 ? ' ▲' : ' ▼') : '') + '</th>', a = CMP.sel[0], b = CMP.sel[CMP.sel.length - 1];
+  h += '<div class="card"><div style="padding:10px 14px;font-size:12px;color:#475569">Venta sin IVA · ' + CMP.sel.length + (CMP.sel.length === 1 ? ' mes' : ' meses') + (CMP.sel.length > 1 ? ' · la variación compara <b>' + mesLbl(b) + '</b> contra <b>' + mesLbl(a) + '</b>' : '') + ' · toca un encabezado para ordenar</div><div class="tw"><table class="sticky"><thead><tr>' + Th('nom', { cli: 'Cliente', ase: 'Asesor', can: 'Canal' }[CMP.por])
+    + CMP.sel.map(m => Th('m_' + m, mesLbl(m))).join('') + Th('tot', 'Total') + (CMP.sel.length > 1 ? Th('vd', 'Diferencia') + Th('var', 'Variación') : '') + Th('pct', '% del total') + '</tr></thead><tbody>'
+    + R.slice(0, 800).map(r => '<tr><td style="font-weight:600">' + esc(r.nom) + '</td>' + CMP.sel.map(m => '<td>' + (r.m[m] ? $(r.m[m]) : '—') + '</td>').join('') + '<td style="font-weight:700">' + $(r.tot) + '</td>' + (CMP.sel.length > 1 ? '<td class="' + (r.vd >= 0 ? 'up' : 'dn') + '">' + $(r.vd) + '</td><td>' + fv(r.var) + '</td>' : '') + '<td>' + Math.round(r.pct * 1000) / 10 + '%</td></tr>').join('')
+    + '<tr style="font-weight:800;background:#0f172a;color:#fff"><td>TOTAL · ' + R.length + ' filas</td>' + CMP.sel.map(m => '<td>' + $(R.reduce((x, r) => x + (r.m[m] || 0), 0)) + '</td>').join('') + '<td>' + $(T) + '</td>' + (CMP.sel.length > 1 ? '<td>' + $(R.reduce((x, r) => x + r.vd, 0)) + '</td><td>' + fv(vp(R.reduce((x, r) => x + (r.m[b] || 0), 0), R.reduce((x, r) => x + (r.m[a] || 0), 0))) + '</td>' : '') + '<td>100%</td></tr></tbody></table></div>' + (R.length > 800 ? '<div style="padding:8px 14px;font-size:11px;color:#64748b">Se muestran 800 de ' + R.length + ' filas; filtra o busca para ver el resto (el Excel trae todas).</div>' : '') + '</div>';
+  el.innerHTML = h;
+}
+async function cmpExcel() {
+  try {
+    await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+    const R = cmpFilas(), wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Versus'), nom = { cli: 'Cliente', ase: 'Asesor', can: 'Canal' }[CMP.por];
+    ws.addRow([nom, ...CMP.sel.map(mesLbl), 'Total', ...(CMP.sel.length > 1 ? ['Diferencia', 'Variación'] : []), '% del total']);
+    ws.getRow(1).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } }; });
+    R.forEach(r => ws.addRow([r.nom, ...CMP.sel.map(m => Math.round(r.m[m] || 0)), Math.round(r.tot), ...(CMP.sel.length > 1 ? [Math.round(r.vd), r.var == null ? '' : r.var] : []), r.pct]));
+    ws.columns.forEach((c, i) => { c.width = i === 0 ? 42 : 16; if (i > 0) c.numFmt = '"$" #,##0'; });
+    if (CMP.sel.length > 1) ws.getColumn(CMP.sel.length + 4).numFmt = '0%'; ws.getColumn(ws.columnCount).numFmt = '0.0%'; ws.views = [{ state: 'frozen', ySplit: 1, xSplit: 1 }]; ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columnCount } };
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'Versus_' + CMP.sel[0] + '_a_' + CMP.sel[CMP.sel.length - 1] + '.xlsx'; a.click();
+  } catch (e) { alert('No se pudo generar el Excel: ' + e.message); }
+}
 function pintarDet() {
+  if (DET.sub === 'cmp') { pintarCmp(); return; }
   const el = document.getElementById('det'), D = detDatos();
   const q = DET.q.trim().toUpperCase();
   const vC = sum(D.curA), vP = sum(D.prvA), vEq = sum(D.cur);
@@ -813,6 +882,7 @@ function pintarDet() {
   let h = '<div class="bar"><select onchange="setDet(\'mes\',this.value)">' + DET.meses.map(m => opt(m, mesLbl(m), m === DET.mes)).join('') + '</select>'
     + '<select onchange="setDet(\'ase\',this.value)">' + opt('TODOS', 'Todo el equipo', DET.ase === 'TODOS') + D.asesores.map(a => opt(a, a, a === DET.ase)).join('') + '</select>'
     + '<input placeholder="🔍 Buscar cliente o # de factura…" value="' + esc(DET.q) + '" onchange="setDet(\'q\',this.value)">'
+    + '<button class="btn" onclick="cmpAbrir()" title="Elige varios meses o todo el año para compararlos (versus)">📊 Varios meses / versus</button>'
     + '<button class="btn" onclick="descargarExcel()">📥 Excel avanzado</button>'
     + '<button class="btn" onclick="infAbrir()" title="Excel con los clientes de cada asesor, resumen general por canal y resumen por referencia. Tú eliges los meses">👥 Informe de clientes</button></div>';
   if (incompleto) h += '<div class="warn">⚠️ El mes anterior (' + mesLbl(DET.prev) + ') tiene pocas facturas cargadas; las comparaciones contra ese mes pueden verse más altas de lo real.</div>';
