@@ -2202,7 +2202,7 @@ function extForm(r) {
     + f('', 'Cuenta en el mes', '<select id="fMes"><option value="">Automático (según su fecha / identificación)</option>' + extMeses().concat(r.mes_cuenta && !extMeses().some(m => m[0] === r.mes_cuenta) ? [[r.mes_cuenta, r.mes_cuenta]] : []).map(m => '<option value="' + m[0] + '"' + (r.mes_cuenta === m[0] ? ' selected' : '') + '>' + m[1] + '</option>').join('') + '</select><div style="font-size:11px;color:#64748b">Si lo eliges, este movimiento se muestra y suma solo en ese mes (no en los demás).</div>', 1)
     + '</div><div class="mf">' + (r.id ? '<button class="btn r" onclick="extBorrar(' + r.id + ')">🗑 Eliminar</button>' : '') + '<button class="btn g" onclick="extCerrar()">Cancelar</button><button class="btn" onclick="extGuardar(' + (r.id || 0) + ')">💾 Guardar</button></div></div></div>';
 }
-function extAbrir(r) { const d = document.createElement('div'); d.id = 'xwrap'; d.innerHTML = extForm(r); document.body.appendChild(d); setTimeout(() => { if (!r.id) $('fBan').focus(); rcInfo(); if (!r.cliente && (r.nit || r.ref_cliente)) cliPorRef(r.nit ? 'fNit' : 'fRef'); }, 30); }
+function extAbrir(r) { const d = document.createElement('div'); d.id = 'xwrap'; d.dataset.id = r.id || ''; d.innerHTML = extForm(r); document.body.appendChild(d); setTimeout(() => { if (!r.id) $('fBan').focus(); rcInfo(); if (!r.cliente && (r.nit || r.ref_cliente)) cliPorRef(r.nit ? 'fNit' : 'fRef'); }, 30); }
 function extCerrar() { const w = $('xwrap'); if (w) w.remove(); }
 function extNuevo() { const hoy = (D && D.hoy) || new Date().toISOString().slice(0, 10), m = /^\d{4}-\d{2}$/.test(EXT.mes) ? EXT.mes : hoy.slice(0, 7); extAbrir({ banco: 'BANCOLOMBIA', fecha: m === hoy.slice(0, 7) ? hoy : m + '-01' }); }
 function extEditar(id) { const r = (EXT.cache[EXT.mes] || []).find(x => x.id === id); if (r) extAbrir(r); }
@@ -2227,9 +2227,25 @@ async function extRefrescar() {
   if (EXT.val) await extValidar(true);
   extPintar(); window.scrollTo(0, y);
 }
+/* Movimiento sin RC: busca en Siesa un recibo con el mismo valor (y NIT) y lo ofrece para aceptar con un clic */
+async function rcSugerir() {
+  const b = $('fRcInfo'); if (!b || !$('fMon')) return; const monto = Number(String($('fMon').value).replace(/[^\d.\-]/g, '')), fec = $('fFec') && $('fFec').value;
+  if (!(monto > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(fec || '') || /^MODERNO$/i.test(($('fCan') && $('fCan').value || '').trim())) return;
+  const nit = String(($('fNit') && $('fNit').value) || ($('fRef') && $('fRef').value) || '').replace(/\D/g, ''), idAct = (($('xwrap') && $('xwrap').dataset.id) || '');
+  b.innerHTML = '<span style="color:#64748b">Buscando en Siesa un RC con este valor…</span>';
+  const hoy = (D && D.hoy) || new Date().toISOString().slice(0, 10), d0 = new Date(Date.parse(fec + 'T12:00:00Z') - 3 * 864e5).toISOString().slice(0, 10), d1 = new Date(Math.min(Date.parse(fec + 'T12:00:00Z') + 75 * 864e5, Date.parse(hoy + 'T12:00:00Z'))).toISOString().slice(0, 10);
+  const j = await extApi({ accion: 'sbs', desde: d0, hasta: d1 }); if ($('fRc') && $('fRc').value.trim()) return;
+  if (!j || !j.ok) { b.innerHTML = ''; return; }
+  let C = j.rcs.filter(r => Math.abs(Number(r.valor) - monto) <= 5); if (!C.length) { b.innerHTML = '<span style="color:#64748b">No hay un RC en Siesa con este valor todavía.</span>'; return; }
+  const u = await extApi({ accion: 'listar', rcs: C.map(r => r.consec) }); if ($('fRc') && $('fRc').value.trim()) return;
+  const usados = new Set(((u && u.filas) || []).filter(x => String(x.id) !== idAct).map(x => String(x.rc))); C = C.filter(r => !usados.has(String(r.consec)));
+  if (!C.length) { b.innerHTML = '<span style="color:#64748b">Los RC de Siesa con este valor ya están usados en otros movimientos.</span>'; return; }
+  const mismo = r => nit && String(r.nit).replace(/\D/g, '').slice(0, 9) === nit.slice(0, 9); C.sort((x, y) => (mismo(y) ? 1 : 0) - (mismo(x) ? 1 : 0));
+  b.innerHTML = C.slice(0, 3).map(r => '<div style="margin-top:4px;padding:6px 8px;border-radius:8px;background:' + (mismo(r) ? '#dbeafe' : '#fef9c3') + ';font-size:11.5px">💡 <b>' + (mismo(r) ? '¿Es este RC?' : 'Mismo valor, otro NIT. ¿Es este?') + '</b> RC ' + r.consec + ' · ' + esc(r.fecha) + ' · ' + esc(r.cliente) + ' · ' + fm2(Number(r.valor)) + ' <button type="button" class="btn" style="padding:2px 8px;font-size:11px;margin-left:6px" onclick="$(\'fRc\').value=\'' + r.consec + '\';rcInfo()">✔ Sí, es este</button></div>').join('');
+}
 async function rcInfo() {
   const b = $('fRcInfo'); if (!b) return; const rc = $('fRc').value.trim();
-  if (!/^\d+$/.test(rc)) { b.textContent = /^(NA|TES)/i.test(rc) ? 'Sin validación en Siesa (NA-/TES-).' : ''; return; }
+  if (!/^\d+$/.test(rc)) { b.textContent = /^(NA|TES)/i.test(rc) ? 'Sin validación en Siesa (NA-/TES-).' : ''; if (!rc) rcSugerir(); return; }
   if (/^MODERNO$/i.test(($('fCan') && $('fCan').value || '').trim())) { b.innerHTML = '<span style="color:#64748b">Canal Moderno: el recibo va por Contabilidad → Documentos; por ahora no se valida en Siesa.</span>'; return; }
   /* barra de progreso 0→100 mientras se busca el RC en Siesa (si es muy reciente, se consulta directo) */
   const barra = p => '<div style="max-width:340px"><div style="font-size:11px;color:#64748b;margin-bottom:3px">Buscando el RC en Siesa… <b>' + p + '%</b></div><div style="height:8px;background:#e2e8f0;border-radius:6px;overflow:hidden"><div style="height:100%;width:' + p + '%;background:#2563eb;transition:width .25s"></div></div></div>';
