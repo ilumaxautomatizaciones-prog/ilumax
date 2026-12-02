@@ -2025,7 +2025,8 @@ async function extCargarMes(m, forzar) {
   }
   // Mes actual: se agregan (con su misma fecha) los movimientos SIN IDENTIFICAR de los meses anteriores del año, para que no se pierdan de vista
   const hoy = (D && D.hoy) || new Date().toISOString().slice(0, 10);
-  if (/^\d{4}-\d{2}$/.test(m) && m === hoy.slice(0, 7)) {
+  const hm = hoy.slice(0, 7), pm = new Date(Date.parse(hm + '-01T12:00:00Z') - 5 * 864e5).toISOString().slice(0, 7);   // mes actual y mes anterior (en cierre)
+  if (/^\d{4}-\d{2}$/.test(m) && (m === hm || m === pm)) {
     const p = await extApi({ accion: 'listar', pendientes: true });
     if (p && p.ok) { const ini = extRango(m)[0], an = hoy.slice(0, 4) + '-01-01', ids = new Set(j.filas.map(r => r.id));
       const arr = p.filas.filter(r => r.fecha >= an && r.fecha < ini && extEst(r) === 'sinid' && !ids.has(r.id) && !r.mes_cuenta).map(r => Object.assign(r, { _arr: true }));
@@ -2096,7 +2097,7 @@ function extSubPintar() {
   $('xcruce').style.display = v === 'cru' ? '' : 'none'; $('xcardext').style.display = v === 'ext' ? '' : 'none'; if ($('xcardext2')) $('xcardext2').style.display = v === 'ext' ? '' : 'none';
 }
 function extSub(v) { EXT.vista = v; extSubPintar(); }
-async function extMes(m) { EXT.mes = m; EXT.q = ''; EXT.banco = ''; EXT.est = ''; EXT.ej = ''; EXT.cruce = null; await extVista(); }
+async function extMes(m) { EXT.mes = m; EXT.val = null; EXT.q = ''; EXT.banco = ''; EXT.est = ''; EXT.ej = ''; EXT.cruce = null; await extVista(); }
 /* ---- buscador de clientes ---- */
 function cliBuscar(v) {
   const L = $('fLista'); if (!L) return; const t = nz(v).split(/\s+/).filter(Boolean);
@@ -2242,22 +2243,26 @@ const VAL_COLS = [
   { k: 'ej', t: 'Ejecutivo', v: r => r.ejecutivo },
   { k: 'usr', t: 'Quién lo puso', v: r => r.usuario },
   { k: 'scli', t: 'Cliente de ese RC en Siesa', wrap: 1, v: r => r.sCli },
-  { k: 'snit', t: 'NIT en Siesa', v: r => r.sNit },
   { k: 'sval', t: 'Valor RC en Siesa', num: 1, dec: 1, v: r => r.sValor == null ? '' : r.sValor, h: r => r.sValor == null ? '–' : fm2(r.sValor) }];
+const valMes = m => /^\d{4}-\d{2}$/.test(m) ? MESES[+m.slice(5, 7) - 1] + ' ' + m.slice(0, 4) : (m === 'pend' ? 'Pendientes' : '2025');
 async function extValidar(silencio) {
-  const b = $('xval'); if (!b) return;
-  if (!silencio) b.innerHTML = '<div class="err">Validando los RC del extracto contra Siesa…</div>';
-  const j = await extApi({ accion: 'validar_rc' });
-  if (!j || !j.ok) { b.innerHTML = '<div class="err">' + esc((j && j.error) || 'No se pudo validar') + '</div>'; return; }
-  EXT.val = j; valPintar();
+  const b = $('xval'); if (!b) return; const m = EXT.mes;
+  if (!silencio) b.innerHTML = '<div class="err">Validando los RC de ' + esc(valMes(m)) + ' contra Siesa…</div>';
+  const R = (EXT.cache[m] || []).filter(r => /^\d+$/.test(String(r.rc || '').trim())), rcs = [...new Set(R.map(r => String(r.rc).trim()))], info = {}; let desde = '';
+  for (let i = 0; i < rcs.length; i += 250) { const j = await extApi({ accion: 'rc_check', rcs: rcs.slice(i, i + 250) }); if (!j || !j.ok) { b.innerHTML = '<div class="err">' + esc((j && j.error) || 'No se pudo validar') + '</div>'; return; } Object.assign(info, j.rcs); desde = j.desde || desde; }
+  const P = []; let ok = 0, fuera = 0;
+  R.forEach(r => { const s = info[String(r.rc).trim()]; if (!s) return; if (s.fuera) { fuera++; return; }
+    const est = !s.existe ? 'RC NO está en Siesa' : s.anulado ? 'RC anulado en Siesa' : ''; if (!est) { ok++; return; }
+    P.push({ id: r.id, fecha: String(r.fecha).slice(0, 10), banco: r.banco, descripcion: r.descripcion, monto: Number(r.monto), cliente: r.cliente, nit: r.nit, rc: r.rc, ejecutivo: r.ejecutivo, usuario: r.usuario, est, sNit: s.nit || '', sCli: s.cliente || '', sValor: s.valor == null ? null : s.valor }); });
+  EXT.val = { mes: m, total: R.length - fuera, ok_n: ok, fuera, problemas: P, desde }; valPintar();
 }
 function valPintar() {
-  const b = $('xval'), V = EXT.val; if (!b || !V) return; const P = V.problemas;
-  b.innerHTML = '<div class="card" style="border-top:3px solid ' + (P.length ? '#b91c1c' : '#15803d') + '"><h2>✅ Validar RC · ' + (P.length ? '<span style="color:#b91c1c">' + P.length + ' con problema</span>' : '<span style="color:#15803d">todo en orden</span>') + ' · ' + V.ok_n + ' verificados en Siesa</h2>'
-    + '<div style="padding:10px 14px;font-size:12px;color:#475569;line-height:1.7">Se revisaron <b>' + V.total + '</b> movimientos con número de RC (desde ' + esc(V.desde) + ', fecha desde la que Cartera tiene los recibos de Siesa; los RC anteriores no se pueden verificar). Los NA-/TES- no se validan. '
-    + (P.length ? '<br><b style="color:#b91c1c">Estos movimientos dicen tener RC pero ese recibo NO está registrado (o está anulado / de otro cliente) en Siesa: no los des por pagados.</b> Haz clic en una fila para corregir el RC.' : '<br>Todos los RC puestos existen en Siesa. (Siesa se sincroniza cada 30 min: un RC recién creado puede tardar en aparecer.)') + '</div>'
+  const b = $('xval'), V = EXT.val; if (!b || !V) return; if (V.mes !== EXT.mes) { b.innerHTML = ''; return; } const P = V.problemas, mes = valMes(V.mes);
+  b.innerHTML = '<div class="card" style="border-top:3px solid ' + (P.length ? '#b91c1c' : '#15803d') + '"><h2>✅ Validar RC de ' + esc(mes) + ' · ' + (P.length ? '<span style="color:#b91c1c">' + P.length + ' dicen tener RC y NO está en Siesa</span>' : '<span style="color:#15803d">todo en orden</span>') + ' · ' + V.ok_n + ' verificados</h2>'
+    + '<div style="padding:10px 14px;font-size:12px;color:#475569;line-height:1.7">Solo se revisan los movimientos de <b>' + esc(mes) + '</b> que tienen número de RC (' + V.total + '). Los NA-/TES- no se validan' + (V.fuera ? ' y ' + V.fuera + ' RC anteriores a ' + esc(V.desde) + ' no se pueden verificar' : '') + '. '
+    + (P.length ? '<br><b style="color:#b91c1c">Estos movimientos dicen tener RC pero ese recibo NO está registrado (o está anulado) en Siesa: no los des por pagados.</b> Clic en una fila para corregir el RC.' : '<br>Todos los RC de este mes existen en Siesa. (Siesa se sincroniza cada 30 min: un RC recién creado puede tardar en aparecer.)') + '</div>'
     + '<div class="bar" style="padding:0 14px"><button class="btn" onclick="extValidar()">🔄 Revalidar</button><button class="btn g" onclick="xgCols(event,\'val\')">▦ Columnas</button><button class="btn g" onclick="xgLimpiar(\'val\')">✖ Quitar filtros y orden</button><button class="btn g" onclick="xgExcel(\'val\')">⬇ Excel de esta vista</button><button class="btn g" onclick="EXT.val=null;$(\'xval\').innerHTML=\'\'">Cerrar</button></div><div class="tw" id="xg_val"></div></div>';
-  xgInit('val', VAL_COLS, { rows: P, limit: 1500, nombre: 'Validar_RC', attr: r => ' class="c" onclick="valEditar(' + r.id + ')"' }); xgPaint('val');
+  xgInit('val', VAL_COLS, { rows: P, limit: 1500, nombre: 'Validar_RC_' + V.mes, attr: r => ' class="c" onclick="valEditar(' + r.id + ')"' }); xgPaint('val');
 }
 async function valEditar(id) {
   let r = Object.values(EXT.cache).flat().find(x => x.id === id);
