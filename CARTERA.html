@@ -238,7 +238,7 @@ function vista(soloTabla) {
   } else if (TAB === 'ext') {
     extVista();
   } else if (TT === 'cba') {
-    c.innerHTML = '<div id="cbaBox" style="padding:4px 2px"></div>'; cbaVista();
+    c.innerHTML = '<div id="cbaBox" style="padding:4px 2px"></div>'; cbaVista(); cbaAbrir();
   } else if (TAB === 'ccl') {
     cclVista();
   } else if (TAB === 'ofac') {
@@ -2734,8 +2734,22 @@ async function ctNota(id) {
 
 /* ===== Conciliación bancaria: movimiento diario del banco (solo débitos) vs egresos PE de Siesa ===== */
 const CBA = { banco: 'BANCO DE BOGOTA', d: {}, pes: null, pesArchivo: '', est: '', ok: false };
-try { const g = JSON.parse(localStorage.getItem('cart_cba') || 'null'); if (g) { CBA.d = g.d || {}; CBA.pes = g.pes || null; CBA.pesArchivo = g.pesArchivo || ''; } } catch (e) { }
-function cbaGuardar() { try { localStorage.setItem('cart_cba', JSON.stringify({ d: CBA.d, pes: CBA.pes, pesArchivo: CBA.pesArchivo })); } catch (e) { } }
+try { const g = JSON.parse(localStorage.getItem('cart_cba') || 'null'); if (g) { CBA.d = g.d || {}; CBA.pes = g.pes || null; CBA.pesArchivo = g.pesArchivo || ''; CBA.pesTs = g.pesTs || 0; } } catch (e) { }
+function cbaGuardar(noPush) {
+  try { localStorage.setItem('cart_cba', JSON.stringify({ d: CBA.d, pes: CBA.pes, pesArchivo: CBA.pesArchivo, pesTs: CBA.pesTs })); } catch (e) { }
+  if (!noPush) { clearTimeout(CBA._t); CBA._t = setTimeout(cbaPush, 500); }
+}
+// Los movimientos del banco quedan en el servidor: todos los usuarios de Cartera ven lo mismo
+async function cbaPush() {
+  const j = await egrApi({ accion: 'cba_set', d: CBA.d });
+  if (!j || !j.ok) { CBA.est = '⚠ No se pudo guardar en el servidor: ' + ((j && j.error) || 'sin conexión'); cbaVista(); }
+}
+async function cbaCargar(forzar) {
+  if (!forzar && CBA.cargado && Date.now() - CBA.cargado < 60000) return;
+  const j = await egrApi({ accion: 'cba_get' }); if (!j || !j.ok) return; CBA.cargado = Date.now();
+  if (Object.keys(j.d || {}).length) { CBA.d = j.d; CBA.quien = j.usuario; CBA.cuando = j.ts; cbaGuardar(true); }
+  else if (Object.keys(CBA.d).length) cbaPush();   // lo que ya estaba solo en este equipo se sube al servidor
+}
 // Clase de movimiento según lo que ya se hace hoy a mano: comisiones, IVA y GMF → documento contable; nómina; traslados (TF); cheques (EG); lo demás necesita su egreso PE
 function cbaClase(desc, txt) {
   const s = (desc + ' ' + (txt || '')).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -2764,7 +2778,7 @@ function cbaSubirMov() {
   if (typeof XLSX === 'undefined') { alert('No cargó la librería de Excel. Revisa la conexión.'); return; }
   const i = document.createElement('input'); i.type = 'file'; i.accept = '.xlsx,.xls,.csv'; i.multiple = true;
   i.onchange = async () => {
-    const bad = []; let n = 0;
+    const bad = []; let n = 0; await cbaCargar(true);
     for (const f of i.files) { try { const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true }); let r = null; for (const sn of wb.SheetNames) { r = cbaLeer(XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: null })); if (r && r.filas.length) break; }
       if (!r || !r.filas.length) { bad.push(f.name); continue; }
       const A = CBA.d[r.banco] = CBA.d[r.banco] || { filas: [], archivos: [] }, k = x => [x.fecha, x.desc, x.monto, x.det.slice(0, 60)].join('|'), cnt = {}; A.filas.forEach(x => { cnt[k(x)] = (cnt[k(x)] || 0) + 1; });
@@ -2792,14 +2806,16 @@ function cbaLeerPE(rows) {
 }
 // Egresos PE directo de Siesa (Cuentas por pagar): se consultan por el rango de fechas de los movimientos cargados
 const EGR_API = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-egresos';
+const egrApi = async b => { try { const r = await fetch(EGR_API + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } };
 async function cbaTraerPE(auto) {
   const F = Object.values(CBA.d).flatMap(a => a.filas), fe = F.map(f => f.fecha).filter(Boolean).sort();
   if (!fe.length) { alert('Primero sube el movimiento diario del banco: así sé de qué fechas traer los egresos.'); return; }
   const d0 = new Date(Date.parse(fe[0] + 'T12:00:00Z') - 15 * 864e5).toISOString().slice(0, 10), d1 = new Date(Math.min(Date.parse(fe[fe.length - 1] + 'T12:00:00Z') + 7 * 864e5, Date.now())).toISOString().slice(0, 10);
+  if (CBA.trayendo) return; CBA.trayendo = true;
   CBA.est = 'Trayendo egresos PE de Siesa (' + d0 + ' a ' + d1 + ')…'; cbaVista();
-  let j; try { const r = await fetch(EGR_API + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ desde: d0, hasta: d1 }) }); j = await r.json(); } catch (e) { j = { error: 'Sin conexión' }; }
+  const j = await egrApi({ desde: d0, hasta: d1 }); CBA.trayendo = false;
   if (!j || !j.ok) { CBA.est = ''; cbaVista(); if (!auto) alert((j && j.error) || 'No se pudieron traer los egresos de Siesa'); else CBA.est = 'No pude traer los PE de Siesa: ' + ((j && j.error) || ''); cbaVista(); return; }
-  CBA.pes = j.egresos; CBA.pesArchivo = 'Siesa (automático) ' + d0 + ' a ' + d1; cbaGuardar(); CBA.est = new Set(j.egresos.map(x => x.doc)).size + ' egresos PE traídos de Siesa'; cbaVista();
+  CBA.pes = j.egresos; CBA.pesArchivo = 'Siesa (automático) ' + d0 + ' a ' + d1; CBA.pesTs = Date.now(); cbaGuardar(true); CBA.est = new Set(j.egresos.map(x => x.doc)).size + ' egresos PE traídos de Siesa'; cbaVista();
 }
 function cbaSubirPE() {
   if (typeof XLSX === 'undefined') { alert('No cargó la librería de Excel. Revisa la conexión.'); return; }
@@ -2857,7 +2873,12 @@ function cbaVista() {
   xgInit('cba', CBA_COLS, { rows: V, limit: 800, nombre: 'Conciliacion_' + CBA.banco.replace(/\W+/g, '_'), attr: r => ' style="background:' + (r.est === 'falta' && CBA.pes ? '#fef2f2' : r.est === 'fecha' ? '#fffbeb' : r.clase === 'CONT' ? '#fffbeb' : '') + '"' }); xgPaint('cba');
   if (GC.length) { xgInit('cbc', [{ k: 'fecha', t: 'Fecha', date: 1, v: r => r.fecha }, { k: 'desc', t: 'Concepto', v: r => r.desc }, { k: 'n', t: 'Movimientos', num: 1, sum: 1, v: r => r.n }, { k: 'monto', t: 'Valor', num: 1, sum: 1, dec: 1, v: r => r.monto, h: r => '<b>' + fm2(r.monto) + '</b>' }], { rows: GC, limit: 800, nombre: 'Contabilidad_' + CBA.banco.replace(/\W+/g, '_') }); xgPaint('cbc'); }
 }
-function cbaLimpiar() { if (!confirm('¿Borrar los movimientos y egresos cargados en este equipo?')) return; CBA.d = {}; CBA.pes = null; CBA.pesArchivo = ''; CBA.est = ''; cbaGuardar(); cbaVista(); }
+async function cbaAbrir() {
+  await cbaCargar(); cbaVista();
+  const hay = Object.values(CBA.d).some(a => a.filas && a.filas.length);
+  if (hay && (!CBA.pes || (/^Siesa/.test(CBA.pesArchivo) && Date.now() - (CBA.pesTs || 0) > 30 * 60e3))) cbaTraerPE(true);
+}
+function cbaLimpiar() { if (!confirm('¿Borrar los movimientos y egresos cargados? Se borran para TODOS los usuarios de Cartera.')) return; CBA.d = {}; CBA.pes = null; CBA.pesArchivo = ''; CBA.est = ''; cbaGuardar(); cbaVista(); }
 
 </script>
 </body>
