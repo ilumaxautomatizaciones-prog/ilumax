@@ -1349,13 +1349,14 @@ async function conPlanoGen() {
   if (!P.cons) P.cons = conSig();
   const nitC = its[0].d.nit; let ctaMas = String(P.ctaMas || '').trim();
   if (mas.length || conPend().length) { const rs = await conCxpResolver(masR, nitC, its[0].cli, conPend()); if (rs === false) return; if (rs) { mas = rs; rs.extra.forEach(x => { masR.push(x); const k = pendR.indexOf(x); if (k >= 0) pendR.splice(k, 1); }); } }
+  const sinCtaR = new Set();   // MAS/VPP sin cuenta ni cruce: salen del plano y se suben a mano
   if (mas.some(m => !m.cta)) {
     if (ctaMas) conCtaMasGuardar(nitC, ctaMas);
     else ctaMas = conCtaMasBuscar(nitC, its[0].cli, mas);
-    if (!ctaMas) { ctaMas = (prompt('No encontré la cuenta contable de los ' + mas.length + ' documento(s) MAS/VPP de ' + (its[0].cli || nitC) + '.\nEscribe el número de cuenta (se recordará para este cliente):') || '').replace(/\D/g, ''); if (!ctaMas) return; conCtaMasGuardar(nitC, ctaMas); }
+    if (!ctaMas) { ctaMas = (prompt('No encontré la cuenta contable de los ' + mas.filter(m => !m.cta).length + ' documento(s) MAS/VPP de ' + (its[0].cli || nitC) + '.\nEscribe el número de cuenta (se recordará para este cliente).\nSi lo dejas vacío o das Cancelar, el plano se descarga SIN esos documentos (el recibo se sube a mano).') || '').replace(/\D/g, ''); if (ctaMas) conCtaMasGuardar(nitC, ctaMas); else { mas.forEach((m, i) => { if (!m.cta && masR[i]) sinCtaR.add(masR[i]); }); mas = mas.filter(m => m.cta); } }
   }
   const otros = pendR.length ? [{ cta: ctaP, cart: /^130505/.test(ctaP), items: pendR.map(r => ({ num: r.num, monto: r.monto })), monto: pendR.reduce((a, r) => a + r.monto, 0), notas: 'DESCUENTOS CLIENTE (PENDIENTES)', n: pendR.length }] : [];
-  const o = { banco: !previo ? CON.rows.reduce((a, r) => a + r.monto, 0) : null, otros, tipo: P.tipo.toUpperCase(), cons: +P.cons, fecha: P.fecha, nit: nitC, suc: its[0].d.suc || '001', ctaIca: P.ctaIca, ctaIcaY: P.ctaIcaY, ctaRte: P.ctaRte, ctaBanco: P.ctaBanco, ctaMas: ctaMas || '23359590', elab: P.elab !== false, mas, notas: 'PAGO FACTURAS ' + (its[0].cli || '').slice(0, 30) };
+  const o = { banco: !previo ? CON.rows.reduce((a, r) => a + (sinCtaR.has(r) ? 0 : r.monto), 0) : null, otros, tipo: P.tipo.toUpperCase(), cons: +P.cons, fecha: P.fecha, nit: nitC, suc: its[0].d.suc || '001', ctaIca: P.ctaIca, ctaIcaY: P.ctaIcaY, ctaRte: P.ctaRte, ctaBanco: P.ctaBanco, ctaMas: ctaMas || '23359590', elab: P.elab !== false, mas, notas: 'PAGO FACTURAS ' + (its[0].cli || '').slice(0, 30) };
   const dfx = its.reduce((a, x) => a + x.monto + x.ica + x.rte - x.cartera, 0);
   if (Math.abs(dfx) > 0.5 && Math.abs(dfx) <= 10) { let cc0 = ''; try { cc0 = localStorage.getItem('cart_ccaj') || '11005'; } catch (e) { } const cc = prompt('El plano lleva ' + fm(Math.abs(dfx)) + ' de AJUSTE AL PESO (cuenta ' + (dfx < 0 ? '53959505' : '42955115') + ').\nCentro de costo de esa línea (debe ser de un grupo que acepte esa cuenta; si Siesa da el error 11005, pregúntale a contabilidad cuál usan).\nDéjalo vacío para NO incluir la línea y ajustar el peso a mano en Siesa:', cc0); if (cc === null) return; try { localStorage.setItem('cart_ccaj', cc.trim()); } catch (e) { } o.ccAj = cc.trim(); o.sinAj = !cc.trim(); }
   const r = conPlano(its.map(x => ({ d: x.d, cartera: x.cartera, monto: x.monto, ica: x.ica, rte: x.rte, bruto: x.bruto, iva: x.iva, zona: x.zona })), o);
@@ -1363,8 +1364,9 @@ async function conPlanoGen() {
   const pend = conPend();
   if (r.chk !== 0 && !confirm('El banco va por ' + (o.banco != null ? 'el monto pagado del archivo' : 'los documentos de este plano') + ' (' + fm(r.pag) + '), pero el plano queda descuadrado por ' + fm(r.chk) + (pend.length && !ctaP ? ' (hay ' + pend.length + ' pendiente(s) por ' + fm(pend.reduce((a, x) => a + x.monto, 0)) + ' sin cuenta)' : '') + '. Complétalo en Siesa mientras está en elaboración.\n¿Descargar el plano de todos modos?')) return;
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.txt], { type: 'text/plain;charset=iso-8859-1' })); a.download = 'Plano_' + o.tipo + '_' + (String(its[0].cli || nitC).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28) || o.cons) + '.txt'; a.click();
-  const tag = o.tipo + '-' + o.cons; its.concat(masR, pendR).forEach(x => { x.plano = tag; });
+  const tag = o.tipo + '-' + o.cons; its.concat(masR.filter(x => !sinCtaR.has(x)), pendR).forEach(x => { x.plano = tag; });
   CON.pl.hecho = tag; conGuardar(true); CON.pl.cons = ''; conRepintar();
+  if (sinCtaR.size) alert('⚠ Quedaron fuera del plano ' + sinCtaR.size + ' documento(s) MAS/VPP sin cuenta ni cruce: ' + [...sinCtaR].map(x => x.num).join(', ') + '.\nSube esos recibos a mano en Siesa.');
   alert('Plano ' + tag + ' generado: ' + r.n + ' facturas por valor cartera ' + fm(r.car) + '\nBanco ' + fm(r.pag) + (mas.length ? ' · MAS ' + fm(-mas.reduce((s, m) => s + m.monto, 0)) : '') + (otros.length ? ' · Descuentos cliente ' + fm(-otros[0].monto) : '') + ' · ICA ' + fm(r.ica) + ' · RTE IVA ' + fm(r.rte) + (o.elab ? '\nVa con estado 0 (elaboración): revísalo y apruébalo en Siesa.' : '\nDébitos = créditos.') + (conPend().length ? '\nQuedan ' + conPend().length + ' pendiente(s) por ' + fm(conPend().reduce((a, x) => a + x.monto, 0)) + ' en la lista de pendientes.' : ''));
 }
 
@@ -2028,7 +2030,8 @@ async function extCargarMes(m, forzar) {
   }
   // Mes actual: se agregan (con su misma fecha) los movimientos SIN IDENTIFICAR de los meses anteriores del año, para que no se pierdan de vista
   const hoy = (D && D.hoy) || new Date().toISOString().slice(0, 10);
-  if (/^\d{4}-\d{2}$/.test(m) && m === hoy.slice(0, 7)) {   // los pendientes de meses anteriores solo se muestran en el mes en curso
+  const hm = hoy.slice(0, 7), pm = new Date(Date.parse(hm + '-01T12:00:00Z') - 5 * 864e5).toISOString().slice(0, 7);   // mes actual y mes anterior (en cierre)
+  if (/^\d{4}-\d{2}$/.test(m) && (m === hm || m === pm)) {   // los pendientes de meses anteriores se muestran en el mes en curso y en el que está en cierre
     const p = await extApi({ accion: 'listar', pendientes: true });
     if (p && p.ok) { const ini = extRango(m)[0], an = hoy.slice(0, 4) + '-01-01', ids = new Set(j.filas.map(r => r.id));
       const arr = p.filas.filter(r => r.fecha >= an && r.fecha < ini && extEst(r) === 'sinid' && !ids.has(r.id) && !r.mes_cuenta).map(r => Object.assign(r, { _arr: true }));
@@ -2250,7 +2253,7 @@ const valMes = m => /^\d{4}-\d{2}$/.test(m) ? MESES[+m.slice(5, 7) - 1] + ' ' + 
 async function extValidar(silencio) {
   const b = $('xval'); if (!b) return; const m = EXT.mes;
   if (!silencio) b.innerHTML = '<div class="err">Validando los RC de ' + esc(valMes(m)) + ' contra Siesa…</div>';
-  const R = (EXT.cache[m] || []).filter(r => /^\d+$/.test(String(r.rc || '').trim())), rcs = [...new Set(R.map(r => String(r.rc).trim()))], info = {}; let desde = '';
+  const R = (EXT.cache[m] || []).filter(r => /^\d+$/.test(String(r.rc || '').trim()) && !/^MODERNO$/i.test(String(r.canal || ''))), rcs = [...new Set(R.map(r => String(r.rc).trim()))], info = {}; let desde = '';
   for (let i = 0; i < rcs.length; i += 250) { const j = await extApi({ accion: 'rc_check', rcs: rcs.slice(i, i + 250) }); if (!j || !j.ok) { b.innerHTML = '<div class="err">' + esc((j && j.error) || 'No se pudo validar') + '</div>'; return; } Object.assign(info, j.rcs); desde = j.desde || desde; }
   const P = []; let ok = 0, fuera = 0;
   R.forEach(r => { const s = info[String(r.rc).trim()]; if (!s) return; if (s.fuera) { fuera++; return; }
@@ -2261,7 +2264,7 @@ async function extValidar(silencio) {
 function valPintar() {
   const b = $('xval'), V = EXT.val; if (!b || !V) return; if (V.mes !== EXT.mes) { b.innerHTML = ''; return; } const P = V.problemas, mes = valMes(V.mes);
   b.innerHTML = '<div class="card" style="border-top:3px solid ' + (P.length ? '#b91c1c' : '#15803d') + '"><h2>✅ Validar RC de ' + esc(mes) + ' · ' + (P.length ? '<span style="color:#b91c1c">' + P.length + ' dicen tener RC y NO está en Siesa</span>' : '<span style="color:#15803d">todo en orden</span>') + ' · ' + V.ok_n + ' verificados</h2>'
-    + '<div style="padding:10px 14px;font-size:12px;color:#475569;line-height:1.7">Solo se revisan los movimientos de <b>' + esc(mes) + '</b> que tienen número de RC (' + V.total + '). Los NA-/TES- no se validan' + (V.fuera ? ' y ' + V.fuera + ' RC anteriores a ' + esc(V.desde) + ' no se pueden verificar' : '') + '. '
+    + '<div style="padding:10px 14px;font-size:12px;color:#475569;line-height:1.7">Solo se revisan los movimientos de <b>' + esc(mes) + '</b> que tienen número de RC (' + V.total + '). Los NA-/TES- y los del canal Moderno (su recibo va por contabilidad, no por recibos de caja) no se validan' + (V.fuera ? ' y ' + V.fuera + ' RC anteriores a ' + esc(V.desde) + ' no se pueden verificar' : '') + '. '
     + (P.length ? '<br><b style="color:#b91c1c">Estos movimientos dicen tener RC pero ese recibo NO está registrado (o está anulado) en Siesa: no los des por pagados.</b> Clic en una fila para corregir el RC.' : '<br>Todos los RC de este mes existen en Siesa. (Siesa se sincroniza cada 30 min: un RC recién creado puede tardar en aparecer.)') + '</div>'
     + '<div class="bar" style="padding:0 14px"><button class="btn" onclick="extValidar()">🔄 Revalidar</button><button class="btn g" onclick="xgCols(event,\'val\')">▦ Columnas</button><button class="btn g" onclick="xgLimpiar(\'val\')">✖ Quitar filtros y orden</button><button class="btn g" onclick="xgExcel(\'val\')">⬇ Excel de esta vista</button><button class="btn g" onclick="EXT.val=null;$(\'xval\').innerHTML=\'\'">Cerrar</button></div><div class="tw" id="xg_val"></div></div>';
   xgInit('val', VAL_COLS, { rows: P, limit: 1500, nombre: 'Validar_RC_' + V.mes, attr: r => ' class="c" onclick="valEditar(' + r.id + ')"' }); xgPaint('val');
