@@ -1088,6 +1088,7 @@ function plMas(seq, tipo, cons, cuenta, nit, m, notas) {
   s = plPut(s, 105, plAmt(db), 21); s = plPut(s, 126, plAmt(cr), 21); s = plPut(s, 189, plAmt(db), 21); s = plPut(s, 210, plAmt(cr), 21);
   s = plPut(s, 315, plTxt(notas), 255); s = plPut(s, 593, m.consec, 8, 1);
   // Cruce con el documento abierto de la cuenta por pagar (sucursal, tipo, cuota, vencimiento y fecha del propio documento) para que Siesa lo aplique y no cree una línea nueva
+  if (m.tipo && !(m.doc && m.doc.tipo)) s = plPut(s, 573, m.tipo, 20);   // VPP-755 va como VPP, no como MAS
   if (m.doc) { s = plPut(s, 570, m.doc.suc || '001', 3, 1); if (m.doc.tipo) s = plPut(s, 573, m.doc.tipo, 20); s = plPut(s, 601, m.doc.cuota || 1, 3, 1);
     s = plPut(s, 614, plD(m.doc.vcto || m.doc.fecha), 8); s = plPut(s, 622, plD(m.doc.vcto || m.doc.fecha), 8); s = plPut(s, 630, plD(m.doc.fecha), 8); }
   else { s = plPut(s, 614, plD(m.fecha), 8); s = plPut(s, 622, plD(m.fecha), 8); s = plPut(s, 630, plD(m.fecha), 8); }
@@ -1185,7 +1186,7 @@ function conNhPlano() {
     lines.push(plCart(n++, 'NH', cons, { suc, tipo: 'NH', consec: cons, cuota: 0, vcto: fecha, fecha }, nit, v, nota));
     x.r.nhDoc = 'prov. ' + cons; x.r.nhSel = false; cons++; });
   lines.push(plSeq(n) + '99990001001');
-  if (plCheck(lines.join('\r\n')) !== 0) { alert('El plano de NH no cuadra (débitos ≠ créditos). No se descargó.'); L.forEach(x => { x.r.nhDoc = x.prev; x.r.nhSel = true; }); return; }
+  { const ch = plCheck(lines.join('\r\n')); if (ch !== 0) alert('⚠ El plano de NH quedó descuadrado por ' + fm(ch) + ' (débitos ≠ créditos). Se descargó igual: complétalo en Siesa.'); }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([['000000100000001001'].concat(lines).join('\r\n') + '\r\n'], { type: 'text/plain;charset=iso-8859-1' })); a.download = 'Plano_NH_' + c0 + (cons - 1 > c0 ? '-' + (cons - 1) : '') + '.txt'; a.click();
   CON.nhCons = cons; try { localStorage.setItem('nhProv', String(cons - 1)); } catch (e) { } conRepintar(); if (CON.id) conGuardar(true);
   alert('Plano NH generado: ' + L.length + ' notas por ' + fm(tot) + '.\n1) Impórtalo en Siesa (quedan en elaboración) y apruébalas.\n2) Vuelve aquí, pulsa "Reintentar cruce con la cartera" y los descuentos pasarán a la tabla para el plano del recibo.');
@@ -1327,7 +1328,7 @@ async function conCxpResolver(masR, nit, cli, extras) {
     if (s.doc) { cta = String(s.doc.cuenta); if (+s.doc.consec > 0) consec = +s.doc.consec; r.cxp = { key: cxpKey(s.doc), cuenta: cta }; }
     else if (s.v === '__m') { cta = (prompt('Cuenta contable para ' + r.num + ' (' + (cli || nit) + '):') || '').replace(/\D/g, ''); }
     if (it.ex) { if (!s.doc && !cta) continue; out.extra.push(r); }
-    out.push({ monto: r.monto, consec, fecha: r.fecha, cta, doc: s.doc || null });
+    out.push({ monto: r.monto, consec, fecha: r.fecha, cta, doc: s.doc || null, tipo: String(r.num).slice(0, 3) });
   }
   return out;
 }
@@ -1343,7 +1344,7 @@ function conEnSiesa(tag) {
 }
 async function conPlanoGen() {
   conLiberar();
-  let mas; const P = CON.pl, ok = CON.rows.filter(r => r.ok && r.d && !r.plano), its = ok.filter(conIncl), masR = CON.rows.filter(conEsMas).filter(r => !r.plano && (CON.inc == null || CON.inc[r.num] !== false)), _m0 = masR.map(r => ({ monto: r.monto, consec: +r.num.slice(4), fecha: r.fecha })), previo = CON.rows.some(r => r.plano);
+  let mas; const P = CON.pl, ok = CON.rows.filter(r => r.ok && r.d && !r.plano), its = ok.filter(conIncl), masR = CON.rows.filter(conEsMas).filter(r => !r.plano && (CON.inc == null || CON.inc[r.num] !== false)), _m0 = masR.map(r => ({ monto: r.monto, consec: +r.num.slice(4), fecha: r.fecha, tipo: r.num.slice(0, 3) })), previo = CON.rows.some(r => r.plano);
   mas = _m0;
   const ctaP = String(P.ctaPend || '').replace(/\D/g, ''), pendR = ctaP ? conPend().filter(r => !/^130505/.test(ctaP) || r.cartSel !== false) : [];
   if (!its.length) { alert('No hay documentos por incluir en el plano (los demás ya van en un plano anterior).'); return; }
@@ -1361,12 +1362,14 @@ async function conPlanoGen() {
   const dfx = its.reduce((a, x) => a + x.monto + x.ica + x.rte - x.cartera, 0);
   if (Math.abs(dfx) > 0.5 && Math.abs(dfx) <= 10) { let cc0 = ''; try { cc0 = localStorage.getItem('cart_ccaj') || '11005'; } catch (e) { } const cc = prompt('El plano lleva ' + fm(Math.abs(dfx)) + ' de AJUSTE AL PESO (cuenta ' + (dfx < 0 ? '53959505' : '42955115') + ').\nCentro de costo de esa línea (debe ser de un grupo que acepte esa cuenta; si Siesa da el error 11005, pregúntale a contabilidad cuál usan).\nDéjalo vacío para NO incluir la línea y ajustar el peso a mano en Siesa:', cc0); if (cc === null) return; try { localStorage.setItem('cart_ccaj', cc.trim()); } catch (e) { } o.ccAj = cc.trim(); o.sinAj = !cc.trim(); }
   const r = conPlano(its.map(x => ({ d: x.d, cartera: x.cartera, monto: x.monto, ica: x.ica, rte: x.rte, bruto: x.bruto, iva: x.iva, zona: x.zona })), o);
-  if (Math.abs(r.dif) > 10) { alert('Las facturas no cuadran con ICA / RTE IVA (diferencia ' + fm(r.dif) + '). Revisa la conciliación.'); return; }
+  const avisos = [];
+  if (Math.abs(r.dif) > 10) avisos.push('Las facturas no cuadran con ICA / RTE IVA (diferencia ' + fm(r.dif) + ').');
   const pend = conPend();
-  if (r.chk !== 0 && !confirm('El banco va por ' + (o.banco != null ? 'el monto pagado del archivo' : 'los documentos de este plano') + ' (' + fm(r.pag) + '), pero el plano queda descuadrado por ' + fm(r.chk) + (pend.length && !ctaP ? ' (hay ' + pend.length + ' pendiente(s) por ' + fm(pend.reduce((a, x) => a + x.monto, 0)) + ' sin cuenta)' : '') + '. Complétalo en Siesa mientras está en elaboración.\n¿Descargar el plano de todos modos?')) return;
+  if (r.chk !== 0) avisos.push('El plano quedó DESCUADRADO por ' + fm(r.chk) + (pend.length && !ctaP ? ' (hay ' + pend.length + ' pendiente(s) por ' + fm(pend.reduce((a, x) => a + x.monto, 0)) + ' sin cuenta)' : '') + '. Se descargó igual: complétalo en Siesa mientras está en elaboración.');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.txt], { type: 'text/plain;charset=iso-8859-1' })); a.download = 'Plano_' + o.tipo + '_' + (String(its[0].cli || nitC).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28) || o.cons) + '.txt'; a.click();
   const tag = o.tipo + '-' + o.cons; its.concat(masR.filter(x => !sinCtaR.has(x)), pendR).forEach(x => { x.plano = tag; });
   CON.pl.hecho = tag; conGuardar(true); CON.pl.cons = ''; conRepintar();
+  if (avisos.length) alert('⚠ ' + avisos.join('\n'));
   if (sinCtaR.size) alert('⚠ Quedaron fuera del plano ' + sinCtaR.size + ' documento(s) MAS/VPP sin cuenta ni cruce: ' + [...sinCtaR].map(x => x.num).join(', ') + '.\nSube esos recibos a mano en Siesa.');
   alert('Plano ' + tag + ' generado: ' + r.n + ' facturas por valor cartera ' + fm(r.car) + '\nBanco ' + fm(r.pag) + (mas.length ? ' · MAS ' + fm(-mas.reduce((s, m) => s + m.monto, 0)) : '') + (otros.length ? ' · Descuentos cliente ' + fm(-otros[0].monto) : '') + ' · ICA ' + fm(r.ica) + ' · RTE IVA ' + fm(r.rte) + (o.elab ? '\nVa con estado 0 (elaboración): revísalo y apruébalo en Siesa.' : '\nDébitos = créditos.') + (conPend().length ? '\nQuedan ' + conPend().length + ' pendiente(s) por ' + fm(conPend().reduce((a, x) => a + x.monto, 0)) + ' en la lista de pendientes.' : ''));
 }
