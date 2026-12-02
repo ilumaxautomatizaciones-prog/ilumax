@@ -13779,22 +13779,56 @@ function reabastRefrescarVistaActual(){
   if(f.vista === 'tarjetas') reabastActualizarCardsReferencias();
   else reabastActualizarTbodyReferencias();
 }
-// Estado de artes editable directo en la tabla de Referencias (desplegable): se guarda al elegir, sin abrir cada referencia
+// Estado de artes editable directo en la tabla de Referencias: botón de color que abre una lista con los estados a color y un cuadro para escribir/filtrar
+function refArteBtnHtml(val){
+  const o = REF_ARTE_ESTADOS.find(x=>x.v===val), bg = o?o.bg:'#f1f5f9', fg = o?o.fg:'#475569';
+  return {bg, fg, html: reabastEsc(o?(o.n||o.v):'— sin estado —')+' ▾'};
+}
 function refArteSelect(r, val){
   if(reabastSoloLectura()) return val ? refArteChip(val) : '<span style="color:var(--mu);">—</span>';
-  const o = REF_ARTE_ESTADOS.find(x=>x.v===val), bg = o?o.bg:'#f1f5f9', fg = o?o.fg:'#475569';
-  return `<span onclick="event.stopPropagation()"><select class="ref-arte-sel" style="background:${bg};color:${fg};border:1px solid ${fg}55;border-radius:6px;padding:2px 4px;font-size:11px;font-weight:700;max-width:190px;cursor:pointer;" onchange="refArteCambiar('${r.id}',this)"><option value="" style="color:#111;background:#fff;">— sin estado —</option>${REF_ARTE_ESTADOS.map(x=>`<option style="color:#111;background:#fff;" value="${reabastEsc(x.v)}" ${x.v===val?'selected':''}>${reabastEsc(x.n||x.v)}</option>`).join('')}</select></span>`;
+  const b = refArteBtnHtml(val);
+  return `<span onclick="event.stopPropagation()"><button type="button" class="ref-arte-btn" data-id="${r.id}" data-v="${reabastEsc(val||'')}" style="background:${b.bg};color:${b.fg};border:1px solid ${b.fg}55;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;" onclick="refArteAbrir(this)">${b.html}</button></span>`;
 }
-async function refArteCambiar(id, sel){
-  if(reabastSoloLectura()){ return; }
-  const v = sel.value || null, o = REF_ARTE_ESTADOS.find(x=>x.v===v), prev = sel.dataset.prev;
-  sel.style.background = o?o.bg:'#f1f5f9'; sel.style.color = o?o.fg:'#475569'; sel.style.borderColor = (o?o.fg:'#475569')+'55'; sel.disabled = true;
+let REF_ARTE_POP = null;
+function refArteCerrar(){ if(REF_ARTE_POP){ REF_ARTE_POP.el.remove(); REF_ARTE_POP = null; } }
+function refArteAbrir(btn){
+  const mismo = REF_ARTE_POP && REF_ARTE_POP.btn === btn; refArteCerrar(); if(mismo) return;
+  const el = document.createElement('div'); el.id = 'ref-arte-pop';
+  el.style.cssText = 'position:fixed;z-index:99999;background:#fff;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.25);padding:8px;width:230px;';
+  el.innerHTML = '<input type="text" placeholder="Escribe para buscar…" autocomplete="off" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:12px;margin-bottom:6px;"><div class="ra-list" style="max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:4px;"></div>';
+  document.body.appendChild(el);
+  const r = btn.getBoundingClientRect(), h = 330, top = (window.innerHeight - r.bottom > h || r.top < h) ? r.bottom + 4 : r.top - h - 4;
+  el.style.top = Math.max(4, top) + 'px'; el.style.left = Math.min(r.left, window.innerWidth - 240) + 'px';
+  REF_ARTE_POP = {el, btn, idx:0, lista:[]};
+  const inp = el.querySelector('input'), box = el.querySelector('.ra-list'), norm = s=>String(s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase();
+  const pintar = ()=>{
+    const q = norm(inp.value), P = REF_ARTE_POP; if(!P) return;
+    P.lista = [{v:'', n:'— sin estado —', bg:'#f1f5f9', fg:'#475569'}].concat(REF_ARTE_ESTADOS).filter(x=>!q || norm(x.n+' '+x.v).includes(q));
+    if(P.idx >= P.lista.length) P.idx = 0;
+    box.innerHTML = P.lista.map((x,i)=>`<div data-i="${i}" style="background:${x.bg};color:${x.fg};border-radius:6px;padding:5px 9px;font-size:12px;font-weight:700;cursor:pointer;${i===P.idx?'outline:2px solid #2563eb;':''}">${reabastEsc(x.n||x.v)}${x.v===btn.dataset.v?' ✓':''}</div>`).join('') || '<div style="font-size:11px;color:#64748b;padding:4px;">Sin coincidencias</div>';
+  };
+  box.addEventListener('mousedown', e=>{ const d = e.target.closest('[data-i]'); if(d && REF_ARTE_POP){ e.preventDefault(); refArteElegir(REF_ARTE_POP.lista[+d.dataset.i].v); } });
+  inp.addEventListener('input', ()=>{ REF_ARTE_POP.idx = 0; pintar(); });
+  inp.addEventListener('keydown', e=>{
+    const P = REF_ARTE_POP; if(!P) return;
+    if(e.key==='Escape'){ refArteCerrar(); }
+    else if(e.key==='ArrowDown'){ e.preventDefault(); P.idx = Math.min(P.lista.length-1, P.idx+1); pintar(); }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); P.idx = Math.max(0, P.idx-1); pintar(); }
+    else if(e.key==='Enter'){ e.preventDefault(); if(P.lista[P.idx]) refArteElegir(P.lista[P.idx].v); }
+  });
+  pintar(); inp.focus();
+}
+document.addEventListener('mousedown', e=>{ if(REF_ARTE_POP && !REF_ARTE_POP.el.contains(e.target) && !e.target.closest('.ref-arte-btn')) refArteCerrar(); });
+window.addEventListener('scroll', ()=>refArteCerrar(), true);
+async function refArteElegir(v){
+  const P = REF_ARTE_POP; if(!P) return; const btn = P.btn, id = btn.dataset.id; refArteCerrar();
+  if(reabastSoloLectura()) return; v = v || null;
+  const b = refArteBtnHtml(v); btn.style.background = b.bg; btn.style.color = b.fg; btn.style.borderColor = b.fg+'55'; btn.innerHTML = b.html; btn.dataset.v = v||'';
   try{
     await sbReabast.patch('referencias_maestro', 'id=eq.'+id, {estado_arte:v, actualizado:new Date().toISOString()});
     Object.values(REABAST.referenciasMaestro||{}).forEach(r=>{ if(String(r.id)===String(id)) r.estado_arte = v; });
     if(typeof toast==='function') toast('Estado de artes guardado','ok');
   }catch(e){ if(typeof toast==='function') toast('No se pudo guardar: '+e.message,'er'); }
-  sel.disabled = false;
 }
 async function reabastToggleActivoReferencia(id, activo){
   if(reabastSoloLectura()) return;
