@@ -670,13 +670,15 @@ async function ppeAutoPpto(M) {
   const cfg = Object.assign({}, PPE.cfgData || {}); cfg[mes] = { titulo: M.titulo, desde: M.desde, hasta: M.hasta, sem: M.sem, f: M.f, cod: M.cod, auto: true, fijado: true }; if (M.excl) cfg[mes].excl = M.excl;
   const r = await fnApi({ accion: 'ppe_set', data: cfg }); if (r && r.ok) PPE.cfgData = cfg;
 }
+async function nhApi(b) { try { const r = await fetch(API.replace('cartera-datos', 'cartera-nh') + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } }
 async function ppeCargar() {
   if (PPE.cargando) return; PPE.cargando = true; PPE.r = null; ppeVista();
   await ppeCfgCargar();
   const M = PPE_DATA[PPE.mes];
   if (!M) { PPE.cargando = false; PPE.r = { error: 'Ese mes no está configurado. Usa «Presupuesto y semanas».' }; ppeVista(); return; }
   // el recaudo se pide hasta 10 días después del cierre: un RC contabilizado en noviembre puede ser de una consignación de octubre
-  const [r, fb] = await Promise.all([recApi({ accion: 'recaudo', desde: M.desde, hasta: ppeDias(M.hasta, 10), contadoDias: '1' }), fnApi({ accion: 'listar', desde: ppeDias(M.desde, -45) })]);
+  const [r, fb, nr] = await Promise.all([recApi({ accion: 'recaudo', desde: M.desde, hasta: ppeDias(M.hasta, 10), contadoDias: '1' }), fnApi({ accion: 'listar', desde: ppeDias(M.desde, -45) }), nhApi({ desde: M.desde, hasta: M.hasta })]);
+  PPE.nh = (nr && nr.ok) ? (nr.nh || []).map(x => { const a = VEND_ALIAS[nz(x.vendedor)]; return a ? Object.assign({}, x, { vendedor: a }) : x; }) : []; PPE.nhErr = (nr && nr.ok) ? '' : ((nr && nr.error) || 'sin respuesta');
   PPE.fb = {}; ((fb && fb.rows) || []).forEach(x => { PPE.fb[String(x.consec)] = String(x.fecha_banco).slice(0, 10); }); PPE.pend = {};
   try { PPE.ext = await extCargarMes(PPE.mes, true); PPE.extErr = ''; } catch (e) { PPE.ext = null; PPE.extErr = e.message || 'No se pudo cargar el extracto'; }
   PPE.cargando = false; PPE.r = (r && r.ok) ? r : { error: (r && r.error) || 'No se pudo traer el recaudo de Siesa' }; await ppeAutoPpto(M); ppeVista();
@@ -701,6 +703,9 @@ function ppeVista() {
   const T = {}; nombres.forEach(n => T[n] = { mes: 0, nh: 0, w: [0, 0, 0, 0] }); const otros = {}; const EXT_ = ppeUsaExt() ? ppeExtFilas(M) : null;
   if (EXT_) { EXT_.filas.forEach(x => { T[x.n].mes += x.monto; const k = ppeSemIdx(M, x.fe); if (k >= 0) T[x.n].w[k] += x.monto; }); Object.keys(EXT_.otros).forEach(k => otros[k] = EXT_.otros[k]); if (EXT_.sinId) otros['SIN IDENTIFICAR (' + EXT_.nSin + ' mov.)'] = EXT_.sinId; }
   else filas.forEach(f => { const n = idx[nz(f.vendedor)]; if (!n) { otros[f.vendedor] = (otros[f.vendedor] || 0) + f.asignado; return; } if (ppeEsNH(f)) { T[n].nh += -f.asignado; return; } T[n].mes += f.asignado; const k = ppeSemIdx(M, f.fe); if (k >= 0) T[n].w[k] += f.asignado; });
+  // NH ya cruzadas en el mes (de Siesa, por la fecha en que se cruzaron) por asesor
+  nombres.forEach(n => T[n].nh = 0); PPE.nhRows = {};
+  (PPE.nh || []).filter(x => x.canc >= M.desde && x.canc <= M.hasta).forEach(x => { const n = idx[nz(x.vendedor)]; if (!n) return; T[n].nh += x.valor; (PPE.nhRows[n] = PPE.nhRows[n] || []).push(x); });
   const tot = Array(12).fill(0);
   const R = nombres.map(n => { const t = T[n], { pp, s1, s2, s3, s4, x4 } = ppeSem(M, n, t), ac = s1 + s2 + s3 + s4, pc = pp ? ac / pp : 0, dx = x4 == null ? 0 : s4 - x4;
     [pp, s1, s2, s3, s4, ac, pp - ac, t.w[3], t.mes, t.nh, x4 || 0, dx].forEach((v, i) => tot[i] += v);
@@ -717,7 +722,7 @@ function ppeVista() {
     { k: 'pp', t: 'Ppto ✏️', num: 1, sum: 1, v: r => r.pp, h: r => ppeInpPp(r.ix, r.pp) },
     ...[0, 1, 2].map(i => ({ k: 's' + (i + 1), t: 'Sem ' + (i + 1) + ' (' + sin[i] + ')', num: 1, sum: 1, v: r => r['s' + (i + 1)], h: r => d(r, i, r['s' + (i + 1)]) })),
     { k: 's4', t: 'Sem 4 (' + sin[3] + ')' + (EXT_ ? '' : ' cuadre'), num: 1, sum: 1, v: r => r.s4, h: r => d(r, 3, r.s4, ';background:#fef9c3;padding:2px 6px;border-radius:4px' + (r.s4 < 0 ? ';color:#b91c1c' : '')) },
-    { k: 'nh', t: 'NH sumadas', num: 1, sum: 1, v: r => r.nh, h: r => '<span style="color:#64748b">' + fm(r.nh) + '</span>' },
+    { k: 'nh', t: 'NH sumadas', num: 1, sum: 1, v: r => r.nh, h: r => r.nh ? '<span class="ppe-d" style="cursor:pointer;color:#475569;font-weight:700" title="Clic: ver las NH" onclick="ppeNhDet(' + r.ix + ')">' + fm(r.nh) + '</span>' : '<span style="color:#64748b">' + fm(r.nh) + '</span>' },
     { k: 'dx', t: 'Dif. vs Excel sem 4', num: 1, sum: M.manual ? 1 : 0, v: r => r.x4 == null ? '' : r.dx, h: r => r.x4 == null ? '—' : '<span style="color:' + (Math.abs(r.dx) < 1000 ? '#16a34a' : '#b91c1c') + '" title="Sem 4 de tu Excel: ' + fm(r.x4) + '">' + fm(r.dx) + '</span>', totf: V => M.manual ? fm(V.reduce((a, r) => a + (r.x4 == null ? 0 : r.dx), 0)) : '—' },
     { k: 'ac', t: 'Acumulado', num: 1, sum: 1, v: r => r.ac, h: r => '<b class="ppe-d" style="cursor:pointer" title="Clic: todo el mes" onclick="ppeDet(' + r.ix + ',\'mes\')">' + fm(r.ac) + '</b>' },
     { k: 'pc', t: '% vs ppto', num: 1, v: r => Math.round(r.pc * 1000) / 10, h: r => '<b style="color:' + (r.pc >= 1 ? '#16a34a' : r.pc >= .7 ? '#ea580c' : '#dc2626') + '">' + (r.pc * 100).toFixed(1) + '%</b>', totf: V => { const p = V.reduce((a, r) => a + r.pp, 0), c = V.reduce((a, r) => a + r.ac, 0); return p ? (c / p * 100).toFixed(1) + '%' : ''; } },
@@ -754,6 +759,15 @@ async function ppeDet(ix, k) {
 }
 async function ppeExtDe(rcs) {
   const out = []; for (let i = 0; i < rcs.length; i += 150) { const r = await extApi({ accion: 'listar', rcs: rcs.slice(i, i + 150) }); if (r && r.filas) out.push(...r.filas); } return out;
+}
+function ppeNhDet(ix) {
+  const M = PPE_DATA[PPE.mes], n = Object.keys(M.f)[ix], L = (PPE.nhRows || {})[n] || []; if (!n) return;
+  let m = $('ppe-det'); if (!m) { m = document.createElement('div'); m.id = 'ppe-det'; m.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding:3vh 12px;overflow:auto'; document.body.appendChild(m); }
+  const tot = L.reduce((a, x) => a + x.valor, 0);
+  m.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:1200px;width:97vw;padding:16px 18px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px">📄 NH cruzadas · ' + esc(n) + ' · ' + esc(M.titulo) + '</b><button class="btn" onclick="$(\'ppe-det\').remove();PPE.det=null">✕</button></div>'
+    + '<div style="font-size:12px;color:#64748b;margin:6px 0 10px">Notas NH que se cruzaron en el mes (fecha de cruce en Siesa). Siesa no trae el asesor en la NH: se toma el de la última factura del cliente (o el fijo de cartera). Total: <b>' + fm(tot) + '</b> en ' + L.length + ' NH.</div>' + xgBar('pnh') + '<div class="tw" id="xg_pnh" style="max-height:72vh;overflow:auto"></div></div>';
+  xgInit('pnh', [{ k: 'nh', t: 'NH', num: 1, v: r => r.nh, h: r => '<b>NH-' + r.nh + '</b>' }, { k: 'canc', t: 'Cruzada el', date: 1, v: r => r.canc }, { k: 'fecha', t: 'Creada el', date: 1, v: r => r.fecha }, { k: 'cliente', t: 'Cliente', v: r => r.cliente, h: r => '<span style="font-size:11px">' + esc(r.cliente || r.nit) + '</span>' }, { k: 'valor', t: 'Valor', num: 1, sum: 1, v: r => r.valor, h: r => fm(r.valor) }, { k: 'notas', t: 'Nota', v: r => r.notas, wrap: 1 }], { rows: L, limit: 500, nombre: 'NH_' + n.replace(/\W+/g, '_') + '_' + PPE.mes });
+  xgPaint('pnh');
 }
 function ppeDetTodos() { const M = PPE_DATA[PPE.mes]; if (!M) return; PPE.det = { modo: 'ext', n: '__todos', k: 'mes', M, x: ppeDetXExt(M, '__todos', 'mes') }; ppeDetPintarExt(); }
 function ppeDetO(i, k) { const M = PPE_DATA[PPE.mes], r = (PPE.otR || [])[i]; if (!M || !r) return; PPE.det = { modo: 'ext', n: r.n, k, M, x: ppeDetXExt(M, r.n, k) }; ppeDetPintarExt(); }
