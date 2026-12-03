@@ -35811,7 +35811,7 @@ const FP_COLS = [
   { k: 'estado', t: 'Estado', v: r => (fpEstCol[r.estado] || [0, 0, r.estado])[2], h: r => { const c = fpEstCol[r.estado] || ['#e2e8f0', '#334155', r.estado]; return '<span style="background:' + c[0] + ';color:' + c[1] + ';padding:1px 7px;border-radius:99px;font-weight:700;font-size:10.5px;white-space:nowrap">' + c[2] + '</span>'; } },
   { k: 'aprob', t: 'Aprobó', v: r => r.aprobado_por || '', h: r => reabastEsc((r.aprobado_por || '').split(' ')[0]) },
   { k: 'notas', t: 'Notas', fl: 1, v: r => r.notas || '', h: r => fpTrunc(r.notas, 0, 190) },
-  { k: 'acc', t: '', v: r => '', h: r => '<span style="white-space:nowrap"><button class="btn btn-g btn-xs" title="Detalle: qué te facturan" onclick="fpDetalle(\'' + r.id + '\')">🔍</button> <button class="btn btn-g btn-xs" title="Editar" onclick="fpForm(\'' + r.id + '\')">✏️</button>' + (r.estado === 'aprobada' ? ' <button class="btn btn-g btn-xs" title="Correo de aprobación" onclick="fpCorreo([\'' + r.id + '\'])">✉️</button>' : '') + '</span>' }];
+  { k: 'acc', t: '', v: r => '', h: r => '<span style="white-space:nowrap">' + (fpTienePdf(r) ? '<button class="btn btn-g btn-xs" title="Ver el PDF" onclick="fpVerPdf(\'' + r.id + '\')">📄</button> ' : '') + '<button class="btn btn-g btn-xs" title="Detalle: qué te facturan" onclick="fpDetalle(\'' + r.id + '\')">🔍</button> <button class="btn btn-g btn-xs" title="Editar" onclick="fpForm(\'' + r.id + '\')">✏️</button>' + (r.estado === 'aprobada' ? ' <button class="btn btn-g btn-xs" title="Correo de aprobación" onclick="fpCorreo([\'' + r.id + '\'])">✉️</button>' : '') + '</span>' }];
 function fpNorm(t) { return String(t == null ? '' : t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
 function fpFilas() {
   const todos = FP.prov === '__todos' || !FP.prov, q = fpNorm(FP.q || '').split(/\s+/).filter(Boolean);
@@ -35864,7 +35864,7 @@ function fpDetalle(id) {
     + '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:12.5px;"><span><b>Total:</b> ' + fpCOP(r.total) + '</span>' + (r._ant ? '<span><b>Mes anterior:</b> ' + fpCOP(r._ant.total) + ' (' + fpVar(r._var) + ')</span>' : '') + (r.numero ? '<span><b>N.º:</b> ' + reabastEsc(r.numero) + '</span>' : '') + '<span style="background:' + c[0] + ';color:' + c[1] + ';padding:2px 8px;border-radius:99px;font-weight:700">' + c[2] + '</span>'
     + ((r.lineas || []).length ? '<span style="color:' + (cuadra ? '#166534' : '#b91c1c') + '">' + (cuadra ? '✔ Las líneas suman el total' : '⚠ Las líneas suman ' + fpCOP(sumaL) + ' (' + fpVar(sumaL - Number(r.total)) + ' contra el total)') + '</span>' : '<span style="color:#b45309">Sin detalle por línea</span>') + '</div>'
     + (r.notas ? '<div style="font-size:12px;color:#475569;margin-bottom:8px;">' + reabastEsc(r.notas) + '</div>' : '')
-    + '<div style="border:1px solid var(--b1);border-radius:10px;padding:8px 10px;margin-bottom:8px"><b style="font-size:12.5px">🧾 Qué te facturan</b>' + fpQueHtml(r) + '</div>'
+    + fpPdfBtns(r) + '<div style="border:1px solid var(--b1);border-radius:10px;padding:8px 10px;margin-bottom:8px"><b style="font-size:12.5px">🧾 Qué te facturan</b>' + fpQueHtml(r) + '</div>'
     + ((r.lineas || []).length ? '<div style="display:flex;gap:8px;margin-bottom:6px;flex-wrap:wrap"><button class="btn btn-g btn-sm" onclick="FGXA=FGXL;fgxCols(event)">▦ Columnas</button><button class="btn btn-g btn-sm" onclick="FGXA=FGXL;fgxLimpiar()">✖ Quitar filtros</button><button class="btn btn-g btn-sm" onclick="FGXA=FGXL;fgxExcel()">⬇ Excel</button></div><div class="tw" id="fgx_fpl" style="max-height:48vh;overflow:auto;"></div>' : '')
     + '</div><div class="mf">' + (r.estado !== 'aprobada' ? '<button class="btn btn-gr btn-sm" onclick="fpEstado(\'' + r.id + '\',\'aprobada\')">✅ Aprobar</button>' : '<button class="btn btn-gr btn-sm" onclick="fpCorreo([\'' + r.id + '\'])">✉️ Correo de aprobación</button>') + (r.estado !== 'devuelta' ? '<button class="btn btn-rd btn-sm" onclick="fpEstado(\'' + r.id + '\',\'devuelta\')">↩ Devolver</button>' : '') + (r.estado !== 'pendiente' ? '<button class="btn btn-g btn-sm" onclick="fpEstado(\'' + r.id + '\',\'pendiente\')">⏳ Dejar pendiente</button>' : '') + '<button class="btn btn-g btn-sm" onclick="fpCerrar()">Cerrar</button></div>');
   if ((r.lineas || []).length) fgxPaint();
@@ -35906,6 +35906,51 @@ async function fpGuardar(id) {
   catch (e) { alert('No se pudo guardar: ' + e.message); return; }
   FP.prov = prov; fpCerrar(); await renderCtFacturas(document.getElementById('ct-tab-content'));
   if (est === 'aprobada' && (!prev || prev.estado !== 'aprobada')) { const n = FP.rows.find(x => x.proveedor === prov && x.mes === mes); if (n) fpCorreo([n.id]); }
+}
+
+/* ===== PDF de las facturas: guardar, ver y comparar con el mes anterior ===== */
+async function fpSubirPdf(blob, base) {
+  const nombre = 'facturas-proveedor/' + String(base).replace(/[^\w.-]/g, '_') + '_' + Date.now() + '.pdf', fd = new FormData(); fd.append('', blob, 'factura.pdf');
+  const r = await fetch(SB_URL + '/storage/v1/object/soportes/' + nombre, { method: 'POST', headers: { 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY }, body: fd });
+  if (!r.ok) throw new Error('subiendo el PDF (' + r.status + ')');
+  return SB_URL + '/storage/v1/object/public/soportes/' + nombre;
+}
+const FPPDF = {};
+async function fpPdfBlob(url) { if (!FPPDF[url]) { const r = await fetch(url); if (!r.ok) throw new Error('no se pudo leer el PDF (' + r.status + ')'); FPPDF[url] = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/pdf' })); } return FPPDF[url]; }
+const fpTienePdf = r => !!(r && r.datos && r.datos.pdf_url);
+function fpModalW(html) { fpCerrar(); const d = document.createElement('div'); d.id = 'fp-modal'; d.className = 'ov on'; d.onclick = e => { if (e.target === d) fpCerrar(); }; d.innerHTML = '<div class="mo" style="max-width:98vw;width:98vw">' + html + '</div>'; document.body.appendChild(d); }
+function fpPdfBtns(r) {
+  const prev = FP.rows.filter(x => x.proveedor === r.proveedor && x.id !== r.id && fpTienePdf(x)).sort((a, b) => b.mes.localeCompare(a.mes)).find(x => x.mes < r.mes);
+  return '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center"><input type="file" id="fpa-in" accept=".pdf,application/pdf" style="display:none" onchange="fpAdjuntar(\'' + r.id + '\',this.files[0])">'
+    + (fpTienePdf(r) ? '<button class="btn btn-bl btn-sm" onclick="fpVerPdf(\'' + r.id + '\')">📄 Ver PDF</button><button class="btn btn-bl btn-sm" onclick="fpComparar(\'' + r.id + '\')"' + (prev ? '' : ' title="El mes anterior no tiene PDF cargado"') + '>↔ Comparar con el mes anterior</button><button class="btn btn-g btn-sm" onclick="document.getElementById(\'fpa-in\').click()">📎 Reemplazar PDF</button>'
+      : '<button class="btn btn-g btn-sm" onclick="document.getElementById(\'fpa-in\').click()">📎 Adjuntar PDF de esta factura</button><span style="font-size:11px;color:#64748b">Sin PDF guardado (se guarda solo al subir el ZIP)</span>') + '</div>';
+}
+async function fpAdjuntar(id, f) {
+  const r = FP.rows.find(x => x.id === id); if (!r || !f) return;
+  if (!/\.pdf$/i.test(f.name)) { alert('Elige un archivo PDF.'); return; }
+  try { const url = await fpSubirPdf(f, (r.datos && r.datos.nit || r.proveedor) + '_' + (r.numero || r.mes)); await sb.patch('facturas_proveedor', 'id=eq.' + id, { datos: Object.assign({}, r.datos || {}, { pdf_url: url, pdf_nombre: f.name }), actualizado: new Date().toISOString() }); }
+  catch (e) { alert('No se pudo guardar el PDF: ' + e.message); return; }
+  fpCerrar(); await renderCtFacturas(document.getElementById('ct-tab-content')); fpDetalle(id);
+}
+async function fpVerPdf(id) {
+  const r = FP.rows.find(x => x.id === id); if (!fpTienePdf(r)) return;
+  fpModalW('<div class="mh"><span class="mt">📄 ' + reabastEsc(r.proveedor) + ' · ' + fpMesTxt(r.mes) + ' · ' + reabastEsc(r.numero || '') + '</span><button class="mx" onclick="fpCerrar()">✕</button></div><div class="mb" style="padding:6px"><div id="fpv-b" style="height:82vh;display:flex;align-items:center;justify-content:center;color:#64748b">Cargando PDF…</div></div><div class="mf"><button class="btn btn-g btn-sm" onclick="fpComparar(\'' + id + '\')">↔ Comparar con el mes anterior</button><button class="btn btn-g btn-sm" onclick="fpDetalle(\'' + id + '\')">← Volver al detalle</button></div>');
+  try { const u = await fpPdfBlob(r.datos.pdf_url), b = document.getElementById('fpv-b'); if (b) b.innerHTML = '<iframe src="' + u + '" style="width:100%;height:100%;border:0"></iframe>'; }
+  catch (e) { const b = document.getElementById('fpv-b'); if (b) b.innerHTML = '<div class="alert">' + reabastEsc(e.message) + ' · <a href="' + reabastEsc(r.datos.pdf_url) + '" target="_blank" rel="noopener">abrir en otra pestaña</a></div>'; }
+}
+async function fpComparar(id, otroId) {
+  const r = FP.rows.find(x => x.id === id); if (!r) return;
+  if (!fpTienePdf(r)) { alert('Esta factura no tiene PDF guardado.'); return; }
+  const cand = FP.rows.filter(x => x.proveedor === r.proveedor && x.id !== r.id && fpTienePdf(x)).sort((a, b) => b.mes.localeCompare(a.mes));
+  const o = otroId ? FP.rows.find(x => x.id === otroId) : (cand.find(x => x.mes < r.mes) || cand[0] || null);
+  const ttl = x => reabastEsc(fpMesTxt(x.mes) + ' · ' + (x.numero || '') + ' · ' + fpCOP(x.total));
+  fpModalW('<div class="mh"><span class="mt">↔ Comparar PDFs · ' + reabastEsc(r.proveedor) + '</span><button class="mx" onclick="fpCerrar()">✕</button></div><div class="mb" style="padding:6px">'
+    + '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px">'
+    + '<div><div style="display:flex;gap:6px;align-items:center;font-size:12px;margin-bottom:4px"><b>Comparar con:</b>' + (cand.length ? '<select class="inp" style="padding:3px 6px;font-size:12px;max-width:100%" onchange="fpComparar(\'' + id + '\',this.value)">' + cand.map(x => '<option value="' + x.id + '"' + (o && o.id === x.id ? ' selected' : '') + '>' + ttl(x) + '</option>').join('') + '</select>' : '<span style="color:#b45309">No hay otro PDF de este proveedor cargado todavía</span>') + '</div><div id="fpc-a" style="height:78vh;border:1px solid #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#64748b">' + (o ? 'Cargando…' : 'Adjunta el PDF del mes anterior desde su detalle (📎).') + '</div></div>'
+    + '<div><div style="font-size:12px;margin-bottom:4px;padding:4px 0"><b>Esta factura:</b> ' + ttl(r) + '</div><div id="fpc-b" style="height:78vh;border:1px solid #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#64748b">Cargando…</div></div></div></div>'
+    + '<div class="mf"><button class="btn btn-g btn-sm" onclick="fpDetalle(\'' + id + '\')">← Volver al detalle</button></div>');
+  const poner = async (box, x) => { try { const u = await fpPdfBlob(x.datos.pdf_url), b = document.getElementById(box); if (b) { b.style.display = 'block'; b.innerHTML = '<iframe src="' + u + '" style="width:100%;height:100%;border:0"></iframe>'; } } catch (e) { const b = document.getElementById(box); if (b) b.textContent = e.message; } };
+  poner('fpc-b', r); if (o) poner('fpc-a', o);
 }
 /* ===== Subir facturas electrónicas (ZIP/XML DIAN) ===== */
 const FPU = { items: [], aviso: [] };
@@ -35974,15 +36019,15 @@ async function fpULeer(files) {
   const xmls = [];
   for (const f of Array.from(files || [])) {
     try {
-      if (/\.zip$/i.test(f.name)) { const z = await JSZip.loadAsync(await f.arrayBuffer()); let n = 0; for (const nm of Object.keys(z.files)) { if (/\.xml$/i.test(nm) && !z.files[nm].dir) { xmls.push({ f: f.name, t: await z.files[nm].async('string') }); n++; } } if (!n) FPU.aviso.push(f.name + ': el ZIP no trae XML (súbelo con el XML o llena la factura a mano).'); }
+      if (/\.zip$/i.test(f.name)) { const z = await JSZip.loadAsync(await f.arrayBuffer()); let n = 0; const pdfNm = Object.keys(z.files).find(nm => /\.pdf$/i.test(nm) && !z.files[nm].dir), pdfB = pdfNm ? new Blob([await z.files[pdfNm].async('arraybuffer')], { type: 'application/pdf' }) : null; for (const nm of Object.keys(z.files)) { if (/\.xml$/i.test(nm) && !z.files[nm].dir) { xmls.push({ f: f.name, t: await z.files[nm].async('string'), pdf: pdfB }); n++; } } if (!n) FPU.aviso.push(f.name + ': el ZIP no trae XML (súbelo con el XML o llena la factura a mano).'); }
       else if (/\.xml$/i.test(f.name)) xmls.push({ f: f.name, t: await f.text() });
-      else FPU.aviso.push(f.name + ': solo leo ZIP o XML (el PDF viene dentro del ZIP).');
+      else FPU.aviso.push(f.name + ': solo leo ZIP o XML (el PDF viene dentro del ZIP y se guarda).');
     } catch (e) { FPU.aviso.push(f.name + ': no se pudo abrir (' + e.message + ').'); }
   }
   const vistos = new Set();
   for (const x of xmls) {
     const r = fpUXml(x.t); if (!r) { FPU.aviso.push(x.f + ': el XML no es una factura electrónica válida.'); continue; }
-    const d = fpUDatos(r); d.arch = x.f; const k = d.nit + '|' + d.numero; if (vistos.has(k)) continue; vistos.add(k); FPU.items.push(d);
+    const d = fpUDatos(r); d.arch = x.f; d.pdf = x.pdf || null; const k = d.nit + '|' + d.numero; if (vistos.has(k)) continue; vistos.add(k); FPU.items.push(d);
   }
   if (!FP.cargado) await fpCargar();
   FPU.items.forEach(fpUAnalizar); fpURender();
@@ -36031,6 +36076,7 @@ async function fpUGuardar(aprobar) {
   const quien = (CU && (CU.nombre || CU.email)) || '', ahora = new Date().toISOString(); let nu = 0, ap = 0, comp = 0, omit = 0; const err = [];
   for (const it of FPU.items) {
     const datos = { nit: it.nit, emision: it.emision, subtotal: it.subtotal, iva: it.iva, inc: it.inc, rete: it.rete, payable: it.payable, info: it.info, lineas: it.lineas };
+    if (it.pdf && it.res !== 'distinta') { try { datos.pdf_url = await fpSubirPdf(it.pdf, it.nit + '_' + it.numero); datos.pdf_nombre = it.numero + '.pdf'; } catch (e) { err.push(it.numero + ' (PDF): ' + e.message); } }
     try {
       if (it.res === 'distinta') { omit++; continue; }
       if (it.res === 'dup') { await sb.patch('facturas_proveedor', 'id=eq.' + it.ex.id, { datos, vence: it.ex.vence || it.vence || null, numero: it.ex.numero || it.numero, actualizado: ahora }); comp++; continue; }
