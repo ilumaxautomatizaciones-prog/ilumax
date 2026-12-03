@@ -7742,12 +7742,15 @@ async function artepasosRevisar(ocId, ix, n, t, on, panelN){
     await sb.upsert('configuracion', {clave:'oc_arte_pasos', valor:JSON.stringify(remoto), tipo:'json'}, 'clave');
   }catch(e){ if(typeof toast==='function') toast('No se pudo guardar: '+e.message,'er'); }
 }
+// Referencias descontinuadas (clasificación BASE DE PRODUCTO del módulo de inventario): no cuentan en el histórico
+async function arteCargarClasif(){ try{ if(typeof IVS!=='undefined' && !IVS.clasif && typeof ivsCfg==='function') await ivsCfg(); }catch(e){} }
+function arteRefDesc(ref){ try{ const c = (typeof IVS!=='undefined') && IVS.clasif; if(!c) return false; const k = ivsKey(ref); return (c.d||[]).includes(k) || (Array.isArray(c.act) && c.act.length>0 && !c.act.includes(k)); }catch(e){ return false; } }
 function artepasosNotasTxt(r){ return (r.notas||[]).map(c=>'P'+c.n+' · '+(c.q||'—')+' · '+(c.t?new Date(c.t).toLocaleDateString('es-CO'):'')+': '+c.x).join('\n'); }
 // ── Informe de Artes: estado de cada orden y cuántas referencias están pendientes por terminar (días hábiles) ──
 function artepasosInformeDatos(todo){
   const N = ARTEPASOS_DEF.length, hoy = new Date(), ordenes = [], refs = [];
   (REABAST.ordenesCompra||[]).filter(o=>(o.estado_general||'activa')!=='cancelada').filter(o=>todo || (o.estado_general||'activa')==='activa' && !['produccion','embarque'].some(k=>{ const e = (REABAST.ocEtapas[o.id]||[]).find(x=>x.etapa_id===k); return e && e.estado==='completada'; })).forEach(o=>{ // solo órdenes que aún están en proceso de artes (producción sin terminar)
-    const its = REABAST.ocItems[o.id]||[]; if(!its.length) return;
+    const its = (REABAST.ocItems[o.id]||[]).filter(it=>!(todo && arteRefDesc(it.referencia))); if(!its.length) return;
     const porPaso = Array(N).fill(0); let compl = 0, atras = 0, primero = null, ultimo = null;
     its.forEach(it=>{
       const d = artepasosDe(o.id,it); let on = false; try{ on = refchkEstado(o,it,'arte').on; }catch(e){}
@@ -7767,7 +7770,7 @@ function artepasosInformeDatos(todo){
   return {N, ordenes, refs};
 }
 async function artepasosInforme(vista,sub){
-  await arteRefrescarEstadosMaestro();
+  await arteRefrescarEstadosMaestro(); await arteCargarClasif();
   if(vista==='hist') return artepasosInformeHist(sub);
   const E = reabastEsc, {N, ordenes, refs} = artepasosInformeDatos();
   const tR = refs.length, cR = refs.filter(r=>r.completo).length, aR = refs.filter(r=>r.tarde).length, cO = ordenes.filter(o=>!o.falta).length;
@@ -7784,7 +7787,7 @@ async function artepasosInforme(vista,sub){
 function artepasosHistDatos(){
   const N = ARTEPASOS_DEF.length, hoy = new Date(), refs = [], ords = [], r1 = x=>Math.round(x*10)/10;
   (REABAST.ordenesCompra||[]).filter(o=>(o.estado_general||'activa')!=='cancelada').forEach(o=>{
-    const its = REABAST.ocItems[o.id]||[]; if(!its.length) return; let compl = 0, t1m = null, tNm = null; const fo = o.fecha_orden ? new Date(o.fecha_orden+'T12:00:00') : null;
+    const its = (REABAST.ocItems[o.id]||[]).filter(it=>!arteRefDesc(it.referencia)); if(!its.length) return; let compl = 0, t1m = null, tNm = null; const fo = o.fecha_orden ? new Date(o.fecha_orden+'T12:00:00') : null;
     its.forEach(it=>{
       const d = artepasosDe(o.id,it); let on = false; try{ on = refchkEstado(o,it,'arte').on; }catch(e){}
       const hechos = ARTEPASOS_DEF.filter(p=>d[p.n]).length, completo = on || hechos===N, f = n=>d[n] ? new Date(d[n].t) : null;
@@ -7806,7 +7809,7 @@ async function artepasosInformeHist(sub){
   const refsF = refs.slice().sort((a,b)=>String(b.oc).localeCompare(String(a.oc),'es',{numeric:true})||String(a.ref).localeCompare(String(b.ref))).map(r=>`<tr><td><b>${E(r.oc)}</b></td><td>${E(r.ref)}</td><td style="max-width:220px;white-space:normal;font-size:10.5px;">${E(r.desc)}</td><td style="text-align:right;">${r.cant}</td><td style="font-size:10.5px;${r.completo?'color:#16a34a;font-weight:700;':''}">${E(r.completo?'Arte completo':String(r.est||''))}</td>${r.fechas.map(d=>`<td style="text-align:center;font-size:10.5px;${d?'background:#eff6ff;':'color:var(--mu);'}">${d?d.toLocaleDateString('es-CO',{day:'2-digit',month:'2-digit'}):'·'}</td>`).join('')}<td style="text-align:right;">${r.tot==null?'—':r.tot}</td></tr>`).join('');
   document.getElementById('mo-det-t').textContent = '📊 Informe de Artes · Histórico';
   document.getElementById('mo-det-b').innerHTML = arteInfTabs('hist',sub) + `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;"><span class="bdg bdg-azul">${ords.length} órdenes</span><span class="bdg bdg-verde">${refs.filter(r=>r.completo).length}/${refs.length} referencias con arte completo</span></div>
-    <div class="arte-mu" style="font-size:10.5px;margin-bottom:6px;">Cada referencia se cuenta una vez por cada orden en que aparece. Tiempo promedio en días hábiles entre pasos (el paso 1 se cuenta desde la fecha de la OC). El Excel trae la fecha y los días de cada paso por orden y referencia, en las hojas «Resumen histórico», «Por orden histórico» y «Por referencia histórico».</div>
+    <div class="arte-mu" style="font-size:10.5px;margin-bottom:6px;">Cada referencia se cuenta una vez por cada orden en que aparece; no se cuentan las descontinuadas ni las órdenes canceladas. Tiempo promedio en días hábiles entre pasos (el paso 1 se cuenta desde la fecha de la OC). El Excel trae la fecha y los días de cada paso por orden y referencia, en las hojas «Resumen histórico», «Por orden histórico» y «Por referencia histórico».</div>
     ${sub==='res'?`<div class="tw" style="margin-bottom:12px;"><table style="font-size:11.5px;"><thead><tr><th>Paso</th><th>Responsable</th><th style="text-align:right;">Referencias con dato</th><th style="text-align:right;">Promedio días háb.</th></tr></thead><tbody>${resumen}</tbody></table></div>`:''}
     ${sub==='ord'?`<div class="tw"><table style="font-size:11.5px;"><thead><tr><th>OC</th><th>Proveedor</th><th>Estado OC</th><th>Fecha OC</th><th style="text-align:right;">Refs</th><th style="text-align:right;">Listas</th><th>1.er paso</th><th>Último paso</th><th style="text-align:right;">Días háb.</th></tr></thead><tbody>${filas||'<tr><td colspan="9" class="empty">No hay órdenes con referencias.</td></tr>'}</tbody></table></div>`:''}
     ${sub==='ref'?`<div class="tw"><table style="font-size:11.5px;"><thead><tr><th>OC</th><th>Referencia</th><th>Descripción</th><th style="text-align:right;">Cant.</th><th>Estado arte</th>${ARTEPASOS_DEF.map(p=>`<th style="text-align:center;font-size:9.5px;max-width:70px;white-space:normal;" title="${E(p.area+': '+p.t)}">${p.n}. ${E(p.t)}</th>`).join('')}<th style="text-align:right;">Días háb.</th></tr></thead><tbody>${refsF||'<tr><td colspan="30" class="empty">Sin referencias.</td></tr>'}</tbody></table></div>`:''}`;
@@ -7815,7 +7818,7 @@ async function artepasosInformeHist(sub){
 }
 async function artepasosInformeExcel(todo){
   todo = todo===true;
-  await arteRefrescarEstadosMaestro();
+  await arteRefrescarEstadosMaestro(); await arteCargarClasif();
   try{ await comprasCargarExcelJS(); }catch(e){ if(typeof toast==='function') toast('Excel con formato no disponible, bajo el básico','wa'); return artepasosInformeExcelBasico(todo); }
   try{
     const {N, ordenes, refs} = artepasosInformeDatos(todo), fd = d=>d ? d.toLocaleDateString('es-CO') : '', hoy = new Date();
@@ -7836,7 +7839,7 @@ async function artepasosInformeExcel(todo){
     // ── Resumen ──
     const armarResumen = (w0, ordenes, refs, todo, hist)=>{ const tR = refs.length, cR = refs.filter(r=>r.completo).length, aR = refs.filter(r=>r.tarde).length, cO = ordenes.filter(o=>!o.falta).length;
     [16,16,16,16,16,16,16,16,16,16].forEach((w,i)=>w0.getColumn(i+1).width = w);
-    banner(w0,10,hist?'📊  RESUMEN HISTÓRICO DE ARTES · ILUMAX (todas las órdenes, con las terminadas)':todo?'📊  INFORME DE ARTES COMPLETO · ILUMAX (todas las órdenes, con las terminadas)':'📊  INFORME DE ARTES · ILUMAX (órdenes en proceso de artes)',sub);
+    banner(w0,10,hist?'📊  RESUMEN HISTÓRICO DE ARTES · ILUMAX (todas las órdenes, con las terminadas, sin referencias descontinuadas)':todo?'📊  INFORME DE ARTES COMPLETO · ILUMAX (todas las órdenes, con las terminadas)':'📊  INFORME DE ARTES · ILUMAX (órdenes en proceso de artes)',sub);
     const tiles = [[todo?'TODAS LAS ÓRDENES':'ÓRDENES EN ARTES',ordenes.length,'0F172A','E2E8F0']].concat(todo?[['ARTE COMPLETO (ÓRDENES)',cO,'166534','DCFCE7'],['REFERENCIAS TERMINADAS',cR+' / '+tR,'166534','DCFCE7']]:[]).concat([['PENDIENTES POR TERMINAR',tR-cR,'92400E','FEF3C7'],['ATRASADAS',aR,'991B1B','FEE2E2']]);
     tiles.forEach((t,i)=>{ const c0 = i*2+1; w0.mergeCells(4,c0,4,c0+1); w0.mergeCells(5,c0,5,c0+1); const l = w0.getCell(4,c0), v = w0.getCell(5,c0); l.value = t[0]; l.font = {name:'Arial',size:8.5,bold:true,color:{argb:A('64748B')}}; v.value = t[1]; v.font = {name:'Arial',size:22,bold:true,color:{argb:A(t[2])}}; [l,v].forEach(c=>{ c.fill = fill(t[3]); c.alignment = {horizontal:'center',vertical:'middle'}; }); w0.getCell(4,c0+1).fill = fill(t[3]); w0.getCell(5,c0+1).fill = fill(t[3]); });
     w0.getRow(4).height = 20; w0.getRow(5).height = 40;
