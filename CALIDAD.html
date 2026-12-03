@@ -6547,6 +6547,7 @@ function reabastHtmlOcShell(){
       </select>
       <button class="btn btn-g btn-sm" id="oc-vista-btn" onclick="ocToggleVista()">${OC_T.vista==='tabla'?'🗂️ Ver tarjetas':'📋 Ver tabla'}</button><button class="btn btn-g btn-sm" id="oc-adv-btn" style="${OC_T.vista==='tabla'?'':'display:none;'}" onclick="ocTAdvToggle()">⚙️ Filtros avanzados</button>
       ${reabastEsAdmin()?`<button class="btn btn-g btn-sm" onclick="pciAbrir()" title="Crea o actualiza las OC a partir del Excel Base compras cargado en Panel de compras">📥 Cargar OC del Panel de compras</button><button class="btn btn-g btn-sm" onclick="ceAbrir()" title="Actualiza embarque, tránsito, ETA, nacionalización y llegada con el Excel de Seguimiento comercio exterior">🚢 Actualizar con Comercio Exterior</button>`:''}
+      <button class="btn btn-g btn-sm" onclick="papeleraAbrir('oc')" title="OC eliminadas: quién, cuándo y por qué. Se pueden restaurar">🗑 Papelera</button>
       <button class="btn btn-bl btn-sm" onclick="abrirModalOC()">+ Nueva OC</button>
     </div><div id="oc-adv"></div><div id="oc-wrap"></div>` + reabastHtmlActividad();
 }
@@ -13299,6 +13300,7 @@ function reabastHtmlReferenciasShell(){
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         ${reabastSoloLectura()?'':`<label class="btn btn-g btn-sm" style="cursor:pointer;margin:0;">📤 Importar desde Excel<input type="file" accept=".xlsx,.xls,.csv" style="display:none;" onchange="refImportarExcel(this)"></label>`}
         ${reabastEsAdmin()?`<button class="btn btn-g btn-sm" onclick="refCompletarDesdePanelCompras()" title="Refresca el FOB US$ de TODAS las referencias con el precio de la última compra real (Panel de compras), y completa el Proveedor solo donde esté vacío"><i class="ic-sync"></i> Actualizar precios/proveedor</button>`:''}
+        <button class="btn btn-g btn-sm" onclick="papeleraAbrir('referencia')" title="Referencias eliminadas: quién, cuándo y por qué. Se pueden restaurar">🗑 Papelera</button>
         <button class="btn btn-g btn-sm" onclick="refDescargarExcel()" title="Descarga todas las referencias con todas sus columnas y su CBM unitario">⬇ Descargar Excel</button>
         ${reabastEsAdmin()?`<button class="btn btn-g btn-sm" onclick="cbmAplicarArchivoIncluido()" title="Fuerza el CBM por unidad de las ${Object.keys(CBM_ARCHIVO).length} referencias del archivo CBM_2.xlsx">📦 Reaplicar CBM (CBM_2.xlsx)</button><label class="btn btn-g btn-sm" style="cursor:pointer;margin:0;" title="Excel con columnas referencia y CBM">📦 CBM desde Excel<input type="file" accept=".xlsx,.xls" style="display:none;" onchange="cbmAplicarExcel(this)"></label>`:''}
         ${reabastEsAdmin()?`<button class="btn btn-g btn-sm" onclick="reabastMigrarFotos()" title="Mueve las fotos guardadas dentro de la base al almacenamiento (más rápido y gasta mucho menos tráfico)">🗜️ Mover fotos al almacenamiento</button>`:''}
@@ -13844,10 +13846,62 @@ async function reabastToggleActivoReferencia(id, activo){
     if(typeof toast==='function') toast(activo?'Referencia activada':'Referencia desactivada','ok');
   }catch(e){ if(typeof toast==='function') toast('Error: '+e.message,'er'); }
 }
+/* ===== Papelera: nada se elimina sin dejar rastro (quién, cuándo, por qué) y se puede restaurar ===== */
+const PAP_MOTIVOS_OC = ['Duplicada','Creada por error','Cancelada por el proveedor','Cancelada por ILUMAX','Cambio de proveedor','Se unificó con otra OC','Ya no se necesita','Otro'];
+const PAP_MOTIVOS_REF = ['Duplicada','Creada por error','Código reemplazado','Descontinuada','Otro'];
+async function papeleraGuardar(tipo, registroId, titulo, datos, r){
+  await sbReabast.post('papelera', {tipo, registro_id:String(registroId), titulo, motivo:r.motivo, nota:r.nota||null, usuario:(typeof CU!=='undefined' && CU && CU.nombre) || 'Usuario', datos});
+}
+const PAP = { filas:[], tipo:'', q:'' };
+async function papeleraAbrir(tipo){
+  PAP.tipo = tipo || ''; PAP.q = '';
+  let ov = document.getElementById('modal-papelera'); if(ov) ov.remove();
+  ov = document.createElement('div'); ov.id = 'modal-papelera'; ov.className = 'ov on'; ov.style.zIndex = 800;
+  ov.innerHTML = '<div class="mo" style="max-width:980px;"><div class="mh"><div class="mt">🗑 Papelera · lo eliminado, quién y por qué</div><div class="mx" onclick="document.getElementById(\'modal-papelera\').remove()">✕</div></div><div class="mb" id="pap-body"><div class="arte-mu">Cargando…</div></div></div>';
+  document.body.appendChild(ov);
+  try{ PAP.filas = await sbReabast.get('papelera','select=id,tipo,registro_id,titulo,motivo,nota,usuario,datos,eliminado_en,restaurado_en,restaurado_por&order=eliminado_en.desc&limit=500',{fresh:true}) || []; }
+  catch(e){ document.getElementById('pap-body').innerHTML = '<div class="alert">No pude leer la papelera: '+reabastEsc(e.message)+'</div>'; return; }
+  papeleraPintar();
+}
+function papeleraPintar(){
+  const b = document.getElementById('pap-body'); if(!b) return; const E = reabastEsc, q = PAP.q.toLowerCase();
+  const F = PAP.filas.filter(x=>(!PAP.tipo || x.tipo===PAP.tipo) && (!q || [x.titulo,x.motivo,x.nota,x.usuario].join(' ').toLowerCase().includes(q)));
+  const fh = t=>new Date(t).toLocaleString('es-CO',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  const det = x=>{ const d = x.datos||{}; return x.tipo==='oc' ? ((d.items||[]).length+' referencias'+((d.items||[]).length?': '+(d.items||[]).slice(0,6).map(i=>i.referencia).join(', ')+((d.items||[]).length>6?'…':''):'')+(d.oc&&d.oc.proveedor?' · '+d.oc.proveedor:'')) : ''; };
+  b.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;"><input class="inp" style="flex:1;min-width:160px;" placeholder="Buscar OC, motivo, usuario…" value="'+E(PAP.q)+'" oninput="PAP.q=this.value;papeleraPintar()"><select class="inp" style="width:auto;" onchange="PAP.tipo=this.value;papeleraPintar()">'+[['','Todo'],['oc','Órdenes de compra'],['referencia','Referencias']].map(([v,l])=>'<option value="'+v+'"'+(PAP.tipo===v?' selected':'')+'>'+l+'</option>').join('')+'</select></div>'
+    + (F.length ? '<div class="tw" style="max-height:60vh;overflow:auto;"><table style="font-size:12px;"><thead><tr><th>Cuándo</th><th>Tipo</th><th>Eliminado</th><th>Motivo</th><th>Quién</th><th></th></tr></thead><tbody>'
+      + F.map(x=>'<tr style="'+(x.restaurado_en?'opacity:.55;':'')+'"><td style="white-space:nowrap;">'+fh(x.eliminado_en)+'</td><td>'+(x.tipo==='oc'?'OC':x.tipo==='referencia'?'Referencia':E(x.tipo))+'</td><td><b>'+E(x.titulo||'')+'</b><div class="arte-mu" style="font-size:10.5px;white-space:normal;">'+E(det(x))+'</div></td><td style="white-space:normal;max-width:260px;"><b>'+E(x.motivo||'')+'</b>'+(x.nota?'<div class="arte-mu" style="font-size:10.5px;">'+E(x.nota)+'</div>':'')+'</td><td>'+E(x.usuario||'')+'</td><td style="white-space:nowrap;">'+(x.restaurado_en?'<span class="bdg bdg-verde">Restaurado '+fh(x.restaurado_en)+(x.restaurado_por?' · '+E(x.restaurado_por):'')+'</span>':(reabastSoloLectura()?'':'<button class="btn btn-g btn-xs" onclick="papeleraRestaurar(\''+x.id+'\')">↩ Restaurar</button>'))+'</td></tr>').join('')+'</tbody></table></div>'
+      : '<div class="empty"><div class="empty-t">La papelera está vacía</div></div>');
+}
+async function papeleraRestaurar(id){
+  const x = PAP.filas.find(f=>f.id===id); if(!x || x.restaurado_en) return; const d = x.datos||{};
+  if(!confirm('¿Restaurar '+(x.titulo||'este registro')+'?')) return;
+  try{
+    if(x.tipo==='oc'){
+      if((REABAST.ordenesCompra||[]).some(o=>o.id===d.oc.id || o.numero_oc===d.oc.numero_oc)){ alert('Ya existe una OC con el número '+d.oc.numero_oc+'. No se puede restaurar encima.'); return; }
+      await sbReabast.post('ordenes_compra', d.oc);
+      if((d.items||[]).length) await sbReabast.post('oc_items', d.items);
+      if((d.etapas||[]).length) await sbReabast.post('oc_etapas', d.etapas);
+      try{ if((d.panel||[]).length) await sbReabast.post('panel_compras', d.panel); }catch(e){ console.warn('panel_compras no restaurado:', e.message); }
+      REABAST.ordenesCompra = (REABAST.ordenesCompra||[]).concat([d.oc]); REABAST.ocItems[d.oc.id] = d.items||[]; REABAST.ocEtapas[d.oc.id] = d.etapas||[];
+      try{ if(d.panel && d.panel.length) REABAST.panelCompras = (REABAST.panelCompras||[]).concat(d.panel); }catch(e){}
+      try{ reabastRepintarOC(); reabastPintar(); }catch(e){}
+    } else if(x.tipo==='referencia'){
+      if(Object.values(REABAST.referenciasMaestro||{}).some(r=>r && (String(r.id)===String(d.id) || r.referencia===d.referencia))){ alert('La referencia '+d.referencia+' ya existe.'); return; }
+      await sbReabast.post('referencias_maestro', d); REABAST.referenciasMaestro[d.referencia] = d; try{ reabastRefrescarVistaActual(); }catch(e){}
+    }
+    const quien = (typeof CU!=='undefined' && CU && CU.nombre) || 'Usuario', ahora = new Date().toISOString();
+    await sbReabast.patch('papelera','id=eq.'+id,{restaurado_en:ahora, restaurado_por:quien}); x.restaurado_en = ahora; x.restaurado_por = quien;
+    papeleraPintar(); if(typeof toast==='function') toast('Restaurado','ok');
+  }catch(e){ if(typeof toast==='function') toast('No se pudo restaurar: '+e.message,'er'); }
+}
 async function reabastEliminarReferencia(id, referencia){
   if(reabastSoloLectura()) return;
-  if(!confirm('¿Eliminar definitivamente la referencia '+referencia+'? Esta acción no se puede deshacer.')) return;
+  if(!confirm('¿Eliminar la referencia '+referencia+'? Queda en la Papelera y se puede restaurar.')) return;
+  const mot = await ocnPedirMotivo({titulo:'¿Por qué se elimina la referencia '+referencia+'?', texto:'Queda guardada en la Papelera con quién la eliminó y el motivo.', motivos:PAP_MOTIVOS_REF}); if(!mot) return;
   try{
+    const fila = Object.values(REABAST.referenciasMaestro||{}).find(r=>r && String(r.id)===String(id));
+    if(fila) await papeleraGuardar('referencia', id, referencia, fila, mot);
     await sbReabast.delete('referencias_maestro', 'id=eq.'+id);
     Object.keys(REABAST.referenciasMaestro||{}).forEach(k=>{ if(REABAST.referenciasMaestro[k] && String(REABAST.referenciasMaestro[k].id)===String(id)) delete REABAST.referenciasMaestro[k]; });
     reabastRefrescarVistaActual();
@@ -15077,9 +15131,11 @@ async function reabastEliminarOC(ocId){
   const o = (REABAST.ordenesCompra||[]).find(x=>x.id===ocId); if(!o) return;
   const padre = ocPadre(o), its = (REABAST.ocItems[ocId]||[]);
   const msg = padre ? '¿Eliminar la orden parcial '+o.numero_oc+'?\n\nLo que tenga ('+(its.length? its.map(i=>i.referencia+' '+reabastFmtN(i.cantidad)).join(', ') : 'sin ítems')+') se elimina con la orden y NO vuelve a ninguna otra orden (ni a '+padre.numero_oc+').'
-    : '¿Eliminar definitivamente la OC '+o.numero_oc+'? Esta acción no se puede deshacer y también borra sus filas sincronizadas en el Panel de compras.';
+    : '¿Eliminar definitivamente la OC '+o.numero_oc+'? Queda en la Papelera (se puede restaurar) y también borra sus filas sincronizadas en el Panel de compras.';
   if(!confirm(msg)) return;
+  const mot = await ocnPedirMotivo({titulo:'¿Por qué se elimina la OC '+o.numero_oc+'?', texto:'Queda guardada en la Papelera con quién la eliminó y el motivo; se puede restaurar.', motivos:PAP_MOTIVOS_OC}); if(!mot) return;
   try{
+    await papeleraGuardar('oc', ocId, 'OC '+o.numero_oc, {oc:o, items:its.slice(), etapas:(REABAST.ocEtapas[ocId]||[]).slice(), panel:(REABAST.panelCompras||[]).filter(f=>f.oi===o.numero_oc), parciales:(typeof PARC!=='undefined'&&PARC.rows?PARC.rows.filter(x=>x.oc_destino_id===ocId):[])}, mot);
     if(padre){
       try{ await sbReabast.delete('oc_parciales','oc_destino_id=eq.'+ocId); PARC.rows = (PARC.rows||[]).filter(x=>x.oc_destino_id!==ocId); }catch(e){ console.warn('oc_parciales', e); }
       try{ if(PRODF.datos[ocId]){ delete PRODF.datos[ocId]; await prodfGuardar(); } }catch(e){}
