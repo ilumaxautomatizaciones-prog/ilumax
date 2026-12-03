@@ -1936,7 +1936,7 @@ if (typeof module !== 'undefined') module.exports = { solLeerXlsx, solParseFila 
 
 // ===== Sell Out Homecenter (Sodimac Insights) =====
 const API_SOL = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/reporte-sellout';
-const SOL = { d: null, vista: 'mes', desde: '', hasta: '', busy: false };
+const SOL = { d: null, vista: 'dash', desde: '', hasta: '', busy: false };
 HGS.sol = { id: 'sol', box: 'hg_sol', rows: [], cols: [], sort: null, f: {}, hide: new Set(), limit: 800 };
 const solN = n => Math.round(n || 0).toLocaleString('es-CO'), solM = n => '$ ' + solN(n);
 const solPct = (a, b) => b > 0 ? Math.round((a / b - 1) * 1000) / 10 : null;
@@ -1952,44 +1952,81 @@ async function cargarSol() {
     if (TAB === 'sol') pintarSol();
   } catch (e) { el.innerHTML = '<div class="err"><b>No se pudo cargar.</b><br>' + esc(e.message) + ' <button class="btn" onclick="cargarSol()">Reintentar</button></div>'; }
 }
-function solAgg(lista, nombres) { // lista [mi, idx, u, v] → {idx:{c:{u,v}, a:{u,v}}} para el periodo y el mismo periodo del año anterior
-  const d = SOL.d, rango = new Set(d.meses.filter(m => m >= SOL.desde && m <= SOL.hasta)), ant = new Set([...rango].map(solAnt)), o = {};
-  lista.forEach(x => { const m = d.meses[x[0]], enC = rango.has(m), enA = ant.has(m); if (!enC && !enA) return; const k = x[1], e = o[k] || (o[k] = { c: { u: 0, v: 0 }, a: { u: 0, v: 0 } }), t = enC ? e.c : e.a; t.u += x[2]; t.v += x[3]; });
+const SOLT = { tienda: (d, x) => d.tiendas[x[1]][0], asesor: (d, x) => d.tiendas[x[1]][5], region: (d, x) => d.tiendas[x[1]][2], canal: (d, x) => d.tiendas[x[1]][1] }, SOLS = { ref: (d, x) => d.skus[x[1]][0], sub: (d, x) => d.skus[x[1]][4] };
+SOL.fl = null; SOL.ch = {};
+function solFilt(lista, fam, skip) { const f = SOL.fl; if (!f || f.tipo === skip) return lista; const fn = (fam === 't' ? SOLT : SOLS)[f.tipo]; if (!fn) return lista; const d = SOL.d; return lista.filter(x => fn(d, x) === f.val); }
+function solRango() { return new Set(SOL.d.meses.filter(m => m >= SOL.desde && m <= SOL.hasta)); }
+function solAgg(lista, key) { // → {clave:{c:{u,v}, a:{u,v}}} del periodo y del mismo periodo del año anterior
+  const d = SOL.d, rango = solRango(), ant = new Set([...rango].map(solAnt)), o = {};
+  lista.forEach(x => { const m = d.meses[x[0]], enC = rango.has(m), enA = ant.has(m); if (!enC && !enA) return; const k = key ? key(d, x) : x[1], e = o[k] || (o[k] = { c: { u: 0, v: 0 }, a: { u: 0, v: 0 }, n: new Set() }), t = enC ? e.c : e.a; t.u += x[2]; t.v += x[3]; e.n.add(x[1]); });
   return o;
 }
+function solMesesSerie() { // serie mensual respetando el filtro activo
+  const d = SOL.d, fam = SOL.fl && SOLS[SOL.fl.tipo] ? 's' : 't', L = solFilt(fam === 's' ? d.ms : d.mt, fam), por = {};
+  L.forEach(x => { const m = d.meses[x[0]], e = por[m] || (por[m] = { u: 0, v: 0 }); e.u += x[2]; e.v += x[3]; });
+  return d.meses.filter(m => m >= SOL.desde && m <= SOL.hasta).map(m => { const c = por[m] || { u: 0, v: 0 }, a = por[solAnt(m)], p = d.ppto[m] || 0; return { m, v: c.v, u: c.u, a: a ? a.v : 0, crec: solPct(c.v, a ? a.v : 0), p: fam === 't' && !SOL.fl ? p : 0, cum: p && fam === 't' && !SOL.fl ? Math.round(c.v / p * 1000) / 10 : null, parcial: m === d.fmax.slice(0, 7) && d.fmax < m + '-28' }; });
+}
 function solFilas() {
-  const d = SOL.d;
-  if (SOL.vista === 'mes') {
-    const por = {}; d.mt.forEach(x => { const m = d.meses[x[0]], e = por[m] || (por[m] = { u: 0, v: 0 }); e.u += x[2]; e.v += x[3]; });
-    return d.meses.filter(m => m >= SOL.desde && m <= SOL.hasta).map(m => { const c = por[m], a = por[solAnt(m)], p = d.ppto[m] || 0, parcial = m === d.fmax.slice(0, 7) && d.fmax < m + '-28'; return { m, v: c.v, u: c.u, a: a ? a.v : 0, crec: solPct(c.v, a ? a.v : 0), p, cum: p ? Math.round(c.v / p * 1000) / 10 : null, parcial }; });
-  }
-  if (SOL.vista === 'tienda') { const o = solAgg(d.mt); return Object.keys(o).map(k => { const t = d.tiendas[k], e = o[k]; return { tienda: t[0], canal: t[1], reg: t[2], sub: t[3], tip: t[4], ase: t[5], u: e.c.u, v: e.c.v, a: e.a.v, crec: solPct(e.c.v, e.a.v) }; }).filter(r => r.v || r.a); }
-  const o = solAgg(d.ms); return Object.keys(o).map(k => { const s = d.skus[k], e = o[k]; return { cod: s[0], ref: s[1], desc: s[3], sf: s[4], gr: s[5], est: s[7], rep: s[8], u: e.c.u, v: e.c.v, a: e.a.v, crec: solPct(e.c.v, e.a.v) }; }).filter(r => r.v || r.a);
+  const d = SOL.d, v = SOL.vista;
+  if (v === 'mes') return solMesesSerie();
+  const arr = o => Object.keys(o).map(k => [k, o[k]]);
+  if (v === 'tienda') return arr(solAgg(solFilt(d.mt, 't'))).map(([k, e]) => { const t = d.tiendas[k]; return { tienda: t[0], canal: t[1], reg: t[2], sub: t[3], tip: t[4], ase: t[5], u: e.c.u, v: e.c.v, a: e.a.v, crec: solPct(e.c.v, e.a.v) }; }).filter(r => r.v || r.a);
+  if (v === 'asesor') { const o = solAgg(solFilt(d.mt, 't'), (dd, x) => dd.tiendas[x[1]][5]), tot = Object.values(o).reduce((s, e) => s + e.c.v, 0); return arr(o).map(([k, e]) => ({ ase: k, nt: e.n.size, u: e.c.u, v: e.c.v, a: e.a.v, crec: solPct(e.c.v, e.a.v), part: tot ? Math.round(e.c.v / tot * 1000) / 10 : 0 })).filter(r => r.v || r.a); }
+  return arr(solAgg(solFilt(d.ms, 's'))).map(([k, e]) => { const s = d.skus[k]; return { cod: s[0], ref: s[1], desc: s[3], sf: s[4], gr: s[5], est: s[7], rep: s[8], u: e.c.u, v: e.c.v, a: e.a.v, crec: solPct(e.c.v, e.a.v) }; }).filter(r => r.v || r.a);
 }
 const solC = {
   mes: [{ k: 'm', t: 'Mes', v: r => r.m, h: r => '<b>' + solMesTxt(r.m) + '</b>' + (r.parcial ? ' <span style="color:#ea580c;font-size:11px">(parcial)</span>' : '') }, { k: 'v', t: 'Sell out $', v: r => Math.round(r.v), num: 1, sum: 1, h: r => solM(r.v) }, { k: 'a', t: 'Mismo mes año anterior', v: r => Math.round(r.a), num: 1, sum: 1, h: r => r.a ? solM(r.a) : '—' }, { k: 'crec', t: '% crec.', v: r => r.crec == null ? '' : r.crec, num: 1, h: r => solPctH(r.crec) }, { k: 'u', t: 'Unidades', v: r => Math.round(r.u), num: 1, sum: 1, h: r => solN(r.u) }, { k: 'p', t: 'Presupuesto', v: r => r.p, num: 1, sum: 1, h: r => r.p ? solM(r.p) : '—' }, { k: 'cum', t: '% cumpl. ppto', v: r => r.cum == null ? '' : r.cum, num: 1, h: r => r.cum == null ? '—' : '<b style="color:' + (r.cum >= 100 ? '#16a34a' : r.cum >= 85 ? '#ea580c' : '#dc2626') + '">' + r.cum.toLocaleString('es-CO') + '%</b>' }],
+  asesor: [{ k: 'ase', t: 'Asesor PDV', v: r => r.ase, h: r => '<b>' + esc(r.ase) + '</b>' }, { k: 'nt', t: 'Tiendas', v: r => r.nt, num: 1, sum: 1 }, { k: 'u', t: 'Unidades', v: r => Math.round(r.u), num: 1, sum: 1, h: r => solN(r.u) }, { k: 'v', t: 'Sell out $', v: r => Math.round(r.v), num: 1, sum: 1, h: r => solM(r.v) }, { k: 'a', t: 'Año anterior $', v: r => Math.round(r.a), num: 1, sum: 1, h: r => r.a ? solM(r.a) : '—' }, { k: 'crec', t: '% crec.', v: r => r.crec == null ? '' : r.crec, num: 1, h: r => solPctH(r.crec) }, { k: 'part', t: '% participación', v: r => r.part, num: 1, h: r => r.part.toLocaleString('es-CO') + '%' }],
   tienda: [{ k: 'tienda', t: 'Tienda', v: r => r.tienda, h: r => '<b>' + esc(r.tienda) + '</b>' }, { k: 'canal', t: 'Canal', v: r => r.canal }, { k: 'reg', t: 'Región', v: r => r.reg }, { k: 'sub', t: 'Subregión', v: r => r.sub }, { k: 'tip', t: 'Tipología', v: r => r.tip }, { k: 'ase', t: 'Asesor PDV', v: r => r.ase }, { k: 'u', t: 'Unidades', v: r => Math.round(r.u), num: 1, sum: 1, h: r => solN(r.u) }, { k: 'v', t: 'Sell out $', v: r => Math.round(r.v), num: 1, sum: 1, h: r => solM(r.v) }, { k: 'a', t: 'Año anterior $', v: r => Math.round(r.a), num: 1, sum: 1, h: r => r.a ? solM(r.a) : '—' }, { k: 'crec', t: '% crec.', v: r => r.crec == null ? '' : r.crec, num: 1, h: r => solPctH(r.crec) }],
   ref: [{ k: 'cod', t: 'Código', v: r => r.cod, mono: 1 }, { k: 'ref', t: 'Ref.', v: r => r.ref, mono: 1 }, { k: 'desc', t: 'Descripción', v: r => r.desc, wrap: 1 }, { k: 'sf', t: 'Subfamilia', v: r => r.sf }, { k: 'gr', t: 'Grupo', v: r => r.gr }, { k: 'est', t: 'Estado', v: r => r.est }, { k: 'rep', t: 'Reposición', v: r => r.rep }, { k: 'u', t: 'Unidades', v: r => Math.round(r.u), num: 1, sum: 1, h: r => solN(r.u) }, { k: 'v', t: 'Sell out $', v: r => Math.round(r.v), num: 1, sum: 1, h: r => solM(r.v) }, { k: 'a', t: 'Año anterior $', v: r => Math.round(r.a), num: 1, sum: 1, h: r => r.a ? solM(r.a) : '—' }, { k: 'crec', t: '% crec.', v: r => r.crec == null ? '' : r.crec, num: 1, h: r => solPctH(r.crec) }]
 };
 function solSet(k, v) { SOL[k] = v; if (SOL.desde > SOL.hasta) { if (k === 'desde') SOL.hasta = v; else SOL.desde = v; } if (k === 'vista') { HGS.sol.f = {}; HGS.sol.sort = null; HGS.sol.hide = new Set(); } pintarSol(); }
+function solClic(id, i) { const it = SOL.ch[id][i]; SOL.fl = SOL.fl && SOL.fl.tipo === id && SOL.fl.val === it.k ? null : { tipo: id, val: it.k, txt: it.l }; pintarSol(); }
+function solMesClic(i) { const it = SOL.ch.mes[i]; if (SOL.desde === it.m && SOL.hasta === it.m) { if (SOL.r0) { SOL.desde = SOL.r0[0]; SOL.hasta = SOL.r0[1]; } } else { if (SOL.desde !== SOL.hasta) SOL.r0 = [SOL.desde, SOL.hasta]; SOL.desde = SOL.hasta = it.m; } pintarSol(); }
+function solQuitarFl() { SOL.fl = null; pintarSol(); }
+function solSvgMes(S) {
+  const W = 760, H = 250, L = 52, B = 28, T = 14, n = S.length || 1, mx = Math.max(1, ...S.map(r => Math.max(r.v, r.a, r.p))) * 1.08, gw = (W - L - 8) / n, bw = Math.min(26, gw * .36), y = v => T + (H - T - B) * (1 - v / mx);
+  const fmt = v => v >= 1e9 ? (v / 1e9).toFixed(1) + ' mil M' : (v / 1e6).toFixed(0) + ' M';
+  let g = ''; for (let i = 0; i <= 4; i++) { const v = mx * i / 4; g += '<line x1="' + L + '" x2="' + (W - 4) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="#e2e8f0"/><text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end" font-size="10" fill="#64748b">' + fmt(v) + '</text>'; }
+  S.forEach((r, i) => { const x = L + gw * i + gw / 2, tip = solMesTxt(r.m) + '\nSell out: ' + solM(r.v) + '\nAño anterior: ' + (r.a ? solM(r.a) : '—') + (r.crec != null ? '\nCrecimiento: ' + r.crec + '%' : '') + (r.p ? '\nPresupuesto: ' + solM(r.p) + ' (' + r.cum + '%)' : '');
+    g += '<g style="cursor:pointer" onclick="solMesClic(' + i + ')"><title>' + esc(tip) + '</title><rect x="' + (x - gw / 2) + '" y="' + T + '" width="' + gw + '" height="' + (H - T - B) + '" fill="transparent"/>'
+      + (r.a ? '<rect x="' + (x - bw - 1) + '" y="' + y(r.a) + '" width="' + bw + '" height="' + (H - B - y(r.a)) + '" fill="#cbd5e1" rx="2"/>' : '') + '<rect x="' + (x + 1) + '" y="' + y(r.v) + '" width="' + bw + '" height="' + Math.max(0, H - B - y(r.v)) + '" fill="' + (r.parcial ? '#93c5fd' : '#2563eb') + '" rx="2"/>'
+      + (r.p ? '<line x1="' + (x - bw - 3) + '" x2="' + (x + bw + 3) + '" y1="' + y(r.p) + '" y2="' + y(r.p) + '" stroke="#dc2626" stroke-width="2.5"/>' : '') + '<text x="' + x + '" y="' + (H - 10) + '" text-anchor="middle" font-size="10" fill="#334155">' + solMesTxt(r.m).slice(0, 3) + (n > 12 ? ' ' + r.m.slice(2, 4) : '') + '</text></g>'; });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;max-height:290px">' + g + '</svg>';
+}
+function solBH(id, titulo, items, max) { // barras horizontales clicables; items {k,l,v,a}
+  items.sort((x, y) => y.v - x.v); const tot = items.reduce((s, x) => s + x.v, 0), top = items.slice(0, max || 10), mx = Math.max(1, ...top.map(x => Math.max(x.v, x.a))); SOL.ch[id] = top;
+  const sel = SOL.fl && SOL.fl.tipo === id ? SOL.fl.val : null;
+  return '<div class="card" style="padding:10px 12px;margin:0"><div style="font-size:12px;font-weight:800;margin-bottom:6px">' + titulo + ' <span style="font-weight:600;color:#64748b">(' + items.length + ')</span></div>' + top.map((x, i) => { const c = solPct(x.v, x.a); return '<div onclick="solClic(\'' + id + '\',' + i + ')" title="' + esc(x.l) + '\n' + solM(x.v) + (x.a ? '\nAño anterior: ' + solM(x.a) : '') + '" style="cursor:pointer;margin-bottom:5px;padding:2px 4px;border-radius:6px;' + (sel === x.k ? 'background:#dbeafe;outline:2px solid #2563eb' : '') + '"><div style="display:flex;justify-content:space-between;font-size:11px;gap:8px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(x.l) + '</span><span style="white-space:nowrap"><b>' + (x.v / 1e6).toLocaleString('es-CO', { maximumFractionDigits: 1 }) + ' M</b> · ' + (tot ? Math.round(x.v / tot * 100) : 0) + '% · ' + solPctH(c) + '</span></div><div style="height:7px;background:#f1f5f9;border-radius:4px;position:relative;margin-top:2px"><div style="position:absolute;left:0;top:0;height:7px;width:' + (x.a / mx * 100) + '%;background:#cbd5e1;border-radius:4px"></div><div style="position:absolute;left:0;top:1px;height:5px;width:' + (x.v / mx * 100) + '%;background:#2563eb;border-radius:3px"></div></div></div>'; }).join('') + '</div>';
+}
+function solTot(lista) { let v = 0, u = 0, a = 0; const o = solAgg(lista); Object.values(o).forEach(e => { v += e.c.v; u += e.c.u; a += e.a.v; }); return { v, u, a }; }
+function solItems(lista, key, lab, skip) { return Object.entries(solAgg(skip ? lista : lista, key)).map(([k, e]) => ({ k, l: lab ? lab(k) : k, v: e.c.v, a: e.a.v })).filter(x => x.v || x.a); }
 function pintarSol() {
   const el = document.getElementById('sol'), d = SOL.d;
   if (!d || d.vacio || !d.meses) { el.innerHTML = '<div class="card"><div class="err" style="margin:20px auto">Aún no hay sell out cargado. ' + (solPermiso() ? 'Sube el Excel de Insights con el botón de abajo.' : 'Johanna lo publica cuando descarga el Excel de Insights.') + '</div>' + (solPermiso() ? '<div style="text-align:center;padding-bottom:16px">' + solBotonCarga() + '</div>' : '') + '</div>'; return; }
-  const mes = SOL.vista === 'mes', R = solFilas(), RM = mes ? R : null;
-  const base = SOL.vista === 'mes' ? R : (() => { const o = solAgg(d.mt), t = { v: 0, u: 0, a: 0 }; Object.values(o).forEach(e => { t.v += e.c.v; t.u += e.c.u; t.a += e.a.v; }); return [{ v: t.v, u: t.u, a: t.a, p: 0 }]; })();
-  const tv = base.reduce((s, r) => s + r.v, 0), tu = base.reduce((s, r) => s + r.u, 0), ta = base.reduce((s, r) => s + r.a, 0);
-  const rango = d.meses.filter(m => m >= SOL.desde && m <= SOL.hasta), tp = rango.reduce((s, m) => s + (d.ppto[m] || 0), 0), conP = rango.filter(m => d.ppto[m]), vp = conP.reduce((s, m) => { let v = 0; d.mt.forEach(x => { if (d.meses[x[0]] === m) v += x[3]; }); return s + v; }, 0), pp = conP.reduce((s, m) => s + d.ppto[m], 0);
+  const fam = SOL.fl && SOLS[SOL.fl.tipo] ? 's' : 't', tt = solTot(solFilt(fam === 's' ? d.ms : d.mt, fam)), tv = tt.v, tu = tt.u, ta = tt.a;
+  const rango = d.meses.filter(m => m >= SOL.desde && m <= SOL.hasta), conP = fam === 't' && !SOL.fl ? rango.filter(m => d.ppto[m]) : [], pp = conP.reduce((s, m) => s + d.ppto[m], 0), vp = conP.reduce((s, m) => { let v = 0; d.mt.forEach(x => { if (d.meses[x[0]] === m) v += x[3]; }); return s + v; }, 0);
   const kp = (t, v, s, c) => '<div style="flex:1;min-width:150px;background:#fff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px"><div style="font-size:11px;color:#64748b;font-weight:700">' + t + '</div><div style="font-size:20px;font-weight:800;color:' + (c || '#0f172a') + '">' + v + '</div><div style="font-size:11px;color:#64748b">' + s + '</div></div>';
   const op = (arr, cur) => arr.map(m => '<option value="' + m + '"' + (cur === m ? ' selected' : '') + '>' + solMesTxt(m) + '</option>').join('');
-  const ch = (e, t) => '<div onclick="solSet(\'vista\',\'' + e + '\')" style="cursor:pointer;padding:6px 14px;border-radius:8px;font-size:12px;font-weight:800;background:' + (SOL.vista === e ? '#dbeafe' : '#fff') + ';border:' + (SOL.vista === e ? '2px solid #2563eb' : '1px solid #bfdbfe') + '">' + t + '</div>';
-  HG = HGS.sol; HG.rows = R; HG.cols = solC[SOL.vista === 'mes' ? 'mes' : SOL.vista === 'tienda' ? 'tienda' : 'ref'];
-  el.innerHTML = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' + kp('Sell out del periodo', solM(tv), solN(tu) + ' unidades') + kp('Mismo periodo año anterior', ta ? solM(ta) : '—', ta ? solPctH(solPct(tv, ta)) + ' vs año anterior' : 'sin datos') + (pp ? kp('Presupuesto (meses con ppto)', solM(pp), 'Cumplimiento ' + (Math.round(vp / pp * 1000) / 10).toLocaleString('es-CO') + '%', vp >= pp ? '#16a34a' : '#dc2626') : '') + '</div>'
-    + '<div class="bar" style="flex-wrap:wrap"><div style="display:flex;gap:6px">' + ch('mes', '📅 Por mes') + ch('tienda', '🏬 Por tienda') + ch('ref', '💡 Por referencia') + '</div>'
+  const ch = (e, t) => '<div onclick="solSet(\'vista\',\'' + e + '\')" style="cursor:pointer;padding:6px 12px;border-radius:8px;font-size:12px;font-weight:800;background:' + (SOL.vista === e ? '#dbeafe' : '#fff') + ';border:' + (SOL.vista === e ? '2px solid #2563eb' : '1px solid #bfdbfe') + '">' + t + '</div>';
+  const NOM = { tienda: 'Tienda', asesor: 'Asesor PDV', region: 'Región', canal: 'Canal', ref: 'Referencia', sub: 'Subfamilia' };
+  const flh = SOL.fl ? '<div style="margin-bottom:10px;font-size:12px"><span style="background:#2563eb;color:#fff;border-radius:14px;padding:4px 10px;font-weight:700">Filtro: ' + NOM[SOL.fl.tipo] + ' = ' + esc(SOL.fl.txt || SOL.fl.val) + ' <span style="cursor:pointer;margin-left:6px" onclick="solQuitarFl()">✕</span></span>' + (fam === 's' ? ' <span style="color:#64748b">(las gráficas de tiendas y asesores no cambian con filtros de referencia)</span>' : '') + '</div>' : '';
+  const kpis = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' + kp('Sell out del periodo', solM(tv), solN(tu) + ' unidades') + kp('Mismo periodo año anterior', ta ? solM(ta) : '—', ta ? solPctH(solPct(tv, ta)) + ' vs año anterior' : 'sin datos') + (pp ? kp('Cumplimiento del presupuesto', (Math.round(vp / pp * 1000) / 10).toLocaleString('es-CO') + '%', 'Ppto ' + solM(pp) + ' (meses con ppto)', vp >= pp ? '#16a34a' : '#dc2626') : '') + '</div>';
+  const nav = '<div class="bar" style="flex-wrap:wrap"><div style="display:flex;gap:6px;flex-wrap:wrap">' + ch('dash', '📊 Dashboard') + ch('mes', '📅 Por mes') + ch('asesor', '👤 Por asesor PDV') + ch('tienda', '🏬 Por tienda') + ch('ref', '💡 Por referencia') + '</div>'
     + '<span style="font-size:12px;font-weight:700">Desde</span><select onchange="solSet(\'desde\',this.value)">' + op(d.meses, SOL.desde) + '</select><span style="font-size:12px;font-weight:700">Hasta</span><select onchange="solSet(\'hasta\',this.value)">' + op(d.meses, SOL.hasta) + '</select>'
-    + '<button class="btn" onclick="hgCols(event,\'sol\')">▦ Columnas</button><button class="btn" onclick="hgLimpiar(\'sol\')">✖ Quitar filtros y orden</button><button class="btn" onclick="excelSol()">📥 Excel de esta vista</button>' + (solPermiso() ? solBotonCarga() : '') + '</div>'
-    + '<div class="card tw" id="hg_sol"></div>'
-    + '<div class="foot">Fuente: Sodimac Insights (Excel de Johanna Cubillos' + (d.archivo ? ' · ' + esc(d.archivo) : '') + ') · datos hasta ' + hgFecha(d.fmax) + ' · cargado ' + new Date(d.actualizado).toLocaleString('es-CO') + (d.por ? ' por ' + esc(d.por) : '') + '. Sell out = ventas de Homecenter al cliente final (neto de devoluciones y ajustes); el año anterior se compara con los mismos meses. El último mes puede estar incompleto.</div>';
-  hgPaint();
+    + (SOL.vista === 'dash' ? '' : '<button class="btn" onclick="hgCols(event,\'sol\')">▦ Columnas</button><button class="btn" onclick="hgLimpiar(\'sol\')">✖ Quitar filtros y orden</button><button class="btn" onclick="excelSol()">📥 Excel de esta vista</button>') + (solPermiso() ? solBotonCarga() : '') + '</div>';
+  const foot = '<div class="foot">Fuente: Sodimac Insights (Excel de Johanna Cubillos' + (d.archivo ? ' · ' + esc(d.archivo) : '') + ') · datos hasta ' + hgFecha(d.fmax) + ' · cargado ' + new Date(d.actualizado).toLocaleString('es-CO') + (d.por ? ' por ' + esc(d.por) : '') + '. Sell out = ventas de Homecenter al cliente final (neto de devoluciones y ajustes). Se compara con los mismos meses del año anterior. El último mes puede estar incompleto.</div>';
+  if (SOL.vista === 'dash') {
+    const S = solMesesSerie(); SOL.ch.mes = S; const Lt = solFilt(d.mt, 't', null), Ls = solFilt(d.ms, 's', null);
+    const sinF = (tipo, fam2) => solFilt(fam2 === 't' ? d.mt : d.ms, fam2, tipo);
+    const IA = solItems(sinF('asesor', 't'), (dd, x) => dd.tiendas[x[1]][5], null), IR = solItems(sinF('region', 't'), (dd, x) => dd.tiendas[x[1]][2], null), IC = solItems(sinF('canal', 't'), (dd, x) => dd.tiendas[x[1]][1], null),
+      IT = solItems(sinF('tienda', 't'), (dd, x) => dd.tiendas[x[1]][0], null), IP = solItems(sinF('ref', 's'), (dd, x) => dd.skus[x[1]][0], k => { const s = d.skus.find(z => z[0] === k); return k + ' · ' + (s ? s[3] : ''); }), IS = solItems(sinF('sub', 's'), (dd, x) => dd.skus[x[1]][4], null);
+    el.innerHTML = nav + kpis + flh + '<div class="card" style="padding:10px 14px;margin-bottom:12px"><div style="font-size:12px;font-weight:800;margin-bottom:4px">Sell out por mes <span style="font-weight:600;color:#64748b">· azul = actual · gris = año anterior · raya roja = presupuesto · clic en un mes para verlo solo</span></div>' + solSvgMes(S) + '</div>'
+      + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px">' + solBH('asesor', '👤 Por asesor PDV', IA, 20) + solBH('region', '🗺 Por región', IR, 8) + solBH('canal', '🛍 Por canal', IC, 8) + solBH('tienda', '🏬 Top tiendas', IT, 12) + solBH('ref', '💡 Top referencias', IP, 12) + solBH('sub', '🧩 Por subfamilia', IS, 10) + '</div>' + foot;
+    return;
+  }
+  const R = solFilas(); HG = HGS.sol; HG.rows = R; HG.cols = solC[SOL.vista];
+  el.innerHTML = nav + kpis + flh + '<div class="card tw" id="hg_sol"></div>' + foot; hgPaint();
 }
 function solBotonCarga() { return '<label class="btn btn-p" style="cursor:pointer;display:inline-block" id="solLbl">📤 Cargar Excel de Insights<input type="file" accept=".xlsx" style="display:none" onchange="solSubir(this)"></label><span id="solPr" style="font-size:12px;margin-left:8px"></span>'; }
 function solFflate() { return new Promise((ok, no) => { if (window.fflate) return ok(); const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js'; s.onload = ok; s.onerror = () => no(new Error('No se pudo cargar el lector de Excel')); document.head.appendChild(s); }); }
