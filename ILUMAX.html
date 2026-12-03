@@ -18217,6 +18217,14 @@ async function comprasExcel(){
   try{ await comprasCargarExcelJS(); }catch(e){ if(typeof toast==='function') toast('Excel avanzado no disponible, bajo el básico','wa'); return comprasExcelBasico(); }
   try{
     const est = (o,id)=>{ const e = comprasEtapa(o,id); return !e ? 'N/A' : e.estado==='completada' ? 'Listo' : e.estado==='en_curso' ? 'En curso' : 'Pendiente'; };
+    // pagos (anticipo/saldo), BL (ETD/ETA) y estado: se traen con las mismas funciones de Pagos y Comercio Exterior
+    const PG = {}; try{ await Promise.all([typeof ppCargarAjustes==='function'?ppCargarAjustes():null, typeof tesoCargar==='function'?tesoCargar(false).catch(()=>{}):null, typeof ceCargarResumen==='function'?ceCargarResumen():null, typeof cblCargar==='function'?cblCargar(false).catch(()=>{}):null]); ppConstruir().forEach(p=>{ const k = ceNum(p.num); (PG[k] = PG[k]||[]).push(p); }); }catch(e){ console.warn('Excel compras: pagos/BL no disponibles', e); }
+    const pgDe = (o,tipo)=>{ const l = (PG[ceNum(o.numero_oc)]||[]).filter(p=>p.tipo===tipo); if(!l.length) return {est:'', fecha:null}; const hay = l.some(p=>p.estado!=='pagado'), pag = l.filter(p=>p.estado==='pagado'); const fp = pag.map(p=>p.fecha).filter(Boolean).sort((a,b)=>b-a)[0] || null; return {est: hay ? (pag.length?'Parcial':'Pendiente') : 'Pagado', fecha: fp}; };
+    const blDe = o=>{ const num = ceNum(o.numero_oc), r = ceDe(o.numero_oc), D = x=>x?String(x).slice(0,10):'', bls = (typeof CBL!=='undefined'&&CBL.bls||[]).filter(b=>(b.items||[]).some(it=>ceNum(it.oc)===num));
+      let fase = r && r.fase!=null ? r.fase : null; if(fase==null && bls.length){ const f = bls.map(cblFaseBL).filter(x=>x!=null&&x>=0); if(f.length) fase = Math.min(...f); }
+      const etd = bls.length ? bls.map(b=>b.etd).filter(Boolean).sort().pop() : (r ? D(fase>=6 ? r.etd : (r.etdPend||r.etd)) : ''), eta = bls.length ? bls.map(b=>b.eta).filter(Boolean).sort().pop() : (r ? D(fase!=null&&fase<=6 ? (r.etaPend||r.eta) : r.eta) : '');
+      return {fase, etd:etd?new Date(etd+'T12:00:00'):null, eta:eta?new Date(eta+'T12:00:00'):null}; };
+    const estadoOC = (o,b)=>{ if(ocIngresada(o) || b.fase===9) return 'Ingresada'; if(b.fase===6) return 'En tránsito'; if(b.fase===7) return 'En nacionalización'; if(!comprasListo(o,'pi')) return 'Pendiente de PI'; if(!comprasListo(o,'anticipo')) return 'Pendiente de anticipo'; if(!comprasListo(o,'arte')) return 'En artes'; if(est(o,'produccion')!=='Listo') return 'En producción'; if(est(o,'inspeccion_calidad')==='Pendiente'||est(o,'inspeccion_calidad')==='En curso') return 'En inspección'; return 'Por embarcar'; };
     const L = comprasOCs(), hoy = new Date(); hoy.setHours(0,0,0,0);
     const wb = new ExcelJS.Workbook(); wb.creator = 'ILUMAX'; wb.calcProperties = {fullCalcOnLoad:true};
     const hdr = ws=>{ const r = ws.getRow(1); r.height = 30; r.alignment = {vertical:'middle', wrapText:true}; };
@@ -18227,12 +18235,12 @@ async function comprasExcel(){
       {type:'cellIs',operator:'equal',formulae:['"Pendiente"'],style:{fill:fillC('FFFEE2E2'),font:{color:{argb:'FF991B1B'}}}}]});
     // ── Hoja Órdenes (tabla con fórmulas) ──
     const w1 = wb.addWorksheet('Órdenes', {views:[{state:'frozen',xSplit:1,ySplit:1}]});
-    const cols1 = ['OC','Proveedor','Fecha OC','Cantidad','FOB US$','Valor ×1,015 US$','Costo extra US$','Anticipo %','Anticipo US$','Saldo sobre factura US$','OCI','PI','Anticipo (estado)','Artes','Producción','Fin producción','Días al fin','Vencida','Inspección','Embarque'];
+    const cols1 = ['OC','Proveedor','Fecha OC','Cantidad','FOB US$','Valor ×1,015 US$','Costo extra US$','Anticipo %','Anticipo US$','Saldo sobre factura US$','OCI','PI','Anticipo (estado)','Artes','Producción','Fin producción','Días al fin','Vencida','Inspección','Embarque','Estado de la orden','ETD','ETA','Fecha pago anticipo','Pago anticipo','Fecha pago saldo','Pago saldo'];
     const rows1 = [], res = [];
     L.forEach((o,i)=>{ const r = comprasResumenOC(o), p = comprasProdDatos(o), fin = p.fin ? new Date(p.fin) : null, prod = est(o,'produccion');
       const ant = (r.fob+r.extra)*r.pct, dias = fin ? Math.round((fin-hoy)/864e5) : '', venc = (fin && prod!=='Listo' && fin<hoy) ? 'Sí' : 'No';
       res.push({ant, sal:r.inter+r.extra-ant, dias, venc});
-      rows1.push([o.numero_oc, o.proveedor||'', o.fecha_orden?new Date(o.fecha_orden+'T12:00:00'):null, r.cant, +r.fob.toFixed(2), +r.inter.toFixed(2), +r.extra.toFixed(2), r.pct, 0, 0, est(o,'oc_creada'), est(o,'pi_confirmada'), est(o,'anticipo_pagado'), comprasListo(o,'arte')?'Listo':'Pendiente', prod, fin, '', '', est(o,'inspeccion_calidad'), comprasListo(o,'embarque')?'Listo':'Pendiente']); });
+      rows1.push([o.numero_oc, o.proveedor||'', o.fecha_orden?new Date(o.fecha_orden+'T12:00:00'):null, r.cant, +r.fob.toFixed(2), +r.inter.toFixed(2), +r.extra.toFixed(2), r.pct, 0, 0, est(o,'oc_creada'), est(o,'pi_confirmada'), est(o,'anticipo_pagado'), comprasListo(o,'arte')?'Listo':'Pendiente', prod, fin, '', '', est(o,'inspeccion_calidad'), comprasListo(o,'embarque')?'Listo':'Pendiente', ...(()=>{ const b = blDe(o), a = pgDe(o,'anticipo'), sl = pgDe(o,'saldo'); return [estadoOC(o,b), b.etd, b.eta, a.fecha, a.est, sl.fecha, sl.est]; })()]); });
     if(!rows1.length) rows1.push(new Array(cols1.length).fill(null));
     w1.addTable({name:'tblCompras', ref:'A1', headerRow:true, style:{theme:'TableStyleMedium2', showRowStripes:true}, columns:cols1.map(n=>({name:n, filterButton:true})), rows:rows1});
     L.forEach((o,i)=>{ const n = i+2, x = res[i];
@@ -18241,9 +18249,13 @@ async function comprasExcel(){
       w1.getCell('Q'+n).value = {formula:`IF(P${n}="","",P${n}-TODAY())`, result:x.dias};
       w1.getCell('R'+n).value = {formula:`IF(AND(P${n}<>"",O${n}<>"Listo",P${n}<TODAY()),"Sí","No")`, result:x.venc}; });
     const N1 = Math.max(L.length+1,2);
-    [['C','dd-mmm-yy',12],['D','#,##0',11],['E','#,##0.00',14],['F','#,##0.00',16],['G','#,##0.00',13],['H','0.0%',10],['I','#,##0.00',14],['J','#,##0.00',16],['P','dd-mmm-yy',13],['Q','0',9]].forEach(([c,f,w])=>{ w1.getColumn(c).numFmt = f; w1.getColumn(c).width = w; });
-    w1.getColumn('A').width = 12; w1.getColumn('B').width = 30; ['K','L','M','N','O','R','S','T'].forEach(c=>w1.getColumn(c).width = 12);
+    [['C','dd-mmm-yy',12],['D','#,##0',11],['E','#,##0.00',14],['F','#,##0.00',16],['G','#,##0.00',13],['H','0.0%',10],['I','#,##0.00',14],['J','#,##0.00',16],['P','dd-mmm-yy',13],['Q','0',9],['V','dd-mmm-yy',12],['W','dd-mmm-yy',12],['X','dd-mmm-yy',14],['Z','dd-mmm-yy',14]].forEach(([c,f,w])=>{ w1.getColumn(c).numFmt = f; w1.getColumn(c).width = w; });
+    w1.getColumn('A').width = 12; w1.getColumn('B').width = 30; ['K','L','M','N','O','R','S','T'].forEach(c=>w1.getColumn(c).width = 12); w1.getColumn('U').width = 22; ['Y','AA'].forEach(c=>w1.getColumn(c).width = 13);
     cf(w1, `K2:O${N1}`); cf(w1, `S2:T${N1}`);
+    ['Y','AA'].forEach(c=>w1.addConditionalFormatting({ref:`${c}2:${c}${N1}`, rules:[
+      {type:'cellIs',operator:'equal',formulae:['"Pagado"'],style:{fill:fillC('FFDCFCE7'),font:{color:{argb:'FF166534'}}}},
+      {type:'cellIs',operator:'equal',formulae:['"Parcial"'],style:{fill:fillC('FFFEF3C7'),font:{color:{argb:'FF92400E'}}}},
+      {type:'cellIs',operator:'equal',formulae:['"Pendiente"'],style:{fill:fillC('FFFEE2E2'),font:{color:{argb:'FF991B1B'}}}}]}));
     w1.addConditionalFormatting({ref:`R2:R${N1}`, rules:[{type:'cellIs',operator:'equal',formulae:['"Sí"'],style:{fill:fillC('FFDC2626'),font:{color:{argb:'FFFFFFFF'},bold:true}}}]});
     w1.addConditionalFormatting({ref:`Q2:Q${N1}`, rules:[{type:'cellIs',operator:'lessThan',formulae:['0'],style:{font:{color:{argb:'FFDC2626'},bold:true}}}]});
     hdr(w1);
