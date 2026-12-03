@@ -36085,7 +36085,22 @@ async function fpULeer(files) {
   if (!FP.cargado) await fpCargar();
   FPU.items.forEach(fpUAnalizar); fpURender();
 }
+// Las facturas de Carvajal con CEN-TENET son del servicio de distribución por cadena: no van en Facturas, van a Centro de Trabajo → Distribución Carvajal
+function fpEsCarvajalCen(it) { return String(it.nit) === '890321151' && ((it.lineas || []).some(l => /cen[\s-]*tenet/i.test(l.d)) || /cen[\s-]*tenet/i.test(it.notas || '')); }
+function fpCvMes(emision) { const m = String(emision || '').match(/^(\d{4})-(\d{2})/); if (!m) return ''; let y = +m[1], mo = +m[2] - 1; if (mo < 1) { mo = 12; y--; } return y + '-' + String(mo).padStart(2, '0'); }   // la factura de un mes cubre las ventas del mes anterior
+async function fpCvGuardar(it) {
+  const g = (await cmCfg('carvajal_facturas')) || {}, nro = String(it.numero || '').replace(/^CLOA/i, '');
+  const ant = g[it.cvMes] || (typeof CV_FACTURAS_DEF !== 'undefined' && CV_FACTURAS_DEF[it.cvMes]) || null;
+  if (ant && ant.valor && ant.nro && String(ant.nro) !== nro) throw new Error('Distribución Carvajal de ' + it.cvMes + ' ya tiene otra factura (' + ant.nro + '). No se cambió.');
+  const L1 = (it.lineas || []).find(l => l.q > 1), L2 = (it.lineas || []).find(l => l.q === 1 && l !== L1), MM = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'], e = String(it.emision || '').split('-');
+  const det = Object.assign({}, (ant && ant.det) || {}, { iva: 19 });
+  if (L1) { det.tr = L1.q; det.pu = L1.p; } if (L2) det.fijo = L2.v; if (e.length === 3) det.fecha = e[2] + '-' + MM[+e[1] - 1] + '-' + e[0];
+  g[it.cvMes] = { valor: Math.round(it.subtotal * 100) / 100, nro, det };
+  if (!(await cmSave('carvajal_facturas', g))) throw new Error('No se pudo guardar en Distribución Carvajal');
+  if (typeof CV !== 'undefined' && CV.facturas) CV.facturas[it.cvMes] = g[it.cvMes];
+}
 function fpUAnalizar(it) {
+  if (fpEsCarvajalCen(it)) { it.res = 'carvajal'; it.cvMes = fpCvMes(it.emision); it.ex = null; it.prev = null; it.var = null; it.pct = null; it.obs = ['Es del servicio CEN-TENET: va a Distribución Carvajal (' + (it.cvMes || 'mes ?') + '), no a Facturas. Al guardar se carga allá con su número y valor.']; return; }
   const exNum = it.numero ? FP.rows.find(x => String(x.numero || '').trim() === String(it.numero).trim() && (!x.nit || !it.nit || String(x.nit) === String(it.nit))) : null;
   const exMes = FP.rows.find(x => x.proveedor === it.prov && x.mes === it.mes);
   const ex = exNum || exMes;
@@ -36103,7 +36118,7 @@ function fpUAnalizar(it) {
   } else it.obs.push('El mes anterior no tiene detalle para comparar conceptos (solo total).');
   it.res = cambio ? 'cambio' : 'igual';
 }
-const fpUResTxt = { igual: ['#dcfce7', '#166534', '✔ Sin cambios'], cambio: ['#fee2e2', '#b91c1c', '⚠ Cambió'], primera: ['#e0f2fe', '#0369a1', '🆕 Primera'], dup: ['#e2e8f0', '#334155', '＝ Ya cargada'], distinta: ['#fef3c7', '#b45309', '⚠ Ya existe distinta'] };
+const fpUResTxt = { igual: ['#dcfce7', '#166534', '✔ Sin cambios'], cambio: ['#fee2e2', '#b91c1c', '⚠ Cambió'], primera: ['#e0f2fe', '#0369a1', '🆕 Primera'], dup: ['#e2e8f0', '#334155', '＝ Ya cargada'], carvajal: ['#fae8ff', '#86198f', '🚚 Distribución Carvajal'], distinta: ['#fef3c7', '#b45309', '⚠ Ya existe distinta'] };
 function fpURender() {
   const res = document.getElementById('fpu-res'), mf = document.getElementById('fpu-mf'); if (!res) return;
   if (!FPU.items.length) { res.innerHTML = '<div class="alert">No encontré facturas legibles.' + (FPU.aviso.length ? '<br>' + FPU.aviso.map(reabastEsc).join('<br>') : '') + '</div>'; return; }
@@ -36120,7 +36135,7 @@ function fpURender() {
     { k: 'obs', t: 'Qué revisar', v: r => r.obs.join(' '), wrap: 1 }];
   const n = c => FPU.items.filter(i => i.res === c).length, ap = n('igual');
   res.innerHTML = (FPU.aviso.length ? '<div class="alert" style="margin-bottom:8px">' + FPU.aviso.map(reabastEsc).join('<br>') + '</div>' : '')
-    + '<div style="font-size:12.5px;margin-bottom:6px"><b>' + FPU.items.length + '</b> facturas leídas · ' + n('igual') + ' sin cambios · ' + n('cambio') + ' con cambios · ' + n('primera') + ' primeras · ' + n('dup') + ' ya cargadas' + (n('distinta') ? ' · ' + n('distinta') + ' distintas a las ya cargadas' : '') + '</div>'
+    + '<div style="font-size:12.5px;margin-bottom:6px"><b>' + FPU.items.length + '</b> facturas leídas · ' + n('igual') + ' sin cambios · ' + n('cambio') + ' con cambios · ' + n('primera') + ' primeras · ' + n('dup') + ' ya cargadas' + (n('carvajal') ? ' · ' + n('carvajal') + ' para Distribución Carvajal' : '') + (n('distinta') ? ' · ' + n('distinta') + ' distintas a las ya cargadas' : '') + '</div>'
     + '<div style="display:flex;gap:8px;margin-bottom:6px;flex-wrap:wrap"><button class="btn btn-g btn-sm" onclick="FGXA=FGXL;fgxCols(event)">▦ Columnas</button><button class="btn btn-g btn-sm" onclick="FGXA=FGXL;fgxLimpiar()">✖ Quitar filtros</button><button class="btn btn-g btn-sm" onclick="FGXA=FGXL;fgxExcel()">⬇ Excel</button></div>'
     + '<div class="tw" id="fgx_fpl" style="max-height:46vh;overflow:auto;"></div>'
     + '<div style="font-size:11px;color:var(--mu);margin-top:6px">A pagar = total de la factura menos retenciones (retefuente/reterenta). Nada se guarda hasta que pulses un botón.</div>';
@@ -36128,9 +36143,10 @@ function fpURender() {
   if (mf) mf.innerHTML = '<button class="btn btn-g btn-sm" onclick="fpCerrar()">Cancelar</button><button class="btn btn-g btn-sm" onclick="fpUGuardar(false)">💾 Guardar todas como pendientes</button><button class="btn btn-gr btn-sm" onclick="fpUGuardar(true)">✅ Aprobar las ' + ap + ' sin cambios · el resto queda pendiente</button>';
 }
 async function fpUGuardar(aprobar) {
-  const quien = (CU && (CU.nombre || CU.email)) || '', ahora = new Date().toISOString(); let nu = 0, ap = 0, comp = 0, omit = 0; const err = [];
+  const quien = (CU && (CU.nombre || CU.email)) || '', ahora = new Date().toISOString(); let nu = 0, ap = 0, comp = 0, omit = 0, cvn = 0; const err = [];
   for (const it of FPU.items) {
     const datos = { nit: it.nit, emision: it.emision, subtotal: it.subtotal, iva: it.iva, inc: it.inc, rete: it.rete, payable: it.payable, info: it.info, lineas: it.lineas };
+    if (it.res === 'carvajal') { try { await fpCvGuardar(it); cvn++; } catch (e) { err.push(it.numero + ': ' + e.message); } continue; }
     if (it.pdf && it.res !== 'distinta') { try { datos.pdf_url = await fpSubirPdf(it.pdf, it.nit + '_' + it.numero); datos.pdf_nombre = it.numero + '.pdf'; } catch (e) { err.push(it.numero + ' (PDF): ' + e.message); } }
     try {
       if (it.res === 'distinta') { omit++; continue; }
@@ -36144,7 +36160,7 @@ async function fpUGuardar(aprobar) {
   if (err.length) alert('Algunas no se guardaron:\n' + err.join('\n'));
   fpCerrar(); await renderCtFacturas(document.getElementById('ct-tab-content'));
   const idsOk = FPU.items.filter(it => aprobar && it.res === 'igual').map(it => (FP.rows.find(x => x.proveedor === it.prov && x.mes === it.mes) || {}).id).filter(Boolean); if (idsOk.length) setTimeout(() => fpCorreo(idsOk), 200);
-  if (typeof toast === 'function') toast(nu + ' facturas nuevas (' + ap + ' aprobadas)' + (comp ? ' · ' + comp + ' completadas' : '') + (omit ? ' · ' + omit + ' omitidas' : ''), 'ok');
+  if (typeof toast === 'function') toast(nu + ' facturas nuevas (' + ap + ' aprobadas)' + (comp ? ' · ' + comp + ' completadas' : '') + (omit ? ' · ' + omit + ' omitidas' : '') + (cvn ? ' · ' + cvn + ' cargadas en Distribución Carvajal' : ''), 'ok');
 }
 /* ===== Gráfico de gasto en facturas (torta / barras) ===== */
 const FPG = { tipo: 'barras', por: 'mes', desde: '', hasta: '', est: 'todas', sel: null, pick: { prov: null, mes: null } };
