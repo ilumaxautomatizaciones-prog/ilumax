@@ -37858,6 +37858,45 @@ async function fpVerPdf(id) {
   try { const u = await fpPdfBlob(r.datos.pdf_url), b = document.getElementById('fpv-b'); if (b) b.innerHTML = '<iframe src="' + u + '" style="width:100%;height:100%;border:0"></iframe>'; }
   catch (e) { const b = document.getElementById('fpv-b'); if (b) b.innerHTML = '<div class="alert">' + reabastEsc(e.message) + ' · <a href="' + reabastEsc(r.datos.pdf_url) + '" target="_blank" rel="noopener">abrir en otra pestaña</a></div>'; }
 }
+
+const FPTXT = {};
+async function fpPdfTexto(url) {
+  if (FPTXT[url]) return FPTXT[url];
+  if (typeof pdfjsLib === 'undefined') await ocpCargarScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', 'pdfjsLib');
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const r = await fetch(url); if (!r.ok) throw new Error('no se pudo leer el PDF (' + r.status + ')');
+  const doc = await pdfjsLib.getDocument({ data: new Uint8Array(await r.arrayBuffer()) }).promise, out = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const tc = await (await doc.getPage(p)).getTextContent(), rows = [];
+    tc.items.forEach(it => { if (!it.str || !it.str.trim()) return; const y = it.transform[5], x = it.transform[4]; let w = rows.find(q => Math.abs(q.y - y) < 3); if (!w) { w = { y, c: [] }; rows.push(w); } w.c.push({ x, s: it.str }); });
+    rows.sort((a, b) => b.y - a.y).forEach(q => out.push(q.c.sort((a, b) => a.x - b.x).map(c => c.s).join(' ').replace(/\s+/g, ' ').trim()));
+  }
+  return (FPTXT[url] = out.filter(Boolean));
+}
+function fpDiffLineas(A, B) {
+  A = A.slice(0, 1200); B = B.slice(0, 1200); const n = A.length, m = B.length, W = m + 1, L = new Uint16Array((n + 1) * W);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i * W + j] = A[i] === B[j] ? L[(i + 1) * W + j + 1] + 1 : Math.max(L[(i + 1) * W + j], L[i * W + j + 1]);
+  const ops = []; let i = 0, j = 0;
+  while (i < n && j < m) { if (A[i] === B[j]) { i++; j++; } else if (L[(i + 1) * W + j] >= L[i * W + j + 1]) ops.push(['-', A[i++]]); else ops.push(['+', B[j++]]); }
+  while (i < n) ops.push(['-', A[i++]]); while (j < m) ops.push(['+', B[j++]]);
+  const res = []; let k = 0;
+  while (k < ops.length) { const d = [], a = []; while (k < ops.length && ops[k][0] === '-') d.push(ops[k++][1]); while (k < ops.length && ops[k][0] === '+') a.push(ops[k++][1]);
+    const c = Math.min(d.length, a.length); for (let q = 0; q < c; q++) res.push({ t: 'c', a: d[q], b: a[q], num: d[q].replace(/\d/g, '#') === a[q].replace(/\d/g, '#') }); for (let q = c; q < d.length; q++) res.push({ t: 'd', a: d[q] }); for (let q = c; q < a.length; q++) res.push({ t: 'n', b: a[q] }); }
+  return res;
+}
+async function fpDiffPintar(o, r) {
+  const box = document.getElementById('fpc-diff'); if (!box) return;
+  try {
+    const [A, B] = await Promise.all([fpPdfTexto(o.datos.pdf_url), fpPdfTexto(r.datos.pdf_url)]);
+    if (!document.getElementById('fpc-diff')) return;
+    if (!A.length || !B.length) { box.innerHTML = '<span style="color:#b45309">Uno de los PDFs no trae texto seleccionable (puede ser una imagen escaneada), así que no puedo marcar diferencias automáticas.</span>'; return; }
+    const D = fpDiffLineas(A, B), cam = D.filter(x => x.t === 'c'), nu = D.filter(x => x.t === 'n'), de = D.filter(x => x.t === 'd'), e = reabastEsc;
+    const fila = x => '<tr><td style="white-space:nowrap;font-weight:700;color:' + (x.t === 'n' ? '#166534' : x.t === 'd' ? '#b91c1c' : x.num ? '#1d4ed8' : '#b45309') + '">' + (x.t === 'n' ? '➕ Nueva' : x.t === 'd' ? '➖ Ya no está' : x.num ? '🔢 Cambian cifras' : '✏️ Cambió') + '</td><td style="background:' + (x.a ? '#fef2f2' : 'transparent') + '">' + e(x.a || '') + '</td><td style="background:' + (x.b ? '#f0fdf4' : 'transparent') + '">' + e(x.b || '') + '</td></tr>';
+    box.innerHTML = '<div style="font-weight:700;margin-bottom:4px">🔎 Diferencias entre los dos PDFs: ' + nu.length + ' líneas nuevas · ' + de.length + ' que ya no están · ' + cam.length + ' que cambiaron <span style="font-weight:400;color:#64748b">(el resto es igual)</span></div>'
+      + (D.length ? '<table style="width:100%;border-collapse:collapse;font-size:11.5px"><thead><tr style="background:#0f172a;color:#fff"><th style="text-align:left;padding:3px 6px">Tipo</th><th style="text-align:left;padding:3px 6px">Mes anterior (' + e(fpMesTxt(o.mes)) + ')</th><th style="text-align:left;padding:3px 6px">Esta factura (' + e(fpMesTxt(r.mes)) + ')</th></tr></thead><tbody>' + D.map(fila).join('') + '</tbody></table>' : '<div style="color:#166534">✔ Los dos PDFs tienen exactamente el mismo texto.</div>');
+    box.querySelectorAll('td').forEach(td => { td.style.padding = '2px 6px'; td.style.borderBottom = '1px solid #e2e8f0'; });
+  } catch (err) { box.textContent = 'No se pudieron comparar los textos: ' + err.message; }
+}
 async function fpComparar(id, otroId) {
   const r = FP.rows.find(x => x.id === id); if (!r) return;
   if (!fpTienePdf(r)) { alert('Esta factura no tiene PDF guardado.'); return; }
@@ -37866,11 +37905,12 @@ async function fpComparar(id, otroId) {
   const ttl = x => reabastEsc(fpMesTxt(x.mes) + ' · ' + (x.numero || '') + ' · ' + fpCOP(x.total));
   fpModalW('<div class="mh"><span class="mt">↔ Comparar PDFs · ' + reabastEsc(r.proveedor) + '</span><button class="mx" onclick="fpCerrar()">✕</button></div><div class="mb" style="padding:6px">'
     + '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px">'
-    + '<div><div style="display:flex;gap:6px;align-items:center;font-size:12px;margin-bottom:4px"><b>Comparar con:</b>' + (cand.length ? '<select class="inp" style="padding:3px 6px;font-size:12px;max-width:100%" onchange="fpComparar(\'' + id + '\',this.value)">' + cand.map(x => '<option value="' + x.id + '"' + (o && o.id === x.id ? ' selected' : '') + '>' + ttl(x) + '</option>').join('') + '</select>' : '<span style="color:#b45309">No hay otro PDF de este proveedor cargado todavía</span>') + '</div><div id="fpc-a" style="height:78vh;border:1px solid #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#64748b">' + (o ? 'Cargando…' : 'Adjunta el PDF del mes anterior desde su detalle (📎).') + '</div></div>'
-    + '<div><div style="font-size:12px;margin-bottom:4px;padding:4px 0"><b>Esta factura:</b> ' + ttl(r) + '</div><div id="fpc-b" style="height:78vh;border:1px solid #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#64748b">Cargando…</div></div></div></div>'
+    + '<div><div style="display:flex;gap:6px;align-items:center;font-size:12px;margin-bottom:4px"><b>Comparar con:</b>' + (cand.length ? '<select class="inp" style="padding:3px 6px;font-size:12px;max-width:100%" onchange="fpComparar(\'' + id + '\',this.value)">' + cand.map(x => '<option value="' + x.id + '"' + (o && o.id === x.id ? ' selected' : '') + '>' + ttl(x) + '</option>').join('') + '</select>' : '<span style="color:#b45309">No hay otro PDF de este proveedor cargado todavía</span>') + '</div><div id="fpc-a" style="height:50vh;border:1px solid #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#64748b">' + (o ? 'Cargando…' : 'Adjunta el PDF del mes anterior desde su detalle (📎).') + '</div></div>'
+    + '<div><div style="font-size:12px;margin-bottom:4px;padding:4px 0"><b>Esta factura:</b> ' + ttl(r) + '</div><div id="fpc-b" style="height:50vh;border:1px solid #cbd5e1;border-radius:8px;display:flex;align-items:center;justify-content:center;color:#64748b">Cargando…</div></div></div>'
+    + '<div id="fpc-diff" style="margin-top:8px;max-height:30vh;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;padding:6px;font-size:12px">' + (o ? 'Analizando diferencias…' : 'Sin PDF del mes anterior para comparar.') + '</div></div>'
     + '<div class="mf"><button class="btn btn-g btn-sm" onclick="fpDetalle(\'' + id + '\')">← Volver al detalle</button></div>');
   const poner = async (box, x) => { try { const u = await fpPdfBlob(x.datos.pdf_url), b = document.getElementById(box); if (b) { b.style.display = 'block'; b.innerHTML = '<iframe src="' + u + '" style="width:100%;height:100%;border:0"></iframe>'; } } catch (e) { const b = document.getElementById(box); if (b) b.textContent = e.message; } };
-  poner('fpc-b', r); if (o) poner('fpc-a', o);
+  poner('fpc-b', r); if (o) { poner('fpc-a', o); fpDiffPintar(o, r); }
 }
 /* ===== Subir facturas electrónicas (ZIP/XML DIAN) ===== */
 const FPU = { items: [], aviso: [] };
