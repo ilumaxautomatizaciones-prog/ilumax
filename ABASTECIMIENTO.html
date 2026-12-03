@@ -7765,17 +7765,48 @@ function artepasosInformeDatos(){
   });
   return {N, ordenes, refs};
 }
-async function artepasosInforme(){
+async function artepasosInforme(vista){
   await arteRefrescarEstadosMaestro();
+  if(vista==='hist') return artepasosInformeHist();
   const E = reabastEsc, {N, ordenes, refs} = artepasosInformeDatos();
   const tR = refs.length, cR = refs.filter(r=>r.completo).length, aR = refs.filter(r=>r.tarde).length, cO = ordenes.filter(o=>!o.falta).length;
   const th = ARTEPASOS_DEF.map(p=>`<th style="text-align:center;font-size:9.5px;max-width:70px;white-space:normal;" title="${E(p.area+': '+p.t)}">${p.n}. ${E(p.t)}</th>`).join('');
   const filas = ordenes.map(o=>`<tr><td><b>${E(o.oc)}</b></td><td>${E(o.prov)}</td><td style="text-align:right;">${o.refs}</td><td style="text-align:right;color:#16a34a;font-weight:700;">${o.compl}</td><td style="text-align:right;font-weight:800;color:${o.falta?'#b45309':'#16a34a'};">${o.falta}</td><td style="font-size:11px;">${E(o.estado)}</td>${o.porPaso.map(n=>`<td style="text-align:center;${n?'font-weight:800;background:#eff6ff;':'color:var(--mu);'}">${n||'·'}</td>`).join('')}<td style="text-align:right;color:${o.atras?'#b91c1c':'var(--mu)'};font-weight:700;">${o.atras||'·'}</td><td style="text-align:right;">${o.dias==null?'—':o.dias}</td></tr>`).join('');
   document.getElementById('mo-det-t').textContent = '📊 Informe de Artes';
-  document.getElementById('mo-det-b').innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;"><span class="bdg bdg-azul">${ordenes.length} órdenes en proceso de artes</span><span class="bdg bdg-amarillo">${tR-cR} referencias faltan por pasar (${new Set(refs.filter(r=>!r.completo).map(r=>r.ref)).size} distintas)</span><span class="bdg bdg-verde">${cR} ya listas</span><span class="bdg bdg-rojo">${aR} atrasadas</span></div>
+  document.getElementById('mo-det-b').innerHTML = arteInfTabs('pend') + `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;"><span class="bdg bdg-azul">${ordenes.length} órdenes en proceso de artes</span><span class="bdg bdg-amarillo">${tR-cR} referencias faltan por pasar (${new Set(refs.filter(r=>!r.completo).map(r=>r.ref)).size} distintas)</span><span class="bdg bdg-verde">${cR} ya listas</span><span class="bdg bdg-rojo">${aR} atrasadas</span></div>
     <div class="arte-mu" style="font-size:10.5px;margin-bottom:6px;">Solo órdenes activas que aún no terminan producción (ni embarcadas) y con artes pendientes. Las columnas 1–${N} cuentan cuántas referencias están esperando ese paso. Los días son hábiles (lunes a viernes, sin festivos).</div>
     <div class="tw"><table style="font-size:11.5px;"><thead><tr><th>OC</th><th>Proveedor</th><th style="text-align:right;">Refs</th><th style="text-align:right;">Listas</th><th style="text-align:right;">Faltan</th><th>Estado</th>${th}<th style="text-align:right;">Atrasadas</th><th style="text-align:right;">Días háb.</th></tr></thead><tbody>${filas||'<tr><td colspan="30" class="empty">No hay órdenes activas con referencias.</td></tr>'}</tbody></table></div>`;
   document.getElementById('mo-det-f').innerHTML = `<button class="btn btn-g" onclick="closeMo('mo-det')">Cerrar</button><button class="btn btn-gr" onclick="artepasosInformeExcel()">⬇ Excel (por orden y por referencia)</button>`;
+  openMo('mo-det');
+}
+// ── Histórico de artes: todas las órdenes (activas o no) con la fecha de cada paso y los días entre pasos ──
+function artepasosHistDatos(){
+  const N = ARTEPASOS_DEF.length, hoy = new Date(), refs = [], ords = [], r1 = x=>Math.round(x*10)/10;
+  (REABAST.ordenesCompra||[]).forEach(o=>{
+    const its = REABAST.ocItems[o.id]||[]; if(!its.length) return; let compl = 0, t1m = null, tNm = null; const fo = o.fecha_orden ? new Date(o.fecha_orden+'T12:00:00') : null;
+    its.forEach(it=>{
+      const d = artepasosDe(o.id,it); let on = false; try{ on = refchkEstado(o,it,'arte').on; }catch(e){}
+      const hechos = ARTEPASOS_DEF.filter(p=>d[p.n]).length, completo = on || hechos===N, f = n=>d[n] ? new Date(d[n].t) : null;
+      const dur = Array.from({length:N},(_,i)=>{ const a = i===0 ? fo : f(i), b = f(i+1); return a&&b ? r1(ocDiasHabilesEntre(a,b)) : null; });
+      const t1 = f(1), tN = f(N); if(completo) compl++; if(t1&&(!t1m||t1<t1m)) t1m = t1; if(tN&&(!tNm||tN>tNm)) tNm = tN;
+      refs.push({oc:o.numero_oc, estOc:o.estado_general||'activa', prov:o.proveedor||'', fo:o.fecha_orden||'', ref:String(it.referencia||''), desc:String(it.descripcion||''), cant:Number(it.cantidad)||0, est:(d._e&&d._e.v)||arteEstadoMaestro(it), completo, fechas:Array.from({length:N},(_,i)=>f(i+1)), dur, tot: t1 ? r1(ocDiasHabilesEntre(t1, completo&&tN?tN:hoy)) : null});
+    });
+    ords.push({oc:o.numero_oc, prov:o.proveedor||'', estOc:o.estado_general||'activa', fo:o.fecha_orden||'', refs:its.length, compl, t1:t1m, tN:tNm, dias: t1m ? r1(ocDiasHabilesEntre(t1m, compl===its.length&&tNm?tNm:hoy)) : null});
+  });
+  const prom = ARTEPASOS_DEF.map((p,i)=>{ const v = refs.map(r=>r.dur[i]).filter(x=>x!=null); return {n:v.length, avg: v.length ? r1(v.reduce((a,b)=>a+b,0)/v.length) : null}; });
+  return {N, refs, ords, prom};
+}
+function arteInfTabs(v){ const b = (k,t)=>`<button class="btn btn-sm ${v===k?'btn-p':'btn-g'}" onclick="artepasosInforme('${k}')">${t}</button>`; return `<div style="display:flex;gap:6px;margin-bottom:10px;">${b('pend','⏳ Pendientes (lo actual)')}${b('hist','🗂 Histórico (todas las órdenes)')}</div>`; }
+async function artepasosInformeHist(){
+  const E = reabastEsc, {N, refs, ords, prom} = artepasosHistDatos(), fd = d=>d ? d.toLocaleDateString('es-CO') : '—', fo = s=>s ? new Date(s+'T12:00:00').toLocaleDateString('es-CO') : '—';
+  const resumen = ARTEPASOS_DEF.map((p,i)=>`<tr><td><b>${p.n}. ${E(p.t)}</b></td><td>${E(p.area)}</td><td style="text-align:right;">${prom[i].n}</td><td style="text-align:right;font-weight:800;">${prom[i].avg==null?'—':prom[i].avg}</td></tr>`).join('');
+  const filas = ords.slice().sort((a,b)=>String(b.oc).localeCompare(String(a.oc),'es',{numeric:true})).map(o=>`<tr><td><b>${E(o.oc)}</b></td><td>${E(o.prov)}</td><td>${E(o.estOc)}</td><td>${fo(o.fo)}</td><td style="text-align:right;">${o.refs}</td><td style="text-align:right;color:#16a34a;font-weight:700;">${o.compl}</td><td>${fd(o.t1)}</td><td>${fd(o.tN)}</td><td style="text-align:right;">${o.dias==null?'—':o.dias}</td></tr>`).join('');
+  document.getElementById('mo-det-t').textContent = '📊 Informe de Artes · Histórico';
+  document.getElementById('mo-det-b').innerHTML = arteInfTabs('hist') + `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;"><span class="bdg bdg-azul">${ords.length} órdenes</span><span class="bdg bdg-verde">${refs.filter(r=>r.completo).length}/${refs.length} referencias con arte completo</span></div>
+    <div class="arte-mu" style="font-size:10.5px;margin-bottom:6px;">Cada referencia se cuenta una vez por cada orden en que aparece. Tiempo promedio en días hábiles entre pasos (el paso 1 se cuenta desde la fecha de la OC). El Excel trae la fecha y los días de cada paso por orden y referencia, en la hoja «Histórico».</div>
+    <div class="tw" style="margin-bottom:12px;"><table style="font-size:11.5px;"><thead><tr><th>Paso</th><th>Responsable</th><th style="text-align:right;">Referencias con dato</th><th style="text-align:right;">Promedio días háb.</th></tr></thead><tbody>${resumen}</tbody></table></div>
+    <div class="tw"><table style="font-size:11.5px;"><thead><tr><th>OC</th><th>Proveedor</th><th>Estado OC</th><th>Fecha OC</th><th style="text-align:right;">Refs</th><th style="text-align:right;">Listas</th><th>1.er paso</th><th>Último paso</th><th style="text-align:right;">Días háb.</th></tr></thead><tbody>${filas||'<tr><td colspan="9" class="empty">No hay órdenes con referencias.</td></tr>'}</tbody></table></div>`;
+  document.getElementById('mo-det-f').innerHTML = `<button class="btn btn-g" onclick="closeMo('mo-det')">Cerrar</button><button class="btn btn-gr" onclick="artepasosInformeExcel()">⬇ Excel (pendientes + histórico)</button>`;
   openMo('mo-det');
 }
 async function artepasosInformeExcel(){
@@ -7872,6 +7903,19 @@ async function artepasosInformeExcel(){
       w2.getRow(x).height = 20; });
     if(refs.length) w2.autoFilter = {from:{row:3,column:1},to:{row:3+refs.length,column:NR}};
     w2.pageSetup = {orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0};
+    // ── Histórico por orden y referencia (todas las órdenes) ──
+    { const H = artepasosHistDatos(), NC2 = 9+2*N+1, w3 = wb.addWorksheet('Histórico',{views:[{state:'frozen',xSplit:5,ySplit:3,showGridLines:false}], properties:{tabColor:{argb:A('7C3AED')}}});
+      banner(w3,NC2,'Histórico de artes por orden y referencia · todas las órdenes',sub+' · fechas = cuando se marcó cada paso');
+      const hd = ['OC','Estado OC','Proveedor','Fecha OC','Referencia','Descripción','Cantidad','Estado del arte','Arte completo'].concat(ARTEPASOS_DEF.map(p=>'Fecha '+p.n+'. '+p.t), ARTEPASOS_DEF.map((p,i)=>'Días háb. '+(i===0?'OC→1':i+'→'+(i+1))), ['Total días háb. en artes']);
+      cab(w3,3,hd,Array(9).fill(NAVY).concat(ARTEPASOS_DEF.map(p=>AREA[p.area]||'475569'), ARTEPASOS_DEF.map(()=>'334155'), [NAVY]));
+      [11,11,30,11,18,40,10,13,10].concat(ARTEPASOS_DEF.map(()=>13), ARTEPASOS_DEF.map(()=>10), [12]).forEach((w,i)=>w3.getColumn(i+1).width = w);
+      H.refs.forEach((r,i)=>{ const row = 4+i, z = i%2?ZEB:'FFFFFF', v = [r.oc,r.estOc,r.prov,r.fo?new Date(r.fo+'T12:00:00'):'',r.ref,r.desc,r.cant,r.est,r.completo?'Sí':'No'].concat(r.fechas.map(d=>d||''), r.dur.map(x=>x==null?'':x), [r.tot==null?'':r.tot]);
+        v.forEach((x,k)=>{ const c = w3.getCell(row,k+1); c.value = x; cel(c,{fill:z,al:{horizontal:(k<=5||k===7)?'left':'center'}}); if(k===3||(k>=9&&k<9+N)) c.numFmt = 'dd/mm/yyyy'; else if(k>=9+N) c.numFmt = '0.0'; }); });
+      const n3 = H.refs.length, rP = 4+n3; for(let k=1;k<=NC2;k++) cel(w3.getCell(rP,k),{fill:NAVY,font:{bold:true,color:{argb:A('FFFFFF')}},al:{horizontal:k<3?'left':'center'}});
+      w3.getCell(rP,1).value = 'PROMEDIO'; const LL = i=>{ let t='',n=i; while(n>0){ const m=(n-1)%26; t=String.fromCharCode(65+m)+t; n=Math.floor((n-1)/26);} return t; };
+      for(let k=10+N;k<=NC2;k++){ w3.getCell(rP,k).value = {formula:'IFERROR(AVERAGE('+LL(k)+'4:'+LL(k)+(rP-1)+'),"")'}; w3.getCell(rP,k).numFmt = '0.0'; }
+      if(n3) w3.autoFilter = {from:{row:3,column:1}, to:{row:3+n3,column:NC2}};
+    }
     const buf = await wb.xlsx.writeBuffer(), url = URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})), a = document.createElement('a');
     a.href = url; a.download = 'Informe_Artes_'+new Date().toISOString().slice(0,10)+'.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),4000);
   }catch(e){ console.warn(e); if(typeof toast==='function') toast('No se pudo generar el Excel con formato ('+e.message+'), bajo el básico','wa'); artepasosInformeExcelBasico(); }
