@@ -693,18 +693,44 @@ function anLeerSiesa(A) {
   return { raiz, ini, fin, movs: usar.flatMap(t => t.movs), totales: usar.map(t => [t.cta, t.nom, t.nit, t.razon, t.ini, t.db, t.cr, t.fin]), abiertos: abiertos.sort(o), contra: contra.sort(o), saldoSiesa: c2(usar.reduce((a, t) => a + t.fin, 0)), mal };
 }
 const anX = () => AN.res || anCruzar(AN.filas);
+function anPonerAux(buf, nombre) {
+  const wb = XLSX.read(new Uint8Array(buf), { type: 'array' }), res = anLeerSiesa(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null, raw: true }));
+  AN.res = res; AN.filas = []; AN.ctaVista = res.raiz; AN.cta = res.raiz; AN.hasta = res.fin.slice(0, 7); AN.corte = res.fin;
+  AN.msg = '✔ ' + nombre + ' · cuenta ' + res.raiz + ' del ' + anF(res.ini) + ' al ' + anF(res.fin) + (res.mal.length ? ' · ⚠ Revisar: ' + res.mal.join(', ') : '');
+}
 function anSubirSiesa(inp) {
   const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return; const rd = new FileReader();
   rd.onload = async e => {
-    try {
-      const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' }), res = anLeerSiesa(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null, raw: true }));
-      if (!AN.notas) { const n = await api('contabilidad-anticipos', { accion: 'notas' }); AN.notas = {}; (n.notas || []).forEach(x => { AN.notas[x.clave] = x; }); }
-      AN.res = res; AN.filas = []; AN.ctaVista = res.raiz; AN.hasta = res.fin.slice(0, 7); AN.corte = res.fin;
-      AN.msg = '✔ ' + f.name + ' · cuenta ' + res.raiz + ' del ' + anF(res.ini) + ' al ' + anF(res.fin) + (res.mal.length ? ' · ⚠ Revisar: ' + res.mal.join(', ') : '');
-    } catch (x) { alert('No pude leer el archivo: ' + x.message); }
-    pintar();
+    try { anPonerAux(e.target.result, f.name); } catch (x) { alert('No pude leer el archivo: ' + x.message); return; }
+    pintar(); anSubirArchivo('auxiliar', f.name, e.target.result);
   };
   rd.readAsArrayBuffer(f);
+}
+// ── Todo queda guardado en el servidor: el libro, el último auxiliar, los responsables y las notas ──
+const anB64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); };
+const anBuf = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+async function anSubirArchivo(clave, nombre, buf) {
+  try { const d = await api('contabilidad-anticipos-archivos', {}, { clave, nombre, datos: anB64(buf) }); AN.aviso = d.ok ? '💾 Guardado: ' + nombre : '⚠ No quedó guardado: ' + (d.error || ''); } catch (e) { AN.aviso = '⚠ No quedó guardado: ' + nombre; }
+  pintar();
+}
+async function anRestaurar() {
+  if (AN.restaurado) return; AN.restaurado = true; AN.aviso = 'Cargando lo guardado…';
+  try {
+    const [n, a, t] = await Promise.all([api('contabilidad-anticipos', { accion: 'notas' }), api('contabilidad-anticipos-archivos'), api('contabilidad-datos', { accion: 'terceros' }).catch(() => ({}))]);
+    AN.notas = Object.assign({}, AN.notas); (n.notas || []).forEach(x => { AN.notas[x.clave] = x; });
+    AN.emp = (t.empleados || []).map(e => String(e.nombre || '').trim().toUpperCase()).filter(Boolean);
+    const arch = {}; (a.archivos || []).forEach(x => { arch[x.clave] = x; });
+    if (arch.libro && !AN.libro) anPonerLibro(anBuf(arch.libro.datos), arch.libro.nombre);
+    if (arch.auxiliar && !AN.res && !AN.filas) anPonerAux(anBuf(arch.auxiliar.datos), arch.auxiliar.nombre);
+    AN.aviso = a.error || '';
+  } catch (e) { AN.restaurado = false; AN.aviso = '⚠ No pude traer lo guardado; recarga la página.'; return; }
+  pintar();
+}
+function anListas() {
+  const guard = Object.values(AN.notas || {}), L = AN.libro || { docs: {}, nits: {} }, unicos = l => [...new Set(l.map(x => String(x || '').trim()).filter(Boolean))].sort();
+  const resp = unicos((AN.emp || []).concat(guard.map(x => x.responsable), Object.values(L.nits)));
+  const notas = unicos(guard.concat(Object.values(AN.pend), Object.values(L.docs)).map(x => x.nota));
+  return '<datalist id="anResp">' + resp.map(x => '<option value="' + esc(x) + '"></option>').join('') + '</datalist><datalist id="anNotas">' + notas.map(x => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>';
 }
 function anPeriodos() { const l = []; let [y, m] = AN.desde.split('-').map(Number); const h = +AN.hasta.replace('-', ''); while (y * 100 + m <= h && l.length < 60) { l.push(String(y * 100 + m)); if (++m > 12) { m = 1; y++; } } return l; }
 async function anConsultar() {
@@ -721,7 +747,14 @@ async function anConsultar() {
   } catch (e) { AN.msg = 'No se pudo consultar: ' + e.message; }
   AN.ocupado = false; pintar();
 }
-function anNota(i, campo, v) { const r = AN.vista[i], k = anClave(r); AN.pend[k] = Object.assign(anInfo(r), { [campo]: v.trim() }); const b = $('anGuardar'); if (b) b.textContent = '💾 Guardar notas (' + Object.keys(AN.pend).length + ' sin guardar)'; }
+async function anNota(i, campo, v) {
+  const r = AN.vista[i], k = anClave(r), x = Object.assign(anInfo(r), { [campo]: v.trim() }); AN.pend[k] = x;
+  const l = [{ clave: k, responsable: x.responsable, nota: x.nota }]; if (x.responsable) l.push({ clave: 'NIT|' + r.nit, responsable: x.responsable, nota: '' });
+  const b = $('anGuardar');
+  const dl = $(campo === 'nota' ? 'anNotas' : 'anResp'); if (v.trim() && dl && ![...dl.options].some(o => o.value === v.trim())) dl.appendChild(new Option('', v.trim()));
+  try { const d = await api('contabilidad-anticipos', {}, { notas: l }); if (!d.ok) throw new Error(d.error); AN.notas = AN.notas || {}; l.forEach(y => { AN.notas[y.clave] = y; }); delete AN.pend[k]; if (b) b.textContent = '✔ Guardado'; }
+  catch (e) { if (b) b.textContent = '⚠ Sin guardar: reintentar (' + Object.keys(AN.pend).length + ')'; }
+}
 async function anGuardar(extra) {
   const notas = Object.entries(AN.pend).map(([clave, x]) => ({ clave, responsable: x.responsable, nota: x.nota }));
   Object.entries(AN.pend).forEach(([k, x]) => { if (x.responsable) notas.push({ clave: 'NIT|' + k.split('|')[1], responsable: x.responsable, nota: '' }); });
@@ -823,7 +856,9 @@ async function anExcel() {
   const bajarLibro = async (ws) => {
     anHojasMov(wb, X);
     if (AN.libro) wb.views = [{ activeTab: wb.worksheets.indexOf(ws), firstSheet: 0, visibility: 'visible', x: 0, y: 0, width: 20000, height: 12000 }];
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()])); a.download = AN.libro ? AN.libro.archivo.replace(/\.xls[xm]$/i, '') + '_con_' + hoja + '.xlsx' : AN.ctaVista + '_Anticipos_' + hoja + '.xlsx'; a.click();
+    const buf = await wb.xlsx.writeBuffer(), nom = AN.ctaVista + '_Anticipos_' + hoja + '.xlsx';
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf])); a.download = nom; a.click();
+    if (AN.libro) { try { anPonerLibro(buf, nom); pintar(); await anSubirArchivo('libro', nom, buf); } catch (e) { } }
   };
   if (AN.libro) {
     const previa = AN.libro.meses.filter(n => n !== hoja).pop(), src = previa && wb.getWorksheet(previa);
@@ -859,36 +894,39 @@ async function anExcel() {
   await bajarLibro(ws);
 }
 // El libro que ya se venía llevando: sus hojas quedan como están y al descargar solo se agrega el mes del corte
-function anLibro(inp) {
-  const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return; const rd = new FileReader();
-  rd.onload = e => {
-    try {
-      const buf = e.target.result, wb = XLSX.read(new Uint8Array(buf), { type: 'array' }), meses = wb.SheetNames.filter((n, i) => !(((wb.Workbook || {}).Sheets || [])[i] || {}).Hidden && !/^Movimientos /.test(n));
+function anPonerLibro(buf, nombre) {
+      const wb = XLSX.read(new Uint8Array(buf), { type: 'array' }), meses = wb.SheetNames.filter((n, i) => !(((wb.Workbook || {}).Sheets || [])[i] || {}).Hidden && !/^Movimientos /.test(n));
       const hoja = meses[meses.length - 1], docs = {}, nits = {};
       XLSX.utils.sheet_to_json(wb.Sheets[hoja], { header: 1, defval: '', raw: true }).forEach(r => {
         const nit = String(r[1]).trim(), responsable = String(r[8]).trim(), nota = String(r[9]).trim(); if (!/^\d{5,}$/.test(nit)) return;
         if (responsable) nits[nit] = responsable;
         const m = String(r[3]).match(/\b([A-Z]{2,3})-0*(\d+)/); if (m) docs[nit + '|' + m[1] + '-' + m[2].padStart(8, '0') + '|' + Math.round(+r[4] || 0)] = { responsable, nota };
       });
-      AN.libro = { archivo: f.name, buf, meses, hoja, docs, nits };
-    } catch (x) { alert('No pude leer el Excel: ' + x.message); }
-    pintar();
+      AN.libro = { archivo: nombre, buf, meses, hoja, docs, nits };
+}
+function anLibro(inp) {
+  const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return; const rd = new FileReader();
+  rd.onload = e => {
+    try { anPonerLibro(e.target.result, f.name); } catch (x) { alert('No pude leer el Excel: ' + x.message); return; }
+    pintar(); anSubirArchivo('libro', f.name, e.target.result);
   };
   rd.readAsArrayBuffer(f);
 }
 function anHtml() {
   if (!AN.hasta) AN.hasta = mesAnterior();
+  anRestaurar();
   let h = '<div class="card"><h2>🧾 Anticipos pendientes de legalizar</h2><div class="bar"><label>Cuenta <select onchange="AN.cta=this.value">' + Object.entries(AN_CTAS).map(([c, t]) => '<option value="' + c + '"' + (AN.cta === c ? ' selected' : '') + '>' + c + ' · ' + t + '</option>').join('') + '</select></label><label>Desde <input type="month" value="' + AN.desde + '" onchange="AN.desde=this.value"></label><label>Corte (mes cerrado) <input type="month" value="' + AN.hasta + '" onchange="AN.hasta=this.value"></label><button class="btn" onclick="anConsultar()"' + (AN.ocupado ? ' disabled' : '') + '>🔄 Consultar en Siesa</button></div><div class="bar"><label>📥 <b>O sube el auxiliar descargado de Siesa</b> (tal como sale; cruza por documento) <input type="file" accept=".xls,.xlsx,.xlsb" onchange="anSubirSiesa(this)"></label></div><div class="bar"><label>📚 <b>Tu Excel con los meses anteriores</b> (quedan como están; se agrega solo el mes del corte) <input type="file" accept=".xlsx" onchange="anLibro(this)"></label>' + (AN.libro ? '<span class="n">✔ ' + esc(AN.libro.archivo) + ' · último mes: ' + esc(AN.libro.hoja) + '</span>' : '') + '</div>';
+  if (AN.aviso) h += '<div class="n" style="padding:0 14px 4px">' + esc(AN.aviso) + '</div>';
   if (AN.msg) h += '<div class="inf">' + esc(AN.msg) + '</div>';
   if (!AN.filas) return h + '</div>';
   const X = anX(), todo = X.abiertos.concat(X.contra), fin = anFin(), neto = todo.reduce((a, r) => a + r.saldo, 0); AN.vista = todo;
   h += '<div class="inf">' + X.abiertos.length + ' anticipos vivos por ' + fm(X.abiertos.reduce((a, r) => a + r.saldo, 0)) + (X.contra.length ? ' · ' + X.contra.length + ' créditos sin cruzar por ' + fm(X.contra.reduce((a, r) => a - r.saldo, 0)) : '') + ' · saldo neto: ' + fm(neto) + (AN.res ? ' · saldo final de Siesa (sin exterior): ' + fm(X.saldoSiesa) + (Math.abs(neto - X.saldoSiesa) < 5 ? ' ✔ cuadra' : ' ⚠ no cuadra') : '. Compáralo con el auxiliar de Siesa.') + '</div>';
   h += '<div class="bar"><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button></div>';
-  h += '<div class="tw" style="max-height:65vh;overflow:auto"><table><tr><th class="l">Fecha</th><th class="l">NIT · Beneficiario</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th></tr>';
+  h += anListas() + '<div class="tw" style="max-height:65vh;overflow:auto"><table><tr><th class="l">Fecha</th><th class="l">NIT · Beneficiario</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th></tr>';
   let cta = '';
   todo.forEach((r, i) => {
     const g = anInfo(r), t = (r.val ? '' : 'Créditos sin cruzar · ') + r.cta + ' · ' + r.nomCta; if (t !== cta) { cta = t; h += '<tr class="tot"><td colspan="9" class="l">' + esc(t) + '</td></tr>'; }
-    h += '<tr><td class="l">' + anF(r.fecha) + '</td><td class="l">' + esc(r.nit + ' · ' + r.nom) + '</td><td class="l">' + esc(r.det) + '</td><td>' + fm(r.val) + '</td><td>' + fm(r.abono) + '</td><td><b>' + fm(r.saldo) + '</b></td><td>' + Math.round((new Date(fin) - new Date(r.fecha)) / 864e5) + '</td><td class="l"><input style="width:130px" value="' + esc(g.responsable) + '" onchange="anNota(' + i + ',\'responsable\',this.value)"></td><td class="l"><input style="width:230px" value="' + esc(g.nota) + '" onchange="anNota(' + i + ',\'nota\',this.value)"></td></tr>';
+    h += '<tr><td class="l">' + anF(r.fecha) + '</td><td class="l">' + esc(r.nit + ' · ' + r.nom) + '</td><td class="l">' + esc(r.det) + '</td><td>' + fm(r.val) + '</td><td>' + fm(r.abono) + '</td><td><b>' + fm(r.saldo) + '</b></td><td>' + Math.round((new Date(fin) - new Date(r.fecha)) / 864e5) + '</td><td class="l"><input list="anResp" placeholder="Buscar…" style="width:180px" value="' + esc(g.responsable) + '" onchange="anNota(' + i + ',\'responsable\',this.value)"></td><td class="l"><input list="anNotas" style="width:260px" value="' + esc(g.nota) + '" onchange="anNota(' + i + ',\'nota\',this.value)"></td></tr>';
   });
   return h + '</table></div></div>';
 }
