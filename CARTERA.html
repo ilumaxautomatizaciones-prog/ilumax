@@ -1811,7 +1811,7 @@ function girFila(f, monto, obs, mon) {
 async function girVista() {
   const c = $('cont'); c.innerHTML = cargaHtml('Cargando fabricantes');
   const j = await girApi({ accion: 'listar' }); if (!j || !j.ok) { c.innerHTML = '<div class="err">' + esc((j && j.error) || 'No se pudo cargar') + '</div>'; return; }
-  GIR.fabs = j.fabricantes; await girCargaLoteNube(); girPintar();
+  GIR.fabs = j.fabricantes; await girVerApi({ accion: 'listar' }); await girCargaLoteNube(); girPintar();
 }
 function girPintar() {
   const c = $('cont'), tots = {}, F = new Map(GIR.fabs.map(f => [f.id, f])); GIR.lote.forEach(p => tots[p.mon || 'USD'] = (tots[p.mon || 'USD'] || 0) + p.monto); const tot = Object.entries(tots).map(([k, v]) => k + ' ' + girUsd(v)).join(' · ') || '0.00';
@@ -1832,13 +1832,13 @@ function girPintar() {
   girMetaPinta();
 }
 const GPL_COLS = [
-  { k: 'i', t: '#', num: 1, al: 1, v: r => r.i + 1 }, { k: 'nombre', t: 'Fabricante', v: r => r.nombre }, { k: 'banco', t: 'Banco', v: r => r.banco }, { k: 'swift', t: 'SWIFT', v: r => r.swift },
+  { k: 'i', t: '#', num: 1, al: 1, v: r => r.i + 1 }, { k: 'verif', t: 'Cuenta verificada', v: r => girVerif(girFabN(r.nombre)) ? 'Verificada' : 'Pendiente', h: r => girVerTxt(girFabN(r.nombre)) }, { k: 'nombre', t: 'Fabricante', v: r => r.nombre }, { k: 'banco', t: 'Banco', v: r => r.banco }, { k: 'swift', t: 'SWIFT', v: r => r.swift },
   { k: 'cuenta', t: 'Cuenta', v: r => r.cuenta, h: r => '<span style="font-family:monospace">' + esc(r.cuenta) + '</span>' },
   { k: 'monto', t: 'Valor', num: 1, v: r => r.monto, h: r => '<b>' + girUsd(r.monto) + '</b>', totf: V => { const t = {}; V.forEach(r => t[r.mon] = (t[r.mon] || 0) + r.monto); return Object.entries(t).map(([k, v]) => k + ' ' + girUsd(v)).join(' · '); } },
   { k: 'mon', t: 'Moneda', v: r => r.mon }, { k: 'obs', t: 'Observación', v: r => r.obs },
   { k: 'acc', t: '', v: r => '', h: r => '<span style="white-space:nowrap"><button class="btn g" title="Editar" onclick="girEditar(' + r.i + ')">✏️</button> <button class="btn g" title="Quitar" onclick="girQuitar(' + r.i + ')">✕</button></span>' }];
 const GFB_COLS = [
-  { k: 'nombre', t: 'Fabricante', v: r => r.nombre }, { k: 'banco', t: 'Banco', v: r => r.banco }, { k: 'swift', t: 'SWIFT', v: r => r.swift }, { k: 'cuenta', t: 'Cuenta', v: r => r.cuenta },
+  { k: 'verif', t: 'Cuenta verificada', v: r => girVerif(r) ? 'Verificada' : 'Pendiente', h: r => girVerTxt(r) }, { k: 'nombre', t: 'Fabricante', v: r => r.nombre }, { k: 'banco', t: 'Banco', v: r => r.banco }, { k: 'swift', t: 'SWIFT', v: r => r.swift }, { k: 'cuenta', t: 'Cuenta', v: r => r.cuenta },
   { k: 'acc', t: '', v: r => '', h: r => '<button class="btn g" onclick="extCerrar();girFabModal(' + r.id + ')">✏️ Editar</button>' }];
 const GHI_COLS = [
   { k: 'lote', t: 'Fecha del plano', v: r => String(r.lote).slice(0, 16) }, { k: 'fabricante', t: 'Fabricante', v: r => r.fabricante },
@@ -1858,9 +1858,29 @@ async function girHistDel(id) {
   if (!confirm('¿Eliminar del historial el pago a ' + r.fabricante + ' por ' + r.moneda + ' ' + girUsd(r.monto) + '?\nNo se puede deshacer.')) return;
   const j = await girNubeApi({ accion: 'hist_eliminar', id }); if (!j || !j.ok) { alert((j && j.error) || 'No se pudo eliminar'); return; } girHist();
 }
+// Chulo de cuenta verificada: la huella guarda los datos bancarios revisados; si cambian, el chulo se cae y hay que verificar otra vez
+const girHuella = f => ['nombre', 'banco', 'swift', 'cuenta', 'pais_banco', 'interm_banco', 'interm_swift'].map(k => String(f[k] || '').trim()).join('|');
+const girVerif = f => { const v = f && (GIR.ver || {})[f.id]; return v && v.huella === girHuella(f) ? v : null; };
+function girVerTxt(f) {
+  if (!f || !f.id) return '';
+  const v = girVerif(f), cambio = !v && (GIR.ver || {})[f.id];
+  return v ? '<span style="color:#166534;font-weight:700">✅ Verificada</span> <span style="font-size:10px;color:#64748b">' + esc(v.usuario) + ' · ' + esc(new Date(v.fecha).toLocaleDateString('es-CO')) + '</span> <a href="#" onclick="girMarcar(' + f.id + ',false);return false" style="font-size:10px">quitar</a>'
+    : (cambio ? '<span style="color:#b45309;font-weight:700">⚠ Cambió, revisar</span> ' : '') + '<button class="btn g" style="padding:2px 8px" onclick="girMarcar(' + f.id + ',true)">✔ Marcar verificada</button>';
+}
+async function girVerApi(b) {
+  try { const r = await fetch(GIR_API + '-verif?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); const j = await r.json(); if (j && j.ok) { GIR.ver = {}; j.verificados.forEach(v => GIR.ver[v.fabricante_id] = v); } return j; } catch (e) { return { error: 'Sin conexión' }; }
+}
+async function girMarcar(id, si) {
+  const f = GIR.fabs.find(x => x.id === id); if (!f) return;
+  if (si && !confirm('¿Ya revisaste esta cuenta contra el soporte?\n\n' + f.nombre + '\n' + f.banco + ' · SWIFT ' + f.swift + '\nCuenta ' + f.cuenta)) return;
+  const j = await girVerApi(si ? { accion: 'marcar', fabricante_id: id, huella: girHuella(f) } : { accion: 'quitar', fabricante_id: id });
+  if (!j || !j.ok) { alert((j && j.error) || 'No se pudo guardar'); return; }
+  const lista = $('xg_gfb'); if (lista) xgPaint('gfb');
+  if ($('gfab')) { const t = $('gfab').value, m = $('gmon').value, o = $('gobs').value; girPintar(); $('gfab').value = t; $('gmon').value = m; $('gobs').value = o; girSel(); }
+}
 const girFabN = n => GIR.fabs.find(x => girUp(x.nombre) === girUp(n));
 function girBuscar() { const v = girUp($('gfab').value); return GIR.fabs.find(f => girUp(f.nombre) === v) || null; }
-function girSel() { const f = girBuscar(), i = $('ginfo'); i.innerHTML = f ? '🏦 <b>' + esc(f.banco) + '</b> · SWIFT ' + esc(f.swift) + ' · cuenta ' + esc(f.cuenta) + ' · país ' + esc(f.pais_benef) + (f.interm_banco ? ' · intermediario ' + esc(f.interm_banco) : '') : ''; }
+function girSel() { const f = girBuscar(), i = $('ginfo'); i.innerHTML = f ? '🏦 <b>' + esc(f.banco) + '</b> · SWIFT ' + esc(f.swift) + ' · cuenta ' + esc(f.cuenta) + ' · país ' + esc(f.pais_benef) + (f.interm_banco ? ' · intermediario ' + esc(f.interm_banco) : '') + ' · ' + girVerTxt(f) : ''; }
 // Estilo colombiano: punto = miles, coma = decimales (20.000,50). Un solo punto con 1-2 decimales (20.5) se toma como decimal
 function girNum(t) { let s = String(t == null ? '' : t).replace(/[$\sA-Za-z]/g, ''); if (/,/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ''); const n = Number(s); return isFinite(n) ? n : NaN; }
 function girMonParse() { const v = girNum($('gmon').value); return isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0; }
