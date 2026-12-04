@@ -626,6 +626,124 @@ function revHtml() {
   if (R.guia) h += revGuiaHtml();
   return h + '</div>';
 }
+// ── Anticipos pendientes de legalizar (1330 / 1360 / 1365 / 1380) ──
+const AN = { cta: '1330', desde: '2026-01', hasta: '', filas: null, notas: null, msg: '', ocupado: false, pend: {} };
+const AN_CTAS = { '1330': 'Anticipos y avances', '1360': 'Reclamaciones', '1365': 'Cuentas por cobrar a trabajadores', '1380': 'Deudores varios' };
+const AN_MES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+const anFin = () => { const [y, m] = AN.hasta.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+const anF = f => f.slice(8, 10) + '/' + f.slice(5, 7) + '/' + f.slice(0, 4);
+const anDoc = f => f[5] + '-' + String(f[6]).padStart(8, '0');
+const anClave = r => [r.cta, r.nit, r.doc, Math.round(r.val)].join('|');
+function anInfo(r) {
+  const g = Object.assign({}, (AN.notas || {})[anClave(r)], AN.pend[anClave(r)]);
+  const resp = g.responsable != null ? g.responsable : ((AN.notas || {})['NIT|' + r.nit] || {}).responsable || '';
+  return { responsable: resp, nota: g.nota || '' };
+}
+// Cruce por cuenta auxiliar y tercero: cada crédito abona primero al anticipo del mismo valor y luego al más antiguo.
+function anCruzar(filas) {
+  const G = {}; filas.forEach(f => { const k = f[1] + '|' + f[3]; (G[k] = G[k] || { db: [], cr: [] })[f[8] - f[9] >= 0 ? 'db' : 'cr'].push(f); });
+  const abiertos = [], contra = [], c2 = x => Math.round(x * 100) / 100;
+  Object.values(G).forEach(g => {
+    const orden = (a, b) => a[0].localeCompare(b[0]) || a[6] - b[6];
+    const D = g.db.sort(orden).map(f => ({ f, val: c2(f[8] - f[9]), abono: 0 })), C = g.cr.sort(orden).map(f => ({ f, r: c2(f[9] - f[8]) }));
+    const aplicar = (c, d) => { const v = Math.min(c.r, c2(d.val - d.abono)); if (v > 0) { d.abono = c2(d.abono + v); c.r = c2(c.r - v); } };
+    C.forEach(c => { const d = D.find(d => !d.abono && Math.abs(d.val - c.r) < 0.01); if (d) aplicar(c, d); });
+    C.forEach(c => D.forEach(d => { if (c.r > 0) aplicar(c, d); }));
+    const fila = (f, val, abono) => ({ fecha: f[0], cta: f[1], nomCta: f[2], nit: f[3], nom: f[4], doc: anDoc(f), det: anDoc(f) + ' ' + f[7], val, abono, saldo: c2(val - abono) });
+    D.forEach(d => { if (c2(d.val - d.abono) > 0) abiertos.push(fila(d.f, d.val, d.abono)); });
+    C.forEach(c => { if (c.r > 0) contra.push(fila(c.f, 0, c.r)); });
+  });
+  const o = (a, b) => a.cta.localeCompare(b.cta) || a.nom.localeCompare(b.nom) || a.fecha.localeCompare(b.fecha);
+  return { abiertos: abiertos.sort(o), contra: contra.sort(o) };
+}
+function anPeriodos() { const l = []; let [y, m] = AN.desde.split('-').map(Number); const h = +AN.hasta.replace('-', ''); while (y * 100 + m <= h && l.length < 60) { l.push(String(y * 100 + m)); if (++m > 12) { m = 1; y++; } } return l; }
+async function anConsultar() {
+  if (AN.ocupado) return; const ps = anPeriodos(); if (!ps.length) { alert('Revisa las fechas.'); return; }
+  AN.ocupado = true; AN.filas = null; const cta = AN.cta; let filas = [], av = [];
+  try {
+    const n = await api('contabilidad-anticipos', { accion: 'notas' }); AN.notas = {}; (n.notas || []).forEach(x => { AN.notas[x.clave] = x; });
+    for (let i = 0; i < ps.length; i++) {
+      AN.msg = 'Consultando Siesa: ' + ps[i].slice(4) + '/' + ps[i].slice(0, 4) + ' (' + (i + 1) + ' de ' + ps.length + ')…'; pintar();
+      const d = await api('contabilidad-anticipos', { accion: 'mov', cuenta: cta, periodo: ps[i] }); if (!d.filas) throw new Error(d.error || 'Siesa no respondió');
+      filas = filas.concat(d.filas); av = av.concat(d.avisos || []);
+    }
+    AN.filas = filas; AN.ctaVista = cta; AN.hastaVista = AN.hasta; AN.msg = filas.length ? av.join(' ') : 'Siesa no devolvió movimientos para esas fechas.';
+  } catch (e) { AN.msg = 'No se pudo consultar: ' + e.message; }
+  AN.ocupado = false; pintar();
+}
+function anNota(i, campo, v) { const r = AN.vista[i], k = anClave(r); AN.pend[k] = Object.assign(anInfo(r), { [campo]: v.trim() }); const b = $('anGuardar'); if (b) b.textContent = '💾 Guardar notas (' + Object.keys(AN.pend).length + ' sin guardar)'; }
+async function anGuardar(extra) {
+  const notas = Object.entries(AN.pend).map(([clave, x]) => ({ clave, responsable: x.responsable, nota: x.nota }));
+  Object.entries(AN.pend).forEach(([k, x]) => { if (x.responsable) notas.push({ clave: 'NIT|' + k.split('|')[1], responsable: x.responsable, nota: '' }); });
+  const l = [...new Map(notas.concat(extra || []).map(x => [x.clave, x])).values()]; if (!l.length) { alert('No hay cambios para guardar.'); return; }
+  const d = await api('contabilidad-anticipos', {}, { notas: l }); if (!d.ok) { alert(d.error || 'No se pudo guardar'); return; }
+  AN.notas = AN.notas || {}; l.forEach(x => { AN.notas[x.clave] = x; }); AN.pend = {}; alert('✔ Guardado'); pintar();
+}
+async function anExcel() {
+  if (!AN.filas) return; try { await icaCargarExcelJS(); } catch (e) { alert(e.message); return; }
+  const X = anCruzar(AN.filas), fin = anFin(), y = +fin.slice(0, 4), m = +fin.slice(5, 7) - 1, d = s => new Date(s + 'T00:00:00Z');
+  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(AN_MES[m] + '_' + y, { pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  ws.columns = [15, 16, 42, 60, 18, 18, 18, 11, 26, 55].map(width => ({ width }));
+  const F = o => Object.assign({ name: 'Arial', size: 10 }, o), linea = { style: 'thin' }, borde = { top: linea, left: linea, bottom: linea, right: linea };
+  const titulo = (n, t, size) => { ws.mergeCells('A' + n + ':J' + n); const c = ws.getCell('A' + n); c.value = t; c.font = F({ size, bold: true }); c.alignment = { horizontal: 'center' }; };
+  titulo(2, 'RELACION DE ANTICIPOS PENDIENTES DE LEGALIZAR AL ' + (+fin.slice(8)) + ' DE ' + AN_MES[m].toUpperCase() + ' DE ' + y, 16); titulo(3, 'DEPARTAMENTO DE CONTABILIDAD · CUENTA ' + AN.ctaVista, 12);
+  ws.getCell('A6').value = 'Fecha de informe'; ws.getCell('C6').value = d(fin); ws.getCell('C6').numFmt = 'dd/mm/yyyy'; ws.getCell('A6').font = ws.getCell('C6').font = F({ bold: true });
+  let n = 8; const totales = [];
+  const bloque = (titulo, lista, contra) => {
+    ws.getCell('A' + n).value = titulo; ws.getCell('A' + n).font = F({ size: 12, bold: true }); n += 2;
+    ['Fecha Anticipo', 'NIT', 'Beneficiario', 'Concepto Anticipo', 'Valor Anticipo', 'Legalizaciones parciales', 'Saldo por Legalizar', 'Tiempo en Días', 'Responsable', 'Nota o comentario'].forEach((t, i) => { const c = ws.getRow(n).getCell(i + 1); c.value = t; c.font = F({ bold: true }); c.border = borde; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } }; c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; });
+    const ini = ++n;
+    lista.forEach(r => {
+      const g = anInfo(r), dias = Math.round((d(fin) - d(r.fecha)) / 864e5);
+      const v = [d(r.fecha), r.nit, r.nom, r.det, r.val, r.abono, { formula: 'E' + n + '-F' + n, result: r.saldo }, { formula: '$C$6-A' + n, result: dias }, g.responsable, g.nota];
+      v.forEach((x, i) => { const c = ws.getRow(n).getCell(i + 1); c.value = x; c.font = F(); c.border = borde; c.alignment = { vertical: 'top', wrapText: i === 3 || i === 9 }; if (i === 0) c.numFmt = 'dd/mm/yyyy'; if (i >= 4 && i <= 6) c.numFmt = '#,##0;-#,##0'; });
+      n++;
+    });
+    ws.getCell('D' + n).value = contra ? 'TOTAL PARTIDAS CRÉDITO' : 'TOTAL'; ws.getCell('D' + n).font = F({ bold: true });
+    ['E', 'F', 'G'].forEach(L => { const c = ws.getCell(L + n); c.value = { formula: 'SUM(' + L + ini + ':' + L + (n - 1) + ')', result: lista.reduce((a, r) => a + (L === 'E' ? r.val : L === 'F' ? r.abono : r.saldo), 0) }; c.numFmt = '#,##0;-#,##0'; c.font = F({ bold: true }); c.border = borde; });
+    totales.push('G' + n); n += 3;
+  };
+  const grupos = lista => [...new Set(lista.map(r => r.cta))].map(c => [c, lista.filter(r => r.cta === c)]);
+  grupos(X.abiertos).forEach(([c, l], i) => bloque((i + 1) + '. ' + l[0].nomCta + ' (' + c + ')', l));
+  grupos(X.contra).forEach(([c, l]) => bloque('Créditos sin anticipo que cruzar · ' + l[0].nomCta + ' (' + c + ')', l, true));
+  const total = X.abiertos.reduce((a, r) => a + r.saldo, 0) + X.contra.reduce((a, r) => a + r.saldo, 0);
+  ws.getCell('C' + n).value = 'TOTAL CTA ' + AN.ctaVista; ws.getCell('G' + n).value = totales.length ? { formula: totales.join('+'), result: total } : 0; ws.getCell('G' + n).numFmt = '#,##0;-#,##0'; ws.getCell('C' + n).font = ws.getCell('G' + n).font = F({ size: 12, bold: true });
+  ws.getCell('F' + (n + 3)).value = 'ELABORADO POR:'; ws.getCell('F' + (n + 4)).value = 'CONCILIADO:';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()])); a.download = AN.ctaVista + '_Anticipos_' + AN_MES[m] + '_' + y + '.xlsx'; a.click();
+}
+// Trae Responsable y Nota del Excel que se venía llevando a mano (última hoja visible)
+function anPlantilla(inp) {
+  const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return; const rd = new FileReader();
+  rd.onload = async e => {
+    try {
+      const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' }), vis = wb.SheetNames.filter((n, i) => !(((wb.Workbook || {}).Sheets || [])[i] || {}).Hidden), hoja = vis[vis.length - 1];
+      const A = XLSX.utils.sheet_to_json(wb.Sheets[hoja], { header: 1, defval: '', raw: true }), nits = {}, docs = {};
+      A.forEach(r => { const nit = String(r[1]).trim(), resp = String(r[8]).trim(), nota = String(r[9]).trim(); if (!/^\d{5,}$/.test(nit)) return; if (resp) nits[nit] = resp; const m = String(r[3]).match(/\b([A-Z]{2,3})-0*(\d+)/); if (m && (resp || nota)) docs[nit + '|' + m[1] + '-' + m[2].padStart(8, '0') + '|' + Math.round(+r[4] || 0)] = { responsable: resp, nota }; });
+      const l = Object.entries(nits).map(([nit, responsable]) => ({ clave: 'NIT|' + nit, responsable, nota: '' }));
+      Object.entries(docs).forEach(([k, x]) => Object.keys(AN_CTAS).forEach(c => (AN.filas || []).filter(f => f[1].startsWith(c) && f[3] + '|' + anDoc(f) + '|' + Math.round(f[8] - f[9]) === k).forEach(f => l.push({ clave: [f[1], k].join('|'), responsable: x.responsable, nota: x.nota }))));
+      if (!l.length) throw new Error('No encontré responsables en la hoja ' + hoja + '.');
+      if (confirm('Hoja ' + hoja + ': ' + l.length + ' responsables/notas. ¿Guardarlos?')) await anGuardar(l);
+    } catch (x) { alert('No pude leer el Excel: ' + x.message); }
+  };
+  rd.readAsArrayBuffer(f);
+}
+function anHtml() {
+  if (!AN.hasta) AN.hasta = mesAnterior();
+  let h = '<div class="card"><h2>🧾 Anticipos pendientes de legalizar</h2><div class="bar"><label>Cuenta <select onchange="AN.cta=this.value">' + Object.entries(AN_CTAS).map(([c, t]) => '<option value="' + c + '"' + (AN.cta === c ? ' selected' : '') + '>' + c + ' · ' + t + '</option>').join('') + '</select></label><label>Desde <input type="month" value="' + AN.desde + '" onchange="AN.desde=this.value"></label><label>Corte (mes cerrado) <input type="month" value="' + AN.hasta + '" onchange="AN.hasta=this.value"></label><button class="btn" onclick="anConsultar()"' + (AN.ocupado ? ' disabled' : '') + '>🔄 Consultar en Siesa</button></div>';
+  if (AN.msg) h += '<div class="inf">' + esc(AN.msg) + '</div>';
+  if (!AN.filas) return h + '</div>';
+  const X = anCruzar(AN.filas), todo = X.abiertos.concat(X.contra), fin = anFin(), neto = AN.filas.reduce((a, f) => a + f[8] - f[9], 0); AN.vista = todo;
+  h += '<div class="inf">' + X.abiertos.length + ' anticipos vivos por ' + fm(X.abiertos.reduce((a, r) => a + r.saldo, 0)) + (X.contra.length ? ' · ' + X.contra.length + ' créditos sin cruzar por ' + fm(X.contra.reduce((a, r) => a - r.saldo, 0)) : '') + ' · saldo neto de los movimientos: ' + fm(neto) + '. Compáralo con el auxiliar de Siesa.</div>';
+  h += '<div class="bar"><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button><label>Traer responsables y notas del Excel anterior <input type="file" accept=".xlsx,.xlsm" onchange="anPlantilla(this)"></label></div>';
+  h += '<div class="tw" style="max-height:65vh;overflow:auto"><table><tr><th class="l">Fecha</th><th class="l">NIT · Beneficiario</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th></tr>';
+  let cta = '';
+  todo.forEach((r, i) => {
+    const g = anInfo(r), t = (r.val ? '' : 'Créditos sin cruzar · ') + r.cta + ' · ' + r.nomCta; if (t !== cta) { cta = t; h += '<tr class="tot"><td colspan="9" class="l">' + esc(t) + '</td></tr>'; }
+    h += '<tr><td class="l">' + anF(r.fecha) + '</td><td class="l">' + esc(r.nit + ' · ' + r.nom) + '</td><td class="l">' + esc(r.det) + '</td><td>' + fm(r.val) + '</td><td>' + fm(r.abono) + '</td><td><b>' + fm(r.saldo) + '</b></td><td>' + Math.round((new Date(fin) - new Date(r.fecha)) / 864e5) + '</td><td class="l"><input style="width:130px" value="' + esc(g.responsable) + '" onchange="anNota(' + i + ',\'responsable\',this.value)"></td><td class="l"><input style="width:230px" value="' + esc(g.nota) + '" onchange="anNota(' + i + ',\'nota\',this.value)"></td></tr>';
+  });
+  return h + '</table></div></div>';
+}
+
 function pintar() {
   const v = S.v, tc = S.tc, dif = v && tc ? v.total - tc : null;
   let h = '<div class="card"><h2>1 · Ventas del mes (Siesa)</h2><div class="bar"><label>Mes <input type="month" value="' + esc(S.mes) + '" onchange="S.mes=this.value;S.v=S.ventas[S.mes]||null;aplicaMes();pintar()"></label><button class="btn" id="bVen" onclick="traerVentas()">' + (v ? '🔄 Actualizar ventas de Siesa' : 'Traer ventas de Siesa') + '</button><label>Total ventas contabilidad <input id="tcIn" value="' + (tc ? tc.toLocaleString('es-CO') : '') + '" placeholder="1.643.654.616" style="width:130px" onchange="S.tc=parseFloat(this.value.replace(/\\./g,\'\').replace(\',\',\'.\'))||null;pintar()"></label></div>';
@@ -634,8 +752,8 @@ function pintar() {
   if (S.planos.length) h += '<div class="tabs">' + S.planos.map((p, i) => '<div class="tab ' + (i === S.sel ? 'on' : '') + '" onclick="S.sel=' + i + ';pintar()">' + esc(p.tipo) + ' · ' + p.rows.length + ' reglas</div>').join('') + '</div>';
   h += '</div>';
   if (S.planos.length) h += planoHtml(S.planos[S.sel]);
-  const tabs = '<div class="tabs" style="padding:0 0 12px">' + [['conf', '📄 Descuentos confidenciales (CPR)'], ['rev', '↩️ Reversos / cruce de cuentas'], ['inv', '📦 Inventario por corte (Siesa)'], ['inf', '📊 Informe de ventas (Excel)'], ['ica', '🧾 Liquidación ICA'], ['reve', '👥 Reversos cruce de cuentas · empleados']].map(t => '<div class="tab ' + (S.vista === t[0] ? 'on' : '') + '" onclick="S.vista=\'' + t[0] + '\';try{localStorage.setItem(\'ca_vista\',S.vista)}catch(e){};if(S.vista===\'reve\')revTodos();else if(S.vista===\'inv\')ivInicio();else pintar();scrollTo(0,0)">' + t[1] + '</div>').join('') + '</div>';
-  $('app').innerHTML = tabs + (S.vista === 'ica' ? icaHtml() : S.vista === 'inf' ? infHtml() : S.vista === 'inv' ? ivHtml() : S.vista === 'rev' || S.vista === 'reve' ? revHtml() : h);
+  const tabs = '<div class="tabs" style="padding:0 0 12px">' + [['conf', '📄 Descuentos confidenciales (CPR)'], ['rev', '↩️ Reversos / cruce de cuentas'], ['ant', '🧾 Anticipos por legalizar'], ['inv', '📦 Inventario por corte (Siesa)'], ['inf', '📊 Informe de ventas (Excel)'], ['ica', '🧾 Liquidación ICA'], ['reve', '👥 Reversos cruce de cuentas · empleados']].map(t => '<div class="tab ' + (S.vista === t[0] ? 'on' : '') + '" onclick="S.vista=\'' + t[0] + '\';try{localStorage.setItem(\'ca_vista\',S.vista)}catch(e){};if(S.vista===\'reve\')revTodos();else if(S.vista===\'inv\')ivInicio();else pintar();scrollTo(0,0)">' + t[1] + '</div>').join('') + '</div>';
+  $('app').innerHTML = tabs + (S.vista === 'ica' ? icaHtml() : S.vista === 'inf' ? infHtml() : S.vista === 'inv' ? ivHtml() : S.vista === 'rev' || S.vista === 'reve' ? revHtml() : S.vista === 'ant' ? anHtml() : h);
   if (S.vista === 'inv') { if (IV.cortes === null) { IV.cortes = []; ivCortes(); } ivPaint(); }
   if (S.vista === 'ica') icaPaint();
   if (S.vista === 'inf') { infPaint(); if (!INF.auto) { INF.auto = true; infCargar(); } }
