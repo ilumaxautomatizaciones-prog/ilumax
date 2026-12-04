@@ -670,9 +670,10 @@ function anLeerSiesa(A) {
     if (!r) return; const a = r[0] == null ? '' : r[0], t = String(a);
     if (typeof a !== 'number' && /^\d{4,10}$/.test(t)) { cta = t; nom = String(r[1] || '').trim(); if (!raiz) raiz = t.slice(0, 4); T = null; return; }
     const ter = typeof a === 'string' && t.match(/^\s+(\S+)\s+(.*)$/);
-    if (ter) { T = { cta, nom, nit: ter[1], razon: ter[2].trim(), ini: num(r[8]), fin: num(r[11]), g: {} }; terceros.push(T); return; }
+    if (ter) { T = { cta, nom, nit: ter[1], razon: ter[2].trim(), ini: num(r[8]), fin: num(r[11]), g: {}, movs: [], db: num(r[9]), cr: num(r[10]) }; terceros.push(T); return; }
     if (T && r[1] && /^(\d{4}-\d{2}-\d{2}|\d{5}(\.\d+)?$)/.test(t)) {
       const ref = String(r[7] || r[1]).trim(), g = T.g[ref] = T.g[ref] || { db: 0, cr: 0, fecha: '', det: '' };
+      T.movs.push([T.cta, T.nom, T.nit, T.razon, iso(a), String(r[1]).trim(), ref, String(r[4] || '').trim(), num(r[9]), num(r[10])]);
       g.db += num(r[9]); g.cr += num(r[10]);
       if (num(r[9]) > 0 && !g.fecha) { g.fecha = iso(a); g.det = String(r[4] || ref).trim(); }
     }
@@ -689,7 +690,7 @@ function anLeerSiesa(A) {
     if (Math.abs(suma - t.fin) > 2) mal.push(t.razon);
   });
   const o = (a, b) => a.cta.localeCompare(b.cta) || a.nom.localeCompare(b.nom) || a.fecha.localeCompare(b.fecha);
-  return { raiz, ini, fin, abiertos: abiertos.sort(o), contra: contra.sort(o), saldoSiesa: c2(usar.reduce((a, t) => a + t.fin, 0)), mal };
+  return { raiz, ini, fin, movs: usar.flatMap(t => t.movs), totales: usar.map(t => [t.cta, t.nom, t.nit, t.razon, t.ini, t.db, t.cr, t.fin]), abiertos: abiertos.sort(o), contra: contra.sort(o), saldoSiesa: c2(usar.reduce((a, t) => a + t.fin, 0)), mal };
 }
 const anX = () => AN.res || anCruzar(AN.filas);
 function anSubirSiesa(inp) {
@@ -728,6 +729,88 @@ async function anGuardar(extra) {
   const d = await api('contabilidad-anticipos', {}, { notas: l }); if (!d.ok) { alert(d.error || 'No se pudo guardar'); return; }
   AN.notas = AN.notas || {}; l.forEach(x => { AN.notas[x.clave] = x; }); AN.pend = {}; alert('✔ Guardado'); pintar();
 }
+// ── El mes nuevo copiando el formato de la hoja anterior (colores, fondos, bordes, logo y secciones) ──
+const anCopia = v => v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v;
+function anHojaComo(wb, src, nombre, X, fin) {
+  const ws = wb.addWorksheet(nombre, { pageSetup: anCopia(src.pageSetup) || {}, properties: anCopia(src.properties) || {} }), N = 12;
+  ws.views = anCopia(src.views); for (let c = 1; c <= N; c++) { const a = src.getColumn(c), b = ws.getColumn(c); if (a.width) b.width = a.width; b.hidden = a.hidden; }
+  const txt = (r, c) => { const x = src.getRow(r).getCell(c); if (x.isMerged && x.master.address !== x.address) return ''; const v = x.value; return v == null ? '' : v.richText ? v.richText.map(t => t.text).join('') : typeof v === 'object' ? '' : String(v); };
+  let ult = 1; src.eachRow((row, n) => { for (let c = 1; c <= 10; c++) if (txt(n, c)) { ult = n; break; } });
+  const secs = [];
+  for (let r = 1; r <= ult; r++) {
+    const m = txt(r, 1).match(/\((1\d{5,9})\)/); if (!m) continue;
+    let h = r + 1; while (h <= ult && !/^fecha/i.test(txt(h, 1))) h++;
+    let t = h + 1; while (t <= ult && !/^\s*total/i.test(txt(t, 4))) t++;
+    if (t > ult) continue; let est = h + 1, usada = false; for (let d = h + 1; d < t; d++) if (/\d{5,}/.test(txt(d, 2))) { est = d; usada = true; break; }
+    secs.push({ cta: m[1], ini: h + 1, tot: t, est, usada }); r = t;
+  }
+  if (!secs.length) throw new Error('No reconocí las secciones de la hoja ' + src.name + '.');
+  const lista = X.abiertos.concat(X.contra), porSec = new Map(secs.map(s => [s, []])), sueltas = [];
+  lista.forEach(r => { const c = secs.filter(s => s.cta === r.cta), s = c.find(s => s.usada) || c[0]; if (s) porSec.get(s).push(r); else sueltas.push(r); });
+  let n = 0; const mapa = {}, totales = [], uniones = (src.model.merges || []).slice();
+  const mover = (f, d) => f.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+)/g, (a, c1, col, fijo, fila) => fijo ? a : c1 + col + (mapa[+fila] || +fila + d));
+  const pintarFila = (de, a, valores) => {
+    const o = src.getRow(de), d = ws.getRow(a); if (o.height) d.height = o.height;
+    for (let c = 1; c <= N; c++) {
+      const x = o.getCell(c), y = d.getCell(c); y.style = anCopia(x.style);
+      if (valores) { y.value = valores[c - 1] === undefined ? null : valores[c - 1]; continue; }
+      if (x.isMerged && x.master.address !== x.address) continue;
+      const v = x.value;
+      if (v && typeof v === 'object' && (v.formula || v.sharedFormula)) { const f = x.formula; y.value = f ? { formula: mover(f, a - de) } : null; }
+      else y.value = v instanceof Date ? new Date(v) : anCopia(v);
+    }
+  };
+  const unir = (de, a) => uniones.forEach(u => { const m = u.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/); if (m && +m[2] === de && +m[4] === de) try { ws.mergeCells(m[1] + a + ':' + m[3] + a); } catch (e) { } });
+  const estatica = de => { pintarFila(de, ++n); mapa[de] = n; unir(de, n); };
+  const dia = s => new Date(s + 'T00:00:00Z');
+  const datos = (sec, filas) => {
+    const ini = n + 1;
+    (filas.length ? filas : [null]).forEach(r => {
+      ++n;
+      pintarFila(sec.est, n, r ? [dia(r.fecha), /^\d+$/.test(r.nit) ? Number(r.nit) : r.nit, r.nom, r.det, r.val, r.abono, { formula: 'E' + n + '-F' + n, result: r.saldo }, { formula: '$C$6-A' + n, result: Math.round((dia(fin) - dia(r.fecha)) / 864e5) }, anInfo(r).responsable, anInfo(r).nota] : [null, null, null, null, 0, 0, 0]);
+      if (r) { ws.getCell('A' + n).numFmt = 'dd/mm/yyyy'; ['D', 'J'].forEach(L => { const c = ws.getCell(L + n); c.alignment = Object.assign({}, c.alignment, { wrapText: true, vertical: 'middle' }); }); }
+    });
+    return [ini, n];
+  };
+  const total = (de, rango) => { pintarFila(de, ++n); mapa[de] = n; unir(de, n); ['E', 'F', 'G'].forEach(L => { ws.getCell(L + n).value = { formula: 'SUM(' + L + rango[0] + ':' + L + rango[1] + ')' }; }); totales.push('G' + n); };
+  let granTotal = 0;
+  for (let r = 1; r <= ult; r++) {
+    const sec = secs.find(s => s.ini === r);
+    if (sec) { const rango = datos(sec, porSec.get(sec)); total(sec.tot, rango); r = sec.tot; continue; }
+    if (/^\s*total\s+cta/i.test(txt(r, 3))) {
+      // cuentas que la hoja anterior no tenía: se agregan antes del gran total con el mismo estilo
+      const s0 = secs.find(s => s.usada) || secs[0];
+      [...new Set(sueltas.map(x => x.cta))].forEach(cta => { const l = sueltas.filter(x => x.cta === cta); ++n; ws.getCell('A' + n).value = l[0].nomCta + ' (' + cta + ')'; ws.getCell('A' + n).font = { name: 'Arial', size: 12, bold: true }; pintarFila(s0.ini - 1, ++n); const rg = datos(s0, l); total(s0.tot, rg); ++n; });
+      estatica(r); granTotal = n; continue;
+    }
+    estatica(r);
+    if (/^\s*conciliado/i.test(txt(r, 5))) ws.getCell('G' + n).value = null;
+  }
+  if (granTotal) ws.getCell('G' + granTotal).value = { formula: totales.join('+') };
+  const MES = AN_MES[+fin.slice(5, 7) - 1].toUpperCase();
+  ws.getCell('A2').value = 'RELACION DE ANTICIPOS PENDIENTES DE LEGALIZAR AL ' + (+fin.slice(8)) + ' DE ' + MES + ' DE ' + fin.slice(0, 4);
+  ws.getCell('C6').value = dia(fin);
+  src.getImages().forEach(i => ws.addImage(i.imageId, { tl: { nativeCol: i.range.tl.nativeCol, nativeColOff: i.range.tl.nativeColOff, nativeRow: i.range.tl.nativeRow, nativeRowOff: i.range.tl.nativeRowOff }, br: i.range.br && { nativeCol: i.range.br.nativeCol, nativeColOff: i.range.br.nativeColOff, nativeRow: i.range.br.nativeRow, nativeRowOff: i.range.br.nativeRowOff }, ext: i.range.ext, editAs: 'oneCell' }));
+  ws.pageSetup.printArea = 'A1:J' + n;
+  return ws;
+}
+// Hojas de movimientos: totales por tercero y detallado línea por línea, con filtros
+function anHojasMov(wb, X) {
+  const movs = X.movs || AN.filas.filter(f => !AN_FUERA.includes(f[1])).map(f => [f[1], f[2], f[3], f[4], f[0], anDoc(f), '', f[7], f[8], f[9]]);
+  let tot = X.totales;
+  if (!tot) { const g = {}; movs.forEach(m => { const k = m[0] + '|' + m[2], t = g[k] || (g[k] = [m[0], m[1], m[2], m[3], 0, 0, 0, 0]); t[5] += m[8]; t[6] += m[9]; t[7] += m[8] - m[9]; }); tot = Object.values(g); }
+  const hoja = (nombre, cols, filas, anchos, desde, suma) => {
+    const ya = wb.getWorksheet(nombre); if (ya) wb.removeWorksheet(ya.id);
+    const ws = wb.addWorksheet(nombre, { views: [{ state: 'frozen', ySplit: 1 }] }), linea = { style: 'thin', color: { argb: 'FFBFBFBF' } }, borde = { top: linea, left: linea, bottom: linea, right: linea };
+    ws.columns = anchos.map(width => ({ width })); ws.addRow(cols); filas.forEach(f => ws.addRow(f));
+    ws.eachRow((row, i) => row.eachCell({ includeEmpty: true }, (c, j) => { c.border = borde; c.font = { name: 'Arial', size: 10, bold: i === 1, color: { argb: i === 1 ? 'FFFFFFFF' : 'FF000000' } }; if (i === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } }; else if (j >= desde) c.numFmt = '#,##0;-#,##0'; }));
+    ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: filas.length + 1, column: cols.length } };
+    const f = ws.addRow([]), n = filas.length + 1; f.getCell(1).value = 'TOTAL'; f.getCell(1).font = { name: 'Arial', bold: true };
+    suma.forEach(j => { const L = ws.getColumn(j).letter, c = f.getCell(j); c.value = { formula: 'SUBTOTAL(9,' + L + '2:' + L + n + ')' }; c.numFmt = '#,##0;-#,##0'; c.font = { name: 'Arial', bold: true }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } }; });
+  };
+  hoja('Movimientos totales', ['Cuenta', 'Nombre cuenta', 'NIT', 'Tercero', 'Saldo inicial', 'Débitos', 'Créditos', 'Saldo final'], tot, [12, 30, 14, 45, 17, 17, 17, 17], 5, [5, 6, 7, 8]);
+  hoja('Movimientos detallado', ['Cuenta', 'Nombre cuenta', 'NIT', 'Tercero', 'Fecha', 'Documento', 'Documento cruce', 'Concepto', 'Débito', 'Crédito'], movs.map(m => m.map((v, i) => i === 4 ? anF(v) : v)), [12, 28, 14, 40, 12, 20, 20, 60, 16, 16], 9, [9, 10]);
+}
 async function anExcel() {
   if (!AN.filas) return; try { await icaCargarExcelJS(); } catch (e) { alert(e.message); return; }
   const X = anX(), fin = anFin(), y = +fin.slice(0, 4), m = +fin.slice(5, 7) - 1, d = s => new Date(s + 'T00:00:00Z');
@@ -737,8 +820,16 @@ async function anExcel() {
     const ya = wb.getWorksheet(hoja);
     if (ya) { if (!confirm('Tu Excel ya tiene la hoja ' + hoja + '. ¿Reemplazarla? Las demás quedan como están.')) return; wb.removeWorksheet(ya.id); }
   }
+  const bajarLibro = async (ws) => {
+    anHojasMov(wb, X);
+    if (AN.libro) wb.views = [{ activeTab: wb.worksheets.indexOf(ws), firstSheet: 0, visibility: 'visible', x: 0, y: 0, width: 20000, height: 12000 }];
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()])); a.download = AN.libro ? AN.libro.archivo.replace(/\.xls[xm]$/i, '') + '_con_' + hoja + '.xlsx' : AN.ctaVista + '_Anticipos_' + hoja + '.xlsx'; a.click();
+  };
+  if (AN.libro) {
+    const previa = AN.libro.meses.filter(n => n !== hoja).pop(), src = previa && wb.getWorksheet(previa);
+    if (src) { try { await bajarLibro(anHojaComo(wb, src, hoja, X, fin)); } catch (e) { alert('No pude armar la hoja: ' + e.message); } return; }
+  }
   const ws = wb.addWorksheet(hoja, { pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
-  if (AN.libro) wb.views = [{ activeTab: wb.worksheets.indexOf(ws), firstSheet: 0, visibility: 'visible', x: 0, y: 0, width: 20000, height: 12000 }];
   ws.columns = [15, 16, 42, 60, 18, 18, 18, 11, 26, 55].map(width => ({ width }));
   const F = o => Object.assign({ name: 'Arial', size: 10 }, o), linea = { style: 'thin' }, borde = { top: linea, left: linea, bottom: linea, right: linea };
   const titulo = (n, t, size) => { ws.mergeCells('A' + n + ':J' + n); const c = ws.getCell('A' + n); c.value = t; c.font = F({ size, bold: true }); c.alignment = { horizontal: 'center' }; };
@@ -765,14 +856,14 @@ async function anExcel() {
   const total = X.abiertos.reduce((a, r) => a + r.saldo, 0) + X.contra.reduce((a, r) => a + r.saldo, 0);
   ws.getCell('C' + n).value = 'TOTAL CTA ' + AN.ctaVista; ws.getCell('G' + n).value = totales.length ? { formula: totales.join('+'), result: total } : 0; ws.getCell('G' + n).numFmt = '#,##0;-#,##0'; ws.getCell('C' + n).font = ws.getCell('G' + n).font = F({ size: 12, bold: true });
   ws.getCell('F' + (n + 3)).value = 'ELABORADO POR:'; ws.getCell('F' + (n + 4)).value = 'CONCILIADO:';
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()])); a.download = AN.libro ? AN.libro.archivo.replace(/\.xls[xm]$/i, '') + '_con_' + hoja + '.xlsx' : AN.ctaVista + '_Anticipos_' + hoja + '.xlsx'; a.click();
+  await bajarLibro(ws);
 }
 // El libro que ya se venía llevando: sus hojas quedan como están y al descargar solo se agrega el mes del corte
 function anLibro(inp) {
   const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return; const rd = new FileReader();
   rd.onload = e => {
     try {
-      const buf = e.target.result, wb = XLSX.read(new Uint8Array(buf), { type: 'array' }), meses = wb.SheetNames.filter((n, i) => !(((wb.Workbook || {}).Sheets || [])[i] || {}).Hidden);
+      const buf = e.target.result, wb = XLSX.read(new Uint8Array(buf), { type: 'array' }), meses = wb.SheetNames.filter((n, i) => !(((wb.Workbook || {}).Sheets || [])[i] || {}).Hidden && !/^Movimientos /.test(n));
       const hoja = meses[meses.length - 1], docs = {}, nits = {};
       XLSX.utils.sheet_to_json(wb.Sheets[hoja], { header: 1, defval: '', raw: true }).forEach(r => {
         const nit = String(r[1]).trim(), responsable = String(r[8]).trim(), nota = String(r[9]).trim(); if (!/^\d{5,}$/.test(nit)) return;
