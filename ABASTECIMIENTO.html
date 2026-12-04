@@ -20745,6 +20745,7 @@ function opG0(i) {
 }
 function opSpark(vals, col) { const xs = vals.map((v, i) => v == null ? null : [i, v]).filter(Boolean); if (xs.length < 2) return ''; const mn = Math.min(...xs.map(p => p[1])), mx = Math.max(...xs.map(p => p[1])), r = (mx - mn) || 1; const pts = xs.map(p => (3 + p[0] * 70 / 11).toFixed(1) + ',' + (20 - (p[1] - mn) / r * 16).toFixed(1)).join(' '); return '<svg width="80" height="24" viewBox="0 0 80 24"><polyline fill="none" stroke="' + (col || '#2563eb') + '" stroke-width="1.6" points="' + pts + '"/></svg>'; }
 function opEdit(k, i, v, f) { // v: texto → número
+  OP.d.manual = OP.d.manual || {}; if (String(v).trim() === '') delete OP.d.manual[k + '_' + i]; else OP.d.manual[k + '_' + i] = 1;
   let s = String(v).trim().replace(/\s/g, ''); if (s === '') { opSet(k, i, null); } else { if (s.includes(',')) s = s.replace(/\./g, ''); s = s.replace('%', '').replace(',', '.'); let n = Number(s); if (isNaN(n)) { toast('Valor no válido', 'er'); return opPintar(); } if ((f === 'p' || f === 'p2') && n > 1.5) n /= 100; opSet(k, i, n); }
   opGuardar().then(() => opPintar());
 }
@@ -20795,11 +20796,13 @@ async function opPintar() {
   const sy = window.scrollY, obs = OP.d.obs || {};
   el.innerHTML = '<div style="padding:4px 0"><div class="bar big" style="margin-bottom:6px">📊 ONE PAGE · ÁREA DE OPERACIONES 2026</div>' +
     '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:10px 14px;margin-bottom:12px;font-size:12.5px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b>Mes de trabajo:</b><select onchange="OP.mes=+this.value;opPintar()" style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:8px">' + OP_MF.map((m, i) => '<option value="' + i + '"' + (i === OP.mes ? ' selected' : '') + '>' + m + '</option>').join('') + '</select>' +
-    '<button class="btn btn-p btn-sm" onclick="opAuto()">⚡ Traer del portal / Siesa</button>' +
+    '<button class="btn btn-p btn-sm" onclick="opAutoTodo(1)"><i class="ic-sync"></i> Actualizar</button>' +
+    '<button class="btn btn-g btn-sm" onclick="opAuto()">⚡ Traer del portal / Siesa (mes elegido)</button>' +
     '<label class="btn btn-bl btn-sm" style="cursor:pointer">📥 One Page (Excel)<input type="file" accept=".xlsx,.xlsb,.xls" style="display:none" onchange="opSubir(this,\'one\')"></label>' +
     '<label class="btn btn-bl btn-sm" style="cursor:pointer">📥 Demanda no abastecida<input type="file" accept=".xlsx,.xlsb,.xls" style="display:none" onchange="opSubir(this,\'dna\')"></label>' +
     '<label class="btn btn-bl btn-sm" style="cursor:pointer">📥 Devoluciones x motivo<input type="file" accept=".xlsx,.xlsb,.xls" style="display:none" onchange="opSubir(this,\'dev\')"></label>' +
     '<button class="btn btn-g btn-sm" onclick="opExcel()">⬇ Excel</button></div>' +
+    '<div style="margin-top:6px;font-weight:700;color:#1e3a8a">' + (OP_AUTO.msg || '') + '</div>' +
     '<div style="margin-top:6px;color:#92400e">«Traer del portal» llena el mes elegido con: ventas y ventas Homecenter (facturas Siesa), unidades (historial de ventas), innovación (módulo Innovación) e inventario de línea/descontinuado (existencias actuales × costo). Los archivos de Siesa se revisan antes de aplicar.' + (OP.d.actualizado ? ' Guardado: ' + new Date(OP.d.actualizado).toLocaleString('es-CO') + '.' : '') + '</div></div>' +
     opHtmlTabla() + opHtmlBase() + opHtmlDetalle() +
     '<div style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:12px 14px;margin-top:14px"><div style="font-weight:800;margin-bottom:6px">📝 Observaciones</div>' +
@@ -20807,7 +20810,48 @@ async function opPintar() {
     '<div id="op-modal"></div>';
   window.scrollTo(0, sy);
 }
-async function renderOnePageMod() { const el = document.getElementById('onepage-mod'); if (el && !OP.d) el.innerHTML = cargaHtml('Cargando One Page'); await opPintar(); }
+// ---- Actualización automática al abrir: mes en curso y mes anterior (no toca lo escrito a mano) ----
+const OP_AUTO = { t: 0, corriendo: false, msg: '' };
+async function opAutoTodo(forzar) {
+  if (OP_AUTO.corriendo || (!forzar && Date.now() - OP_AUTO.t < 15 * 60000)) return;
+  OP_AUTO.corriendo = true; OP_AUTO.msg = '⏳ Actualizando las cifras del portal…'; opPintar();
+  const faltan = [], hoy = new Date(), y = 2026;
+  try {
+    await opCargar(1); OP.d.manual = OP.d.manual || {};
+    const meses = []; if (hoy.getFullYear() === y) { meses.push(hoy.getMonth()); if (hoy.getMonth() > 0) meses.unshift(hoy.getMonth() - 1); } else if (hoy.getFullYear() === y + 1 && hoy.getMonth() === 0) meses.push(11);
+    const nuevos = [], pon = (k, i, v) => { if (v != null && isFinite(v) && !OP.d.manual[k + '_' + i]) nuevos.push([k, i, v]); };
+    try { await innLiveCargar(); } catch (e) { faltan.push('innovación'); }
+    // inventario y órdenes de compra (mismo cálculo del módulo Inventarios)
+    let inv = false;
+    try { await ivsCfg(); try { if (!(REABAST.ordenesCompra || []).length) await cargarOC(); } catch (e) { } try { await cblCargar(); } catch (e) { } if (!INV_DATA.length) await cargarInventarioSupa(); inv = INV_DATA.length > 0 && !!IVS.clasif; } catch (e) { }
+    const lineaDesc = C => { let L = 0, D = 0; C.refs.forEach(p => { if (p.valor <= 0) return; if (p.desc_) D += p.valor; else L += p.valor; }); return [L, D]; };
+    for (const i of meses) {
+      const mm = String(i + 1).padStart(2, '0'), nx = i === 11 ? (y + 1) + '-01-01' : y + '-' + String(i + 2).padStart(2, '0') + '-01', actual = hoy.getFullYear() === y && i === hoy.getMonth();
+      try { let rows = [], off = 0; for (;;) { const r = await sb.get('ventas_facturas_siesa', 'select=subtotal,canal&estado=neq.9&fecha=gte.' + y + '-' + mm + '-01&fecha=lt.' + nx + '&order=rowid.asc&limit=1000&offset=' + off); rows = rows.concat(r || []); if (!r || r.length < 1000) break; off += 1000; if (off > 20000) break; }
+        if (rows.length) { pon('VENTAS', i, rows.reduce((a, x) => a + (+x.subtotal || 0), 0) / 1e6); pon('VENTAS_HC', i, rows.filter(x => String(x.canal).trim() === '0013').reduce((a, x) => a + (+x.subtotal || 0), 0) / 1e6); } } catch (e) { faltan.push('ventas ' + OP_MF[i]); }
+      const t = INN3.t.filter(x => x[1] === y && x[2] === i + 1);
+      if (t.length) { const costo = t.reduce((a, x) => a + (+x[4] || 0), 0); if (costo > 0) pon('COSTO', i, costo / 1e6); const a = inn3Agg(y, new Set([i + 1]), null); pon('INNOV_PART', i, a.inn.part); if (a.inn.mg != null) pon('INNOV_MG', i, a.inn.mg); }
+      if (!inv) continue;
+      try {
+        if (actual) { const [L, D] = lineaDesc(ivsCalc()); if (L + D > 0) { pon('INV_LINEA', i, L / 1e6); pon('INV_DESC', i, D / 1e6); } }
+        else { // mes cerrado: corte guardado del último día del mes
+          const fin = y + '-' + mm + '-' + String(new Date(y, i + 1, 0).getDate()).padStart(2, '0'); let rows = [], off = 0;
+          for (;;) { const r = await sb.get('inventario_cortes', 'select=referencia,bodega,existencia,costo_prom&corte=eq.' + fin + '&existencia=neq.0&order=bodega,referencia&limit=1000&offset=' + off); rows = rows.concat(r || []); if (!r || r.length < 1000) break; off += 1000; }
+          if (rows.length) { const antes = INV_DATA; let C; try { INV_DATA = rows; C = ivsCalc(); } finally { INV_DATA = antes; } const [L, D] = lineaDesc(C); if (L + D > 0) { pon('INV_LINEA', i, L / 1e6); pon('INV_DESC', i, D / 1e6); } }
+        }
+      } catch (e) { faltan.push('inventario ' + OP_MF[i]); }
+    }
+    // tránsito: solo existe el valor de hoy. Va al mes en curso; en los primeros 7 días también cierra el mes anterior si está vacío
+    if (inv) { try { const tr = ivsCalc().tr.reduce((a, x) => a + (+x.cop || 0), 0) / 1e6; if (tr > 0 && hoy.getFullYear() === y) { const m = hoy.getMonth(); pon('TRANSITO', m, tr); if (m > 0 && hoy.getDate() <= 7 && opVal('TRANSITO', m - 1) == null) pon('TRANSITO', m - 1, tr); } } catch (e) { faltan.push('tránsito'); } }
+    else faltan.push('inventario y tránsito');
+    await opCargar(1); OP.d.manual = OP.d.manual || {};   // releer por si alguien editó mientras tanto
+    let n = 0; nuevos.forEach(([k, i, v]) => { if (OP.d.manual[k + '_' + i]) return; const a = opVal(k, i); if (a == null || Math.abs(a - v) > 1e-6) { opSet(k, i, v); n++; } });
+    if (n) await opGuardar();
+    OP_AUTO.t = Date.now(); OP_AUTO.msg = '✅ Actualizado ' + new Date().toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + n + ' cifra(s) nueva(s)' + (faltan.length ? ' · ⚠ no se pudo: ' + faltan.join(', ') : '');
+  } catch (e) { OP_AUTO.msg = '⚠ No se pudo actualizar: ' + e.message; console.warn(e); }
+  OP_AUTO.corriendo = false; opPintar();
+}
+async function renderOnePageMod() { const el = document.getElementById('onepage-mod'); if (el && !OP.d) el.innerHTML = cargaHtml('Cargando One Page'); await opPintar(); opAutoTodo(); }
 // ---- Traer del portal / Siesa para el mes elegido ----
 async function opAuto() {
   const i = OP.mes, y = 2026, mm = String(i + 1).padStart(2, '0'), nx = i === 11 ? (y + 1) + '-01-01' : y + '-' + String(i + 2).padStart(2, '0') + '-01', ch = [];
