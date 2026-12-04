@@ -20815,7 +20815,7 @@ const OP_AUTO = { t: 0, corriendo: false, msg: '' };
 async function opAutoTodo(forzar) {
   if (OP_AUTO.corriendo || (!forzar && Date.now() - OP_AUTO.t < 15 * 60000)) return;
   OP_AUTO.corriendo = true; OP_AUTO.msg = '⏳ Actualizando las cifras del portal…'; opPintar();
-  const faltan = [], hoy = new Date(), y = 2026;
+  const faltan = [], corte = [], hoy = new Date(), y = 2026;
   try {
     await opCargar(1); OP.d.manual = OP.d.manual || {};
     const meses = []; if (hoy.getFullYear() === y) { for (let m = Math.min(9, Math.max(hoy.getMonth() - 1, 0)); m <= hoy.getMonth(); m++) meses.push(m); } else if (hoy.getFullYear() === y + 1 && hoy.getMonth() === 0) meses.push(11);
@@ -20829,6 +20829,10 @@ async function opAutoTodo(forzar) {
       const mm = String(i + 1).padStart(2, '0'), nx = i === 11 ? (y + 1) + '-01-01' : y + '-' + String(i + 2).padStart(2, '0') + '-01', actual = hoy.getFullYear() === y && i === hoy.getMonth();
       try { let rows = [], off = 0; for (;;) { const r = await sb.get('ventas_facturas_siesa', 'select=subtotal,canal&estado=neq.9&fecha=gte.' + y + '-' + mm + '-01&fecha=lt.' + nx + '&order=rowid.asc&limit=1000&offset=' + off); rows = rows.concat(r || []); if (!r || r.length < 1000) break; off += 1000; if (off > 20000) break; }
         if (rows.length) { pon('VENTAS', i, rows.reduce((a, x) => a + (+x.subtotal || 0), 0) / 1e6); pon('VENTAS_HC', i, rows.filter(x => String(x.canal).trim() === '0013').reduce((a, x) => a + (+x.subtotal || 0), 0) / 1e6); } } catch (e) { faltan.push('ventas ' + OP_MF[i]); }
+      // venta perdida = lo pedido que no se facturó (cerrado con faltante + anulado + pendiente), de «Ventas perdidas» del reporte (todos los canales)
+      try { let r = await sb.get('configuracion', 'select=valor&clave=eq.rv_perdidas_L_' + y + '-' + mm + '_v3'); if (!r || !r[0]) r = await sb.get('configuracion', 'select=valor&clave=eq.rv_perdidas_L_' + y + '-' + mm + '_v2');
+        const c = r && r[0] ? (typeof r[0].valor === 'string' ? JSON.parse(r[0].valor) : r[0].valor) : null, F = (c && c.d && c.d.completo !== false && c.d.filas) || [];
+        if (F.length) { pon('PERDIDA', i, F.reduce((a, f) => a + (+f[11] || 0), 0) / 1e6); pon('PERDIDA_HC', i, F.filter(f => /HOMECENTER/i.test(f[4])).reduce((a, f) => a + (+f[11] || 0), 0) / 1e6); corte.push(OP_MF[i] + ' al ' + new Date(c.d.generado).toLocaleDateString('es-CO')); } } catch (e) { faltan.push('venta perdida ' + OP_MF[i]); }
       const t = INN3.t.filter(x => x[1] === y && x[2] === i + 1);
       if (t.length) { const costo = t.reduce((a, x) => a + (+x[4] || 0), 0); if (costo > 0) pon('COSTO', i, costo / 1e6); const a = inn3Agg(y, new Set([i + 1]), null); pon('INNOV_PART', i, a.inn.part); if (a.inn.mg != null) pon('INNOV_MG', i, a.inn.mg); }
       if (!inv) continue;
@@ -20847,7 +20851,7 @@ async function opAutoTodo(forzar) {
     await opCargar(1); OP.d.manual = OP.d.manual || {};   // releer por si alguien editó mientras tanto
     let n = 0; nuevos.forEach(([k, i, v]) => { if (OP.d.manual[k + '_' + i]) return; const a = opVal(k, i); if (a == null || Math.abs(a - v) > 1e-6) { opSet(k, i, v); n++; } });
     if (n) await opGuardar();
-    OP_AUTO.t = Date.now(); OP_AUTO.msg = '✅ Actualizado ' + new Date().toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + n + ' cifra(s) nueva(s)' + (faltan.length ? ' · ⚠ no se pudo: ' + faltan.join(', ') : '');
+    OP_AUTO.t = Date.now(); OP_AUTO.msg = '✅ Actualizado ' + new Date().toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + n + ' cifra(s) nueva(s)' + (corte.length ? ' · venta perdida: ' + corte.join(', ') : '') + (faltan.length ? ' · ⚠ no se pudo: ' + faltan.join(', ') : '');
   } catch (e) { OP_AUTO.msg = '⚠ No se pudo actualizar: ' + e.message; console.warn(e); }
   OP_AUTO.corriendo = false; opPintar();
 }
