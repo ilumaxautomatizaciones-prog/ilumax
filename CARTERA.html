@@ -825,7 +825,7 @@ function ppeDetPintarExt() {
 function ppeDetXlsxExt(nombre, L, vis) {
   const aoa = [['Ejecutivo', 'Semana', 'Cuenta en', 'Fecha banco', 'Banco', 'Descripción', 'Cliente', 'NIT', 'RC', 'Monto', 'Observación']];
   L.forEach(o => aoa.push([o.n, o.sem, o.fe, String(o.r.fecha).slice(0, 10), o.r.banco || '', o.r.descripcion || '', o.r.cliente || '', o.r.nit || '', o.r.rc || '', o.monto, o.r.observacion || '']));
-  const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [30, 10, 12, 12, 14, 40, 36, 14, 10, 14, 30].map(w => ({ wch: w })); if (vis !== undefined) return ppeLibro(nombre, 'Extracto por ejecutivo', ws, vis); XLSX.utils.book_append_sheet(wb, ws, 'Extracto por ejecutivo'); XLSX.writeFile(wb, nombre);
+  const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [30, 10, 12, 12, 14, 40, 36, 14, 10, 14, 30].map(w => ({ wch: w })); if (vis !== undefined) return ppeLibro(nombre, 'Extracto por ejecutivo', aoa, vis); XLSX.utils.book_append_sheet(wb, ws, 'Extracto por ejecutivo'); XLSX.writeFile(wb, nombre);
 }
 function ppeDetPintar() {
   const D0 = PPE.det; if (!D0) return; if (D0.modo === 'ext') { ppeDetPintarExt(); return; } let m = $('ppe-det');
@@ -849,7 +849,7 @@ function ppeDetXlsx(nombre, filas, ext, vis) {
   filas.forEach(o => { const f = o.f, e = E[String(f.rc)] || [], base = [o.n, o.sem, Number(f.rc), f.fecha, f.conBanco ? f.fe : '', f.fe, f.cliente || '', f.nit || '', f.doc || '', ppeEsNH(f) ? -f.asignado : f.asignado, ppeEsNH(f) ? 'NH' : 'RC'];
     if (!e.length) aoa.push(base.concat(['', '', '', 'sin movimiento enlazado'])); else e.forEach(x => aoa.push(base.concat([x.banco || '', x.fecha || '', Number(x.monto), x.descripcion || ''])));
   });
-  const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [30, 12, 8, 12, 14, 12, 38, 14, 14, 14, 6, 16, 12, 14, 40].map(w => ({ wch: w })); if (vis !== undefined) return ppeLibro(nombre, 'Detalle RC', ws, vis); XLSX.utils.book_append_sheet(wb, ws, 'Detalle RC'); XLSX.writeFile(wb, nombre);
+  const wb = XLSX.utils.book_new(), ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [30, 12, 8, 12, 14, 12, 38, 14, 14, 14, 6, 16, 12, 14, 40].map(w => ({ wch: w })); if (vis !== undefined) return ppeLibro(nombre, 'Detalle RC', aoa, vis); XLSX.utils.book_append_sheet(wb, ws, 'Detalle RC'); XLSX.writeFile(wb, nombre);
 }
 function ppeDetExcel() {
   const D0 = PPE.det; if (!D0) return;
@@ -857,15 +857,69 @@ function ppeDetExcel() {
   const sem = D0.k === 'mes' ? 'Mes' : 'Sem ' + (D0.k + 1);
   ppeDetXlsx('Recaudo_' + D0.M.titulo.replace(/\W+/g, '_') + '_' + nz(D0.n).replace(/\W+/g, '_') + '_' + sem.replace(' ', '') + '.xlsx', D0.rc.concat(D0.nh).map(f => ({ n: D0.n, sem: ppeEsNH(f) ? 'NH' : (ppeSemIdx(D0.M, f.fe) >= 0 ? 'Sem ' + (ppeSemIdx(D0.M, f.fe) + 1) : 'Fuera'), f })), D0.ext || []);
 }
-// Hojas que acompañan al detalle: Resumen (la vista en pantalla) y las NH de esos ejecutivos
-function ppeLibro(nombre, hoja, ws, vis) {
-  const wb = XLSX.utils.book_new(), g = XG.ppe;
-  if (g) { const cols = g.cols.filter(c => !g.hide.has(c.k)), V = xgView('ppe').filter(r => !vis || vis.has(r.n)); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(V.map(r => { const o = {}; cols.forEach(c => { const v = xgV(c, r); o[c.t] = c.num && v !== '' ? Number(v) : v; }); return o; })), 'Resumen'); }
-  XLSX.utils.book_append_sheet(wb, ws, hoja);
-  const aoa = [['Ejecutivo', 'NH', 'Creada el', 'Cruzada el', 'Cliente', 'NIT', 'Valor', 'Nota']];
-  Object.keys(PPE.nhRows || {}).filter(n => !vis || vis.has(n)).sort().forEach(n => PPE.nhRows[n].forEach(x => aoa.push([n, 'NH-' + x.nh, x.fecha || '', x.canc || '', x.cliente || '', x.nit || '', Number(x.valor) || 0, x.notas || ''])));
-  const wn = XLSX.utils.aoa_to_sheet(aoa); wn['!cols'] = [30, 12, 12, 12, 40, 14, 14, 50].map(w => ({ wch: w })); XLSX.utils.book_append_sheet(wb, wn, 'NH');
-  XLSX.writeFile(wb, nombre);
+// Libro con formato y fórmulas: RESUMEN (la vista), DETALLE y NH
+async function ppeLibro(nombre, hoja, aoa, vis) {
+  if (typeof ExcelJS === 'undefined') await loadJs('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+  const M = PPE_DATA[PPE.mes], conNH = ppeConNH(), g = XG.ppe, V = g ? xgView('ppe').filter(r => !vis || vis.has(r.n)) : [];
+  const wb = new ExcelJS.Workbook(); wb.calcProperties = { fullCalcOnLoad: true };
+  const money = '"$" #,##0;[Red]-"$" #,##0', AZ = 'FF1E293B', AM = 'FFF5C518', borde = { style: 'thin', color: { argb: 'FFCBD5E1' } };
+  const fondo = (c, argb) => c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb } };
+  const L = n => String.fromCharCode(64 + n), fecha = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? new Date(v + 'T12:00:00Z') : v;
+  // hoja de datos con título, encabezado, filtros, bandas y total
+  const datos = (ws, titulo, filas, anchos, dinero, color) => {
+    const cab = filas[0], n = filas.length - 1, ult = 3 + Math.max(n, 1);
+    ws.getCell('A1').value = titulo; ws.getCell('A1').font = { bold: true, size: 14, color: { argb: AZ } };
+    ws.getRow(3).values = cab; ws.getRow(3).height = 22;
+    ws.getRow(3).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; fondo(c, color); c.alignment = { horizontal: 'center', vertical: 'middle' }; });
+    filas.slice(1).forEach((f, i) => { const row = ws.getRow(4 + i); row.values = f.map(fecha);
+      for (let c = 1; c <= cab.length; c++) { const x = row.getCell(c); x.border = { bottom: borde }; if (i % 2) fondo(x, 'FFF1F5F9'); if (x.value instanceof Date) x.numFmt = 'dd/mm/yyyy'; if (dinero.includes(c)) x.numFmt = money; } });
+    const t = ws.getRow(ult + 1); t.getCell(1).value = 'TOTAL (según filtro)';
+    dinero.forEach(c => { t.getCell(c).value = { formula: 'SUBTOTAL(9,' + L(c) + '4:' + L(c) + ult + ')', result: filas.slice(1).reduce((a, f) => a + (Number(f[c - 1]) || 0), 0) }; t.getCell(c).numFmt = money; });
+    for (let c = 1; c <= cab.length; c++) { fondo(t.getCell(c), 'FFFDE68A'); t.getCell(c).font = { bold: true }; }
+    ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: ult, column: cab.length } };
+    anchos.forEach((w, i) => ws.getColumn(i + 1).width = w); ws.views = [{ state: 'frozen', ySplit: 3 }];
+  };
+  const wr = wb.addWorksheet('RESUMEN', { properties: { tabColor: { argb: AM } } });
+  const wd = wb.addWorksheet(hoja, { properties: { tabColor: { argb: 'FF2563EB' } } }), wn = wb.addWorksheet('NH', { properties: { tabColor: { argb: 'FF16A34A' } } });
+  const cMon = aoa[0].map((t, i) => /^(Monto|Valor asignado)$/.test(t) ? i + 1 : 0).filter(Boolean);
+  datos(wd, hoja + ' · ' + M.titulo, aoa, aoa[0].map(t => /Cliente|Descripción|descripción|Observación/.test(t) ? 40 : t === 'Ejecutivo' ? 32 : 15), cMon, 'FF2563EB');
+  const nh = [['Ejecutivo', 'NH', 'Creada el', 'Cruzada el', 'Cliente', 'NIT', 'Valor', 'Nota']];
+  Object.keys(PPE.nhRows || {}).filter(n => !vis || vis.has(n)).sort().forEach(n => PPE.nhRows[n].forEach(x => nh.push([n, 'NH-' + x.nh, x.fecha || '', x.canc || '', x.cliente || '', x.nit || '', Number(x.valor) || 0, x.notas || ''])));
+  datos(wn, 'NOTAS NH · ' + M.titulo, nh, [32, 12, 13, 13, 42, 15, 16, 70], [7], 'FF16A34A');
+  // RESUMEN
+  wr.getCell('A1').value = 'PRESUPUESTO VS EJECUCIÓN · RECAUDO ' + M.titulo; wr.getCell('A1').font = { bold: true, size: 15, color: { argb: AZ } };
+  wr.getCell('A2').value = '% y faltante ' + (conNH ? 'CON' : 'SIN') + ' las NH · las cifras con fórmula salen de las pestañas ' + hoja + ' y NH'; wr.getCell('A2').font = { italic: true, color: { argb: 'FF64748B' } };
+  wr.getRow(4).values = ['EJECUTIVO', 'PPTO', ...M.sem.map((w, i) => 'SEM ' + (i + 1) + ' (' + w[0].slice(8) + '–' + w[1].slice(8) + ')'), 'NH', 'ACUMULADO', 'NH + ACUMULADO', '% VS PPTO', 'FALTANTE']; wr.getRow(4).height = 30;
+  wr.getRow(4).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; fondo(c, AZ); c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; });
+  const q = "'" + hoja + "'!", dN = 3 + Math.max(aoa.length - 1, 1), nN = 3 + Math.max(nh.length - 1, 1), col = cMon[0] ? L(cMon[0]) : 'J';
+  V.forEach((r, i) => { const k = 5 + i, row = wr.getRow(k);
+    row.getCell(1).value = r.n; row.getCell(2).value = r.pp;
+    [r.s1, r.s2, r.s3, r.s4].forEach((v, j) => { const sem = 'Sem ' + (j + 1), calc = aoa.slice(1).reduce((a, f) => a + (f[0] === r.n && f[1] === sem ? Number(f[cMon[0] - 1]) || 0 : 0), 0);
+      // fórmula solo si el detalle cuadra con la pantalla; si no (cuadre o valor manual), va el valor
+      row.getCell(3 + j).value = Math.abs(calc - v) < 1 ? { formula: 'SUMIFS(' + q + '$' + col + '$4:$' + col + '$' + dN + ',' + q + '$A$4:$A$' + dN + ',$A' + k + ',' + q + '$B$4:$B$' + dN + ',"' + sem + '")', result: v } : v; });
+    const ac = r.ac, base = ac + (conNH ? r.nh : 0), mas = conNH ? '+G' + k : '';
+    row.getCell(7).value = { formula: 'SUMIF(NH!$A$4:$A$' + nN + ',$A' + k + ',NH!$G$4:$G$' + nN + ')', result: r.nh };
+    row.getCell(8).value = { formula: 'SUM(C' + k + ':F' + k + ')', result: ac };
+    row.getCell(9).value = { formula: 'H' + k + '+G' + k, result: ac + r.nh };
+    row.getCell(10).value = { formula: 'IF(B' + k + '=0,0,(H' + k + mas + ')/B' + k + ')', result: r.pp ? base / r.pp : 0 };
+    row.getCell(11).value = { formula: 'MAX(B' + k + '-(H' + k + mas + '),0)', result: Math.max(r.pp - base, 0) };
+    for (let c = 1; c <= 11; c++) { const x = row.getCell(c); x.border = { bottom: borde, right: borde }; if (c > 1) x.numFmt = c === 10 ? '0.0%' : money; if (i % 2) fondo(x, 'FFF8FAFC'); }
+    fondo(row.getCell(7), 'FFDCFCE7'); fondo(row.getCell(9), 'FFFEF9C3'); row.getCell(8).font = { bold: true }; row.getCell(9).font = { bold: true };
+  });
+  const fin = 4 + V.length, T = fin + 1;
+  if (V.length) {
+    const t = wr.getRow(T); t.getCell(1).value = 'TOTAL';
+    const S = f => V.reduce((a, r) => a + f(r), 0), pp = S(r => r.pp), base = S(r => r.ac + (conNH ? r.nh : 0));
+    [r => r.pp, r => r.s1, r => r.s2, r => r.s3, r => r.s4, r => r.nh, r => r.ac, r => r.ac + r.nh].forEach((f, j) => { const c = 2 + j; t.getCell(c).value = { formula: 'SUM(' + L(c) + '5:' + L(c) + fin + ')', result: S(f) }; t.getCell(c).numFmt = money; });
+    t.getCell(10).value = { formula: 'IF(B' + T + '=0,0,(H' + T + (conNH ? '+G' + T : '') + ')/B' + T + ')', result: pp ? base / pp : 0 }; t.getCell(10).numFmt = '0.0%';
+    t.getCell(11).value = { formula: 'SUM(K5:K' + fin + ')', result: S(r => Math.max(r.pp - r.ac - (conNH ? r.nh : 0), 0)) }; t.getCell(11).numFmt = money;
+    for (let c = 1; c <= 11; c++) { const x = t.getCell(c); fondo(x, AM); x.font = { bold: true }; x.border = { top: { style: 'medium' }, bottom: { style: 'medium' } }; }
+    const regla = (formula, argb, texto, priority) => ({ type: 'expression', formulae: [formula], priority, style: { fill: { type: 'pattern', pattern: 'solid', bgColor: { argb } }, font: { bold: true, color: { argb: texto } } } });
+    wr.addConditionalFormatting({ ref: 'J5:J' + fin, rules: [regla('J5>=1', 'FFDCFCE7', 'FF166534', 1), regla('AND(J5>=0.7,J5<1)', 'FFFFEDD5', 'FF9A3412', 2), regla('J5<0.7', 'FFFEE2E2', 'FF991B1B', 3)] });
+  }
+  [34, 17, 16, 16, 16, 16, 15, 17, 18, 12, 17].forEach((w, i) => wr.getColumn(i + 1).width = w); wr.views = [{ state: 'frozen', xSplit: 1, ySplit: 4 }];
+  wr.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()])); a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 async function ppeDetTodo(vis) {
   const M = PPE_DATA[PPE.mes]; if (!PPE.r) return; const suf = vis ? '_vista' : '';
