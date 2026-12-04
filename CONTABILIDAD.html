@@ -520,6 +520,46 @@ function revDescargar() {
   try { localStorage.setItem('rev_cfg', JSON.stringify({ tipo: R.tipo, orig: R.orig, dest: R.dest, nitDest: R.nitDest, cc: R.cc, un: R.un })); } catch (e) { }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([o.txt], { type: 'text/plain;charset=iso-8859-1' })); a.download = 'Reverso_' + R.tipo.trim().toUpperCase() + '_' + R.consec + '.TXT'; a.click();
 }
+// ── Cargar el Excel de movimiento contable (Auxiliar, Débitos, Créditos, Tercero, C.Costo, Notas): una línea del plano por fila ──
+const revNota = t => String(t || '').replace(/I\?N\b/g, 'ION').replace(/\s+/g, ' ').trim(); // «REVERSI?N» llega así desde Siesa
+function revXlsLeer(A) {
+  const nrm = x => String(x == null ? '' : x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+  const h = A.findIndex(r => r && r.some(c => nrm(c) === 'AUXILIAR')); if (h < 0) throw new Error('No encontré la columna «Auxiliar».');
+  const H = A[h].map(nrm), col = n => H.findIndex(x => x.startsWith(n)), I = { cta: col('AUXILIAR'), db: col('DEBITOS PCGA'), cr: col('CREDITOS PCGA'), co: col('C.O'), un: col('U.N'), nit: col('TERCERO'), nom: col('RAZON SOCIAL'), cc: col('C.COSTO'), nota: col('NOTAS') };
+  if (I.db < 0 || I.cr < 0 || I.nit < 0) throw new Error('Faltan las columnas Débitos PCGA, Créditos PCGA o Tercero.');
+  const t = (r, k) => I[k] < 0 || r[I[k]] == null ? '' : String(r[I[k]]).trim(), num = (r, k) => typeof r[I[k]] === 'number' ? r[I[k]] : Number(String(r[I[k]] || '0').replace(/\./g, '').replace(',', '.')) || 0;
+  return A.slice(h + 1).map((r, i) => r && t(r, 'cta') ? { n: h + i + 2, cta: t(r, 'cta'), db: num(r, 'db'), cr: num(r, 'cr'), co: t(r, 'co'), un: t(r, 'un') || '99', nit: t(r, 'nit'), nom: t(r, 'nom'), cc: t(r, 'cc'), nota: revNota(t(r, 'nota')) } : null).filter(Boolean);
+}
+function revXlsSubir(inp) {
+  const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return; const rd = new FileReader();
+  rd.onload = e => { try { const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' }), rows = revXlsLeer(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null, raw: true })); if (!rows.length) throw new Error('El archivo no trae movimientos.'); R.xls = { archivo: f.name, rows }; if (!R.nota) R.nota = rows[0].nota; } catch (x) { alert('No pude leer el Excel: ' + x.message); } pintar(); };
+  rd.readAsArrayBuffer(f);
+}
+function revXlsArmar() {
+  const rows = (R.xls || {}).rows || [], db = rows.reduce((a, r) => a + r.db, 0), cr = rows.reduce((a, r) => a + r.cr, 0);
+  if (!/^\d{1,8}$/.test(R.consec)) return { err: 'Escribe el consecutivo del documento (solo números, máx. 8).' };
+  if (!/^\d{8}$/.test(R.fecha)) return { err: 'La fecha debe ser AAAAMMDD (ej. 20261030).' };
+  const mal = rows.find(r => !r.nit || (r.co && r.co !== '001') || !Number.isInteger(r.db) || !Number.isInteger(r.cr) || r.db < 0 || r.cr < 0 || (r.db > 0) === (r.cr > 0));
+  if (mal) return { err: 'Revisa la fila ' + mal.n + ' del Excel: necesita tercero, C.O. 001 y un solo valor (débito o crédito), sin decimales ni negativos.' };
+  if (db !== cr) return { err: 'No cuadra: débitos ' + fm(db) + ' y créditos ' + fm(cr) + '.' };
+  const T = R.tipo.trim().toUpperCase(), L = ['000000100000001001', revCab(2, T, R.consec, R.fecha, R.nota || rows[0].nota)]; let n = 3;
+  rows.forEach(r => L.push(revMov(n++, T, R.consec, r.cta, r.nit, r.cc, r.un, r.db, r.cr, r.nota || R.nota)));
+  L.push(plSeq(n) + '99990001001');
+  return { txt: L.join('\r\n') + '\r\n', tot: db, n: rows.length };
+}
+function revXlsDescargar() {
+  const o = revXlsArmar(); if (o.err) { alert(o.err); return; }
+  if (!confirm('Reverso ' + R.tipo.toUpperCase() + '-' + R.consec + ' con fecha ' + R.fecha + ': ' + o.n + ' movimientos, débitos = créditos = ' + fm(o.tot) + '.\n¿Descargar el plano?')) return;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([o.txt], { type: 'text/plain;charset=iso-8859-1' })); a.download = 'Reverso_' + R.tipo.trim().toUpperCase() + '_' + R.consec + '.TXT'; a.click();
+}
+function revXlsHtml() {
+  let h = '<div class="bar"><label style="flex:1 1 100%">📥 <b>Cargar el reverso desde Excel</b> (Auxiliar, Débitos, Créditos, Tercero, C.Costo, Notas). Usa el tipo, consecutivo, fecha y nota de arriba.<br><input type="file" accept=".xlsx,.xlsb,.xls" onchange="revXlsSubir(this)"></label></div>';
+  if (!R.xls) return h;
+  const o = revXlsArmar();
+  h += '<div class="' + (o.err ? 'err' : 'inf') + '">' + esc(o.err || ('✔ ' + R.xls.archivo + ' · ' + o.n + ' movimientos · débitos = créditos = ' + fm(o.tot))) + '</div><div class="tw" style="max-height:45vh;overflow:auto"><table><tr><th class="l">Cuenta</th><th class="l">Tercero</th><th class="l">C. costo</th><th>Débito</th><th>Crédito</th></tr>'
+    + R.xls.rows.map(r => '<tr><td class="l">' + esc(r.cta) + '</td><td class="l">' + esc(r.nit + ' · ' + r.nom) + '</td><td class="l">' + esc(r.cc) + '</td><td>' + (r.db ? fm(r.db) : '') + '</td><td>' + (r.cr ? fm(r.cr) : '') + '</td></tr>').join('') + '</table></div>';
+  return h + '<div class="bar"><button class="btn" onclick="revXlsDescargar()">⬇ Descargar plano del Excel</button><button class="btn g" onclick="R.xls=null;pintar()">Quitar Excel</button></div>';
+}
 function revHtml() {
   if (!R.fecha) R.fecha = revHoy(); if (!R.emp) revCargar(); if (!R.consec && !R.consecInfo) revConsec(true);
   const f = (k, w, ph) => '<input value="' + esc(R[k]) + '" style="width:' + w + 'px" placeholder="' + ph + '" onchange="revSet(\'' + k + '\',this.value)">';
@@ -534,6 +574,7 @@ function revHtml() {
     + '<div class="bar"><label>Valores por defecto para nuevas personas:</label><label>Origen ' + f('orig', 90, '25050105') + '</label><label>Destino ' + f('dest', 90, '52054505') + '</label><label>C. costo (si no tiene) ' + f('cc', 80, '4030999') + '</label>'
     + '<button class="btn g" onclick="revTodas(\'orig\');revTodas(\'dest\');revTodas(\'cc\')">Aplicar a todas</button><button class="btn g" onclick="revCcEmp()">C. costo de cada empleado</button></div>'
     + '<div class="bar"><label style="flex:1 1 100%">🔎 Agregar empleado o cliente<br><input list="dlEmp" id="revQ" placeholder="Escribe el nombre o la cédula y elige…" style="width:100%" onchange="revAdd(this.value);this.value=\'\'"></label></div>';
+  h += revXlsHtml();
   h += '<div class="tw"><table><tr><th class="l">Persona</th><th>Valor</th><th>Cuenta origen</th><th><button class="btn g" style="padding:3px 8px" title="Cambiar el sentido de todos" onclick="revInvTodas()">⇄ todos</button></th><th>Cuenta destino</th><th>C. costo destino</th><th></th></tr>'
     + (R.rows.length ? R.rows.map((r, i) => {
       const cc = (R.ccs || []).find(c => c.codigo === r.cc), e = revEmp(r.nit);
