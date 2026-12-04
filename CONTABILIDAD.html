@@ -628,6 +628,7 @@ function revHtml() {
 }
 // ── Anticipos pendientes de legalizar (1330 / 1360 / 1365 / 1380) ──
 const AN = { cta: '1330', desde: '2026-01', hasta: '', filas: null, notas: null, msg: '', ocupado: false, pend: {} };
+const AN_FUERA = ['13300510']; // exterior: no se tiene en cuenta
 const AN_CTAS = { '1330': 'Anticipos y avances', '1360': 'Reclamaciones', '1365': 'Cuentas por cobrar a trabajadores', '1380': 'Deudores varios' };
 const AN_MES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const anFin = () => { if (AN.res) return AN.corte; const [y, m] = AN.hasta.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
@@ -641,7 +642,7 @@ function anInfo(r) {
 }
 // Cruce por cuenta auxiliar y tercero: cada crédito abona primero al anticipo del mismo valor y luego al más antiguo.
 function anCruzar(filas) {
-  const G = {}; filas.forEach(f => { const k = f[1] + '|' + f[3]; (G[k] = G[k] || { db: [], cr: [] })[f[8] - f[9] >= 0 ? 'db' : 'cr'].push(f); });
+  const G = {}; filas.filter(f => !AN_FUERA.includes(f[1])).forEach(f => { const k = f[1] + '|' + f[3]; (G[k] = G[k] || { db: [], cr: [] })[f[8] - f[9] >= 0 ? 'db' : 'cr'].push(f); });
   const abiertos = [], contra = [], c2 = x => Math.round(x * 100) / 100;
   Object.values(G).forEach(g => {
     const orden = (a, b) => a[0].localeCompare(b[0]) || a[6] - b[6];
@@ -675,9 +676,10 @@ function anLeerSiesa(A) {
       if (num(r[9]) > 0 && !g.fecha) { g.fecha = iso(a); g.det = String(r[4] || ref).trim(); }
     }
   });
-  if (!terceros.length) throw new Error('No encontré terceros en el archivo.');
+  const usar = terceros.filter(t => !AN_FUERA.includes(t.cta));
+  if (!usar.length) throw new Error('No encontré terceros en el archivo.');
   const abiertos = [], contra = [], mal = [];
-  terceros.forEach(t => {
+  usar.forEach(t => {
     const fila = (fecha, doc, det, val, abono) => ({ fecha, cta: t.cta, nomCta: t.nom, nit: t.nit, nom: t.razon, doc, det, val: c2(val), abono: c2(abono), saldo: c2(val - abono) });
     let previo = 0, suma = 0; const antes = new Date(new Date(ini) - 864e5).toISOString().slice(0, 10);
     Object.entries(t.g).forEach(([ref, g]) => { const s = c2(g.db - g.cr); if (s >= 0.5) { abiertos.push(fila(g.fecha, ref, g.det, g.db, g.cr)); suma += s; } else if (s < 0) previo += s; });
@@ -686,7 +688,7 @@ function anLeerSiesa(A) {
     if (Math.abs(suma - t.fin) > 2) mal.push(t.razon);
   });
   const o = (a, b) => a.cta.localeCompare(b.cta) || a.nom.localeCompare(b.nom) || a.fecha.localeCompare(b.fecha);
-  return { raiz, ini, fin, abiertos: abiertos.sort(o), contra: contra.sort(o), saldoSiesa: c2(terceros.reduce((a, t) => a + t.fin, 0)), mal };
+  return { raiz, ini, fin, abiertos: abiertos.sort(o), contra: contra.sort(o), saldoSiesa: c2(usar.reduce((a, t) => a + t.fin, 0)), mal };
 }
 const anX = () => AN.res || anCruzar(AN.filas);
 function anSubirSiesa(inp) {
@@ -779,7 +781,7 @@ function anHtml() {
   if (AN.msg) h += '<div class="inf">' + esc(AN.msg) + '</div>';
   if (!AN.filas) return h + '</div>';
   const X = anX(), todo = X.abiertos.concat(X.contra), fin = anFin(), neto = todo.reduce((a, r) => a + r.saldo, 0); AN.vista = todo;
-  h += '<div class="inf">' + X.abiertos.length + ' anticipos vivos por ' + fm(X.abiertos.reduce((a, r) => a + r.saldo, 0)) + (X.contra.length ? ' · ' + X.contra.length + ' créditos sin cruzar por ' + fm(X.contra.reduce((a, r) => a - r.saldo, 0)) : '') + ' · saldo neto: ' + fm(neto) + (AN.res ? ' · saldo final del auxiliar de Siesa: ' + fm(X.saldoSiesa) + (Math.abs(neto - X.saldoSiesa) < 5 ? ' ✔ cuadra' : ' ⚠ no cuadra') : '. Compáralo con el auxiliar de Siesa.') + '</div>';
+  h += '<div class="inf">' + X.abiertos.length + ' anticipos vivos por ' + fm(X.abiertos.reduce((a, r) => a + r.saldo, 0)) + (X.contra.length ? ' · ' + X.contra.length + ' créditos sin cruzar por ' + fm(X.contra.reduce((a, r) => a - r.saldo, 0)) : '') + ' · saldo neto: ' + fm(neto) + (AN.res ? ' · saldo final de Siesa (sin exterior): ' + fm(X.saldoSiesa) + (Math.abs(neto - X.saldoSiesa) < 5 ? ' ✔ cuadra' : ' ⚠ no cuadra') : '. Compáralo con el auxiliar de Siesa.') + '</div>';
   h += '<div class="bar"><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button><label>Traer responsables y notas del Excel anterior <input type="file" accept=".xlsx,.xlsm" onchange="anPlantilla(this)"></label></div>';
   h += '<div class="tw" style="max-height:65vh;overflow:auto"><table><tr><th class="l">Fecha</th><th class="l">NIT · Beneficiario</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th></tr>';
   let cta = '';
