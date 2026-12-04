@@ -747,6 +747,53 @@ async function anConsultar() {
   } catch (e) { AN.msg = 'No se pudo consultar: ' + e.message; }
   AN.ocupado = false; pintar();
 }
+// ── Verificar lo que entrega Siesa (todas las cuentas) contra el auxiliar subido ──
+async function anVerificar() {
+  if (AN.ocupado) return; const R = AN.res;
+  if (R) { AN.desde = R.ini.slice(0, 7); AN.hasta = R.fin.slice(0, 7); }
+  const ps = anPeriodos(); if (!ps.length) { alert('Revisa las fechas.'); return; }
+  AN.ocupado = true; const V = { cuentas: [], difs: [], campos: [], avisos: [], rango: ps[0].slice(4) + '/' + ps[0].slice(0, 4) + ' a ' + ps[ps.length - 1].slice(4) + '/' + ps[ps.length - 1].slice(0, 4) };
+  try {
+    for (const cta of Object.keys(AN_CTAS)) {
+      let filas = [];
+      for (let i = 0; i < ps.length; i++) {
+        AN.msg = 'Verificando ' + cta + ': ' + ps[i].slice(4) + '/' + ps[i].slice(0, 4) + '…'; pintar();
+        const d = await api('contabilidad-anticipos', { accion: 'mov', cuenta: cta, periodo: ps[i] }); if (!d.filas) throw new Error(d.error || 'Siesa no respondió');
+        filas = filas.concat(d.filas); V.avisos = V.avisos.concat(d.avisos || []); if (!V.campos.length && d.campos) V.campos = d.campos;
+      }
+      filas = filas.filter(f => !AN_FUERA.includes(f[1]));
+      const c = { cta, n: filas.length, db: 0, cr: 0, aux: null };
+      filas.forEach(f => { c.db += f[8]; c.cr += f[9]; });
+      if (R && R.raiz === cta) {
+        c.aux = { n: R.movs.length, db: 0, cr: 0 }; const T = {};
+        const sumar = (nit, nom, db, cr, k) => { const t = T[nit] || (T[nit] = { nit, nom, s: [0, 0], a: [0, 0] }); t[k][0] += db; t[k][1] += cr; };
+        filas.forEach(f => sumar(String(f[3]), f[4], f[8], f[9], 's'));
+        R.movs.forEach(m => { c.aux.db += m[8]; c.aux.cr += m[9]; sumar(String(m[2]), m[3], m[8], m[9], 'a'); });
+        V.difs = Object.values(T).filter(t => Math.abs(t.s[0] - t.a[0]) > 1 || Math.abs(t.s[1] - t.a[1]) > 1);
+      }
+      V.cuentas.push(c);
+    }
+    AN.ver = V; AN.msg = '';
+  } catch (e) { AN.msg = 'No se pudo verificar: ' + e.message; }
+  AN.ocupado = false; pintar();
+}
+function anVerHtml() {
+  const V = AN.ver; if (!V) return '';
+  let h = '<div class="inf"><b>Verificación con Siesa ' + V.rango + '</b> (sin la 13300510)</div><div class="tw"><table><tr><th class="l">Cuenta</th><th>Líneas Siesa</th><th>Débitos Siesa</th><th>Créditos Siesa</th><th>Débitos auxiliar</th><th>Créditos auxiliar</th><th class="l">Resultado</th></tr>';
+  V.cuentas.forEach(c => {
+    const a = c.aux, ok = a && Math.abs(a.db - c.db) <= 1 && Math.abs(a.cr - c.cr) <= 1;
+    h += '<tr><td class="l">' + c.cta + ' · ' + AN_CTAS[c.cta] + '</td><td>' + c.n + (a ? ' / ' + a.n : '') + '</td><td>' + fm(c.db) + '</td><td>' + fm(c.cr) + '</td><td>' + (a ? fm(a.db) : '—') + '</td><td>' + (a ? fm(a.cr) : '—') + '</td><td class="l">' + (!a ? 'Sin auxiliar para comparar' : ok ? '✔ Cuadra' : '⚠ No cuadra') + '</td></tr>';
+  });
+  h += '</table></div>';
+  if (V.difs.length) {
+    h += '<div class="inf">Terceros con diferencia: ' + V.difs.length + '</div><div class="tw" style="max-height:40vh;overflow:auto"><table><tr><th class="l">NIT · Tercero</th><th>Débitos Siesa</th><th>Débitos auxiliar</th><th>Créditos Siesa</th><th>Créditos auxiliar</th></tr>';
+    V.difs.forEach(t => { h += '<tr><td class="l">' + esc(t.nit + ' · ' + t.nom) + '</td><td>' + fm(t.s[0]) + '</td><td>' + fm(t.a[0]) + '</td><td>' + fm(t.s[1]) + '</td><td>' + fm(t.a[1]) + '</td></tr>'; });
+    h += '</table></div>';
+  }
+  if (V.avisos.length) h += '<div class="inf">⚠ ' + esc([...new Set(V.avisos)].join(' · ')) + '</div>';
+  if (V.campos.length) h += '<details class="inf"><summary>Campos que entrega Siesa</summary>' + esc(V.campos.join(', ')) + '</details>';
+  return h;
+}
 async function anNota(i, campo, v) {
   const r = AN.vista[i], k = anClave(r), x = Object.assign(anInfo(r), { [campo]: v.trim() }); AN.pend[k] = x;
   const l = [{ clave: k, responsable: x.responsable, nota: x.nota }]; if (x.responsable) l.push({ clave: 'NIT|' + r.nit, responsable: x.responsable, nota: '' });
@@ -917,7 +964,9 @@ function anHtml() {
   anRestaurar();
   let h = '<div class="card"><h2>🧾 Anticipos pendientes de legalizar</h2><div class="bar"><label>Cuenta <select onchange="AN.cta=this.value">' + Object.entries(AN_CTAS).map(([c, t]) => '<option value="' + c + '"' + (AN.cta === c ? ' selected' : '') + '>' + c + ' · ' + t + '</option>').join('') + '</select></label><label>Desde <input type="month" value="' + AN.desde + '" onchange="AN.desde=this.value"></label><label>Corte (mes cerrado) <input type="month" value="' + AN.hasta + '" onchange="AN.hasta=this.value"></label><button class="btn" onclick="anConsultar()"' + (AN.ocupado ? ' disabled' : '') + '>🔄 Consultar en Siesa</button></div><div class="bar"><label>📥 <b>O sube el auxiliar descargado de Siesa</b> (tal como sale; cruza por documento) <input type="file" accept=".xls,.xlsx,.xlsb" onchange="anSubirSiesa(this)"></label></div><div class="bar"><label>📚 <b>Tu Excel con los meses anteriores</b> (quedan como están; se agrega solo el mes del corte) <input type="file" accept=".xlsx" onchange="anLibro(this)"></label>' + (AN.libro ? '<span class="n">✔ ' + esc(AN.libro.archivo) + ' · último mes: ' + esc(AN.libro.hoja) + '</span>' : '') + '</div>';
   if (AN.aviso) h += '<div class="n" style="padding:0 14px 4px">' + esc(AN.aviso) + '</div>';
+  h += '<div class="bar"><button class="btn g" ' + (AN.ocupado ? 'disabled' : '') + ' onclick="anVerificar()">🔎 Verificar Siesa (todas las cuentas)</button></div>';
   if (AN.msg) h += '<div class="inf">' + esc(AN.msg) + '</div>';
+  h += anVerHtml();
   if (!AN.filas) return h + '</div>';
   const X = anX(), todo = X.abiertos.concat(X.contra), fin = anFin(), neto = todo.reduce((a, r) => a + r.saldo, 0); AN.vista = todo;
   h += '<div class="inf">' + X.abiertos.length + ' anticipos vivos por ' + fm(X.abiertos.reduce((a, r) => a + r.saldo, 0)) + (X.contra.length ? ' · ' + X.contra.length + ' créditos sin cruzar por ' + fm(X.contra.reduce((a, r) => a - r.saldo, 0)) : '') + ' · saldo neto: ' + fm(neto) + (AN.res ? ' · saldo final de Siesa (sin exterior): ' + fm(X.saldoSiesa) + (Math.abs(neto - X.saldoSiesa) < 5 ? ' ✔ cuadra' : ' ⚠ no cuadra') : '. Compáralo con el auxiliar de Siesa.') + '</div>';
