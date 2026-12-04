@@ -20682,7 +20682,7 @@ const OP_FILAS = [
   ['in', 'NOENT', 'NO ENTREGADO ($M)', null, 'lo', 'm'],
   ['calc', 'PCT_PERD', '% DE VENTA PERDIDA', 0.02, 'lo', 'p', g => g('VENTAS') == null || g('PERDIDA') == null ? null : g('PERDIDA') / (g('VENTAS') + g('PERDIDA'))],
   ['sec', 'OTIF (%)'],
-  ['calc', 'OTIF', 'OTIF GLOBAL', 0.96, 'hi', 'p', g => g('INFULL') == null || g('ONTIME') == null ? null : g('INFULL') * g('ONTIME')],
+  ['calc', 'OTIF', 'OTIF GLOBAL', 0.96, 'hi', 'p', g => g('INFULL') == null || g('ONTIME') == null ? null : (g('INFULL') + g('ONTIME')) / 2],
   ['calc', 'INFULL', 'IN FULL', 0.97, 'hi', 'p', g => g('VENTAS') == null || g('PERDIDA') == null ? null : g('VENTAS') / (g('VENTAS') + g('PERDIDA') + (g('NOENT') || 0))],
   ['in', 'ONTIME', 'ON TIME', 0.96, 'hi', 'p'],
   ['sec', 'BODEGA'],
@@ -20728,6 +20728,8 @@ async function opCargar(f) {
 async function opGuardar() { try { OP.d.actualizado = new Date().toISOString(); await sb.upsert('configuracion', { clave: 'onepage_2026', valor: JSON.stringify(OP.d), tipo: 'json' }, 'clave'); } catch (e) { toast('No se pudo guardar el One Page', 'er'); console.warn(e); } }
 function opVal(k, i) { const a = (OP.d.ind[k] || [])[i]; return a == null || a === '' ? null : Number(a); }
 function opSet(k, i, v) { OP.d.ind[k] = OP.d.ind[k] || Array(12).fill(null); OP.d.ind[k][i] = v; }
+// On Time desde octubre = (ventas − no entregado) / ventas, apenas se digite «No entregado»; lo escrito a mano en On Time manda
+function opOnTime() { let n = 0; for (let i = 9; i < 12; i++) { if ((OP.d.manual || {})['ONTIME_' + i]) continue; const v = opVal('VENTAS', i), ne = opVal('NOENT', i); if (v && ne != null) { const x = (v - ne) / v; if (opVal('ONTIME', i) !== x) { opSet('ONTIME', i, x); n++; } } } return n; }
 function opCostoProm() { const a = (OP.d.ind.COSTO || []).filter(x => x != null && x > 0); return a.length ? a.reduce((s, x) => s + x, 0) / a.length : null; }
 function opG(i) { // accesor de una columna (mes i) o del acumulado (i = 'T'); resuelve también los indicadores calculados
   const base = opG0(i), CM = {}; OP_FILAS.forEach(f => { if (f[0] === 'calc') CM[f[1]] = f[6]; });
@@ -20747,6 +20749,8 @@ function opSpark(vals, col) { const xs = vals.map((v, i) => v == null ? null : [
 function opEdit(k, i, v, f) { // v: texto → número
   OP.d.manual = OP.d.manual || {}; if (String(v).trim() === '') delete OP.d.manual[k + '_' + i]; else OP.d.manual[k + '_' + i] = 1;
   let s = String(v).trim().replace(/\s/g, ''); if (s === '') { opSet(k, i, null); } else { if (s.includes(',')) s = s.replace(/\./g, ''); s = s.replace('%', '').replace(',', '.'); let n = Number(s); if (isNaN(n)) { toast('Valor no válido', 'er'); return opPintar(); } if ((f === 'p' || f === 'p2') && n > 1.5) n /= 100; opSet(k, i, n); }
+  if (k === 'NOENT' && i >= 9 && opVal(k, i) == null && !OP.d.manual['ONTIME_' + i]) opSet('ONTIME', i, null);
+  opOnTime();
   opGuardar().then(() => opPintar());
 }
 function opMeta(k) { const m = OP.d.meta || {}; if (k in m) return m[k]; const f = OP_FILAS.find(x => x[1] === k); return f ? f[3] : null; }
@@ -20845,11 +20849,16 @@ async function opAutoTodo(forzar) {
         }
       } catch (e) { faltan.push('inventario ' + OP_MF[i]); }
     }
+    // factor de importación (Comercio Exterior): BL con factura de proveedor, flete internacional y aduana, por mes de llegada; «con arancel» exige además los tributos
+    try { await cblCargar(); for (const i of meses) { const ym = y + '-' + String(i + 1).padStart(2, '0'); const F = (CBL.bls || []).filter(b => String(b.ingreso_real || b.eta_real || b.eta || '').slice(0, 7) === ym).map(cblFinCalc).filter(F => F.s.proveedor > 0 && F.s.flete_int > 0 && F.s.aduana > 0);
+        const fac = (L, sinAr) => { const p = L.reduce((a, F) => a + F.s.proveedor, 0); return p ? L.reduce((a, F) => a + F.total - (sinAr ? F.s.arancel : 0), 0) / p : null; };
+        pon('FACT_SIN', i, fac(F, true)); pon('FACT_CON', i, fac(F.filter(F => F.s.arancel > 0), false)); } } catch (e) { faltan.push('factor de importación'); }
     // tránsito: solo existe el valor de hoy. Va al mes en curso; en los primeros 7 días también cierra el mes anterior si está vacío
     if (inv) { try { const tr = ivsCalc().tr.reduce((a, x) => a + (+x.cop || 0), 0) / 1e6; if (tr > 0 && hoy.getFullYear() === y) { const m = hoy.getMonth(); pon('TRANSITO', m, tr); if (m > 0 && hoy.getDate() <= 7 && opVal('TRANSITO', m - 1) == null) pon('TRANSITO', m - 1, tr); } } catch (e) { faltan.push('tránsito'); } }
     else faltan.push('inventario y tránsito');
     await opCargar(1); OP.d.manual = OP.d.manual || {};   // releer por si alguien editó mientras tanto
     let n = 0; nuevos.forEach(([k, i, v]) => { if (OP.d.manual[k + '_' + i]) return; const a = opVal(k, i); if (a == null || Math.abs(a - v) > 1e-6) { opSet(k, i, v); n++; } });
+    n += opOnTime();
     if (n) await opGuardar();
     OP_AUTO.t = Date.now(); OP_AUTO.msg = '✅ Actualizado ' + new Date().toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + n + ' cifra(s) nueva(s)' + (corte.length ? ' · venta perdida: ' + corte.join(', ') : '') + (faltan.length ? ' · ⚠ no se pudo: ' + faltan.join(', ') : '');
   } catch (e) { OP_AUTO.msg = '⚠ No se pudo actualizar: ' + e.message; console.warn(e); }
