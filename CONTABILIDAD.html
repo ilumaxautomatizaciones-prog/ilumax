@@ -636,9 +636,10 @@ const anF = f => f.slice(8, 10) + '/' + f.slice(5, 7) + '/' + f.slice(0, 4);
 const anDoc = f => f[5] + '-' + String(f[6]).padStart(8, '0');
 const anClave = r => [r.cta, r.nit, r.doc, Math.round(r.val)].join('|');
 function anInfo(r) {
-  const g = Object.assign({}, (AN.notas || {})[anClave(r)], AN.pend[anClave(r)]);
-  const resp = g.responsable != null ? g.responsable : ((AN.notas || {})['NIT|' + r.nit] || {}).responsable || '';
-  return { responsable: resp, nota: g.nota || '' };
+  const g = Object.assign({}, (AN.notas || {})[anClave(r)], AN.pend[anClave(r)]), B = AN.libro || { docs: {}, nits: {} };
+  const b = B.docs[[r.nit, r.doc.replace(/-\d\d$/, ''), Math.round(r.val)].join('|')] || {};
+  const resp = g.responsable != null ? g.responsable : b.responsable || ((AN.notas || {})['NIT|' + r.nit] || {}).responsable || B.nits[r.nit] || '';
+  return { responsable: resp, nota: g.nota != null ? g.nota : b.nota || '' };
 }
 // Cruce por cuenta auxiliar y tercero: cada crédito abona primero al anticipo del mismo valor y luego al más antiguo.
 function anCruzar(filas) {
@@ -730,7 +731,14 @@ async function anGuardar(extra) {
 async function anExcel() {
   if (!AN.filas) return; try { await icaCargarExcelJS(); } catch (e) { alert(e.message); return; }
   const X = anX(), fin = anFin(), y = +fin.slice(0, 4), m = +fin.slice(5, 7) - 1, d = s => new Date(s + 'T00:00:00Z');
-  const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet(AN_MES[m] + '_' + y, { pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  const wb = new ExcelJS.Workbook(), hoja = AN_MES[m] + '_' + y;
+  if (AN.libro) {
+    try { await wb.xlsx.load(AN.libro.buf.slice(0)); } catch (e) { alert('No pude abrir tu Excel: ' + e.message); return; }
+    const ya = wb.getWorksheet(hoja);
+    if (ya) { if (!confirm('Tu Excel ya tiene la hoja ' + hoja + '. ¿Reemplazarla? Las demás quedan como están.')) return; wb.removeWorksheet(ya.id); }
+  }
+  const ws = wb.addWorksheet(hoja, { pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  if (AN.libro) wb.views = [{ activeTab: wb.worksheets.indexOf(ws), firstSheet: 0, visibility: 'visible', x: 0, y: 0, width: 20000, height: 12000 }];
   ws.columns = [15, 16, 42, 60, 18, 18, 18, 11, 26, 55].map(width => ({ width }));
   const F = o => Object.assign({ name: 'Arial', size: 10 }, o), linea = { style: 'thin' }, borde = { top: linea, left: linea, bottom: linea, right: linea };
   const titulo = (n, t, size) => { ws.mergeCells('A' + n + ':J' + n); const c = ws.getCell('A' + n); c.value = t; c.font = F({ size, bold: true }); c.alignment = { horizontal: 'center' }; };
@@ -757,32 +765,34 @@ async function anExcel() {
   const total = X.abiertos.reduce((a, r) => a + r.saldo, 0) + X.contra.reduce((a, r) => a + r.saldo, 0);
   ws.getCell('C' + n).value = 'TOTAL CTA ' + AN.ctaVista; ws.getCell('G' + n).value = totales.length ? { formula: totales.join('+'), result: total } : 0; ws.getCell('G' + n).numFmt = '#,##0;-#,##0'; ws.getCell('C' + n).font = ws.getCell('G' + n).font = F({ size: 12, bold: true });
   ws.getCell('F' + (n + 3)).value = 'ELABORADO POR:'; ws.getCell('F' + (n + 4)).value = 'CONCILIADO:';
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()])); a.download = AN.ctaVista + '_Anticipos_' + AN_MES[m] + '_' + y + '.xlsx'; a.click();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()])); a.download = AN.libro ? AN.libro.archivo.replace(/\.xls[xm]$/i, '') + '_con_' + hoja + '.xlsx' : AN.ctaVista + '_Anticipos_' + hoja + '.xlsx'; a.click();
 }
-// Trae Responsable y Nota del Excel que se venía llevando a mano (última hoja visible)
-function anPlantilla(inp) {
+// El libro que ya se venía llevando: sus hojas quedan como están y al descargar solo se agrega el mes del corte
+function anLibro(inp) {
   const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return; const rd = new FileReader();
-  rd.onload = async e => {
+  rd.onload = e => {
     try {
-      const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' }), vis = wb.SheetNames.filter((n, i) => !(((wb.Workbook || {}).Sheets || [])[i] || {}).Hidden), hoja = vis[vis.length - 1];
-      const A = XLSX.utils.sheet_to_json(wb.Sheets[hoja], { header: 1, defval: '', raw: true }), nits = {}, docs = {};
-      A.forEach(r => { const nit = String(r[1]).trim(), resp = String(r[8]).trim(), nota = String(r[9]).trim(); if (!/^\d{5,}$/.test(nit)) return; if (resp) nits[nit] = resp; const m = String(r[3]).match(/\b([A-Z]{2,3})-0*(\d+)/); if (m && (resp || nota)) docs[nit + '|' + m[1] + '-' + m[2].padStart(8, '0') + '|' + Math.round(+r[4] || 0)] = { responsable: resp, nota }; });
-      const l = Object.entries(nits).map(([nit, responsable]) => ({ clave: 'NIT|' + nit, responsable, nota: '' }));
-      const xx = AN.filas ? anX() : null; (xx ? xx.abiertos : []).forEach(r => { const x = docs[[r.nit, r.doc.replace(/-\d\d$/, ''), Math.round(r.val)].join('|')]; if (x) l.push({ clave: anClave(r), responsable: x.responsable, nota: x.nota }); });
-      if (!l.length) throw new Error('No encontré responsables en la hoja ' + hoja + '.');
-      if (confirm('Hoja ' + hoja + ': ' + l.length + ' responsables/notas. ¿Guardarlos?')) await anGuardar(l);
+      const buf = e.target.result, wb = XLSX.read(new Uint8Array(buf), { type: 'array' }), meses = wb.SheetNames.filter((n, i) => !(((wb.Workbook || {}).Sheets || [])[i] || {}).Hidden);
+      const hoja = meses[meses.length - 1], docs = {}, nits = {};
+      XLSX.utils.sheet_to_json(wb.Sheets[hoja], { header: 1, defval: '', raw: true }).forEach(r => {
+        const nit = String(r[1]).trim(), responsable = String(r[8]).trim(), nota = String(r[9]).trim(); if (!/^\d{5,}$/.test(nit)) return;
+        if (responsable) nits[nit] = responsable;
+        const m = String(r[3]).match(/\b([A-Z]{2,3})-0*(\d+)/); if (m) docs[nit + '|' + m[1] + '-' + m[2].padStart(8, '0') + '|' + Math.round(+r[4] || 0)] = { responsable, nota };
+      });
+      AN.libro = { archivo: f.name, buf, meses, hoja, docs, nits };
     } catch (x) { alert('No pude leer el Excel: ' + x.message); }
+    pintar();
   };
   rd.readAsArrayBuffer(f);
 }
 function anHtml() {
   if (!AN.hasta) AN.hasta = mesAnterior();
-  let h = '<div class="card"><h2>🧾 Anticipos pendientes de legalizar</h2><div class="bar"><label>Cuenta <select onchange="AN.cta=this.value">' + Object.entries(AN_CTAS).map(([c, t]) => '<option value="' + c + '"' + (AN.cta === c ? ' selected' : '') + '>' + c + ' · ' + t + '</option>').join('') + '</select></label><label>Desde <input type="month" value="' + AN.desde + '" onchange="AN.desde=this.value"></label><label>Corte (mes cerrado) <input type="month" value="' + AN.hasta + '" onchange="AN.hasta=this.value"></label><button class="btn" onclick="anConsultar()"' + (AN.ocupado ? ' disabled' : '') + '>🔄 Consultar en Siesa</button></div><div class="bar"><label>📥 <b>O sube el auxiliar descargado de Siesa</b> (tal como sale; cruza por documento) <input type="file" accept=".xls,.xlsx,.xlsb" onchange="anSubirSiesa(this)"></label></div>';
+  let h = '<div class="card"><h2>🧾 Anticipos pendientes de legalizar</h2><div class="bar"><label>Cuenta <select onchange="AN.cta=this.value">' + Object.entries(AN_CTAS).map(([c, t]) => '<option value="' + c + '"' + (AN.cta === c ? ' selected' : '') + '>' + c + ' · ' + t + '</option>').join('') + '</select></label><label>Desde <input type="month" value="' + AN.desde + '" onchange="AN.desde=this.value"></label><label>Corte (mes cerrado) <input type="month" value="' + AN.hasta + '" onchange="AN.hasta=this.value"></label><button class="btn" onclick="anConsultar()"' + (AN.ocupado ? ' disabled' : '') + '>🔄 Consultar en Siesa</button></div><div class="bar"><label>📥 <b>O sube el auxiliar descargado de Siesa</b> (tal como sale; cruza por documento) <input type="file" accept=".xls,.xlsx,.xlsb" onchange="anSubirSiesa(this)"></label></div><div class="bar"><label>📚 <b>Tu Excel con los meses anteriores</b> (quedan como están; se agrega solo el mes del corte) <input type="file" accept=".xlsx" onchange="anLibro(this)"></label>' + (AN.libro ? '<span class="n">✔ ' + esc(AN.libro.archivo) + ' · último mes: ' + esc(AN.libro.hoja) + '</span>' : '') + '</div>';
   if (AN.msg) h += '<div class="inf">' + esc(AN.msg) + '</div>';
   if (!AN.filas) return h + '</div>';
   const X = anX(), todo = X.abiertos.concat(X.contra), fin = anFin(), neto = todo.reduce((a, r) => a + r.saldo, 0); AN.vista = todo;
   h += '<div class="inf">' + X.abiertos.length + ' anticipos vivos por ' + fm(X.abiertos.reduce((a, r) => a + r.saldo, 0)) + (X.contra.length ? ' · ' + X.contra.length + ' créditos sin cruzar por ' + fm(X.contra.reduce((a, r) => a - r.saldo, 0)) : '') + ' · saldo neto: ' + fm(neto) + (AN.res ? ' · saldo final de Siesa (sin exterior): ' + fm(X.saldoSiesa) + (Math.abs(neto - X.saldoSiesa) < 5 ? ' ✔ cuadra' : ' ⚠ no cuadra') : '. Compáralo con el auxiliar de Siesa.') + '</div>';
-  h += '<div class="bar"><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button><label>Traer responsables y notas del Excel anterior <input type="file" accept=".xlsx,.xlsm" onchange="anPlantilla(this)"></label></div>';
+  h += '<div class="bar"><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button></div>';
   h += '<div class="tw" style="max-height:65vh;overflow:auto"><table><tr><th class="l">Fecha</th><th class="l">NIT · Beneficiario</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th></tr>';
   let cta = '';
   todo.forEach((r, i) => {
