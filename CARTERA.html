@@ -2277,9 +2277,24 @@ function cliElegir(nit) {
   const c = EXT.cidx.get(String(nit)); if (!c) return;
   $('fNit').value = c.nit; $('fCli').value = c.nombre; $('fEj').value = c.ej; $('fCan').value = c.canal; $('fLista').style.display = 'none';
   if (!$('fRef').value) $('fRef').value = c.nit;
+  if (!c.ej || !c.canal) cliDatos(c.nit).then(x => { if (x && $('fNit') && $('fNit').value === c.nit) { if (!$('fEj').value) $('fEj').value = x.ej; if (!$('fCan').value) $('fCan').value = x.canal; } });
   cliEnSiesa(c.nit).then(r => { const m = $('fCliMsg'); if (m && r.ok && !(r.existe && r.esCliente)) m.innerHTML = '<span style="color:#b91c1c;font-weight:700">⚠ Este NIT ' + (r.existe ? 'existe en Siesa pero NO como cliente' : 'NO existe en Siesa') + '. Créalo / actívalo en Siesa antes de guardar el movimiento.</span>'; });
 }
 const ejCod = v => { const k = nz(v || ''); if (!k) return ''; const h = Object.keys(EJ_MAP).find(c => nz(EJ_MAP[c]) === k); return h || String(v).trim(); };
+/* Ejecutivo, canal y nombre de un NIT: primero la base de clientes; si no trae ejecutivo, el vendedor del cliente en Siesa */
+async function cliDatos(nit) {
+  const d = String(nit || '').replace(/\D/g, ''); if (!d) return null;
+  const c = EXT.cidx && (EXT.cidx.get(d) || (d.length === 10 && /^[89]/.test(d) ? EXT.cidx.get(d.slice(0, 9)) : null));
+  let ej = c ? c.ej : '', canal = c ? c.canal : '', nombre = c ? c.nombre : '', n = c ? c.nit : d;
+  if (!ej || !canal || !nombre) { try { const r = (await cliSiesa([d]))[d]; if (r) { n = r.nit || n; nombre = nombre || r.nombre; ej = ej || r.ejecutivo || ejCod(r.vendedor); canal = canal || r.canal || ''; } } catch (e) { } }
+  return { nit: n, nombre, ej: ej || '', canal: canal || '' };
+}
+/* Con el RC de Siesa se completan NIT, cliente, ejecutivo y canal (solo lo que esté vacío) */
+async function rcCompletar(s) {
+  if (!s || !s.nit) return; const c = await cliDatos(s.nit); if (!c) return;
+  const poner = (id, v) => { const e = $(id); if (e && !String(e.value).trim() && v) e.value = v; };
+  poner('fNit', c.nit || s.nit); poner('fCli', c.nombre || s.cliente); poner('fEj', c.ej); poner('fCan', c.canal); poner('fRef', c.nit || s.nit);
+}
 async function cliSiesa(nits) {
   const L = [...new Set(nits.filter(Boolean))]; if (!L.length) return {};
   const j = await extApi({ accion: 'cliente_siesa', nits: L }); return j && j.ok ? j.clientes || {} : {};
@@ -2354,6 +2369,7 @@ async function extGuardar(id) {
     if (sv.ok && !(sv.existe && sv.esCliente)) { alert('⛔ No se guardó: el NIT ' + fila.nit + (sv.existe ? ' (' + sv.c.nombre + ') existe en Siesa pero NO como cliente.' : ' NO existe en Siesa.') + '\n\nCréalo / actívalo en Siesa (Terceros → pestaña Cliente) o verifica el NIT, y vuelve a guardar.'); return; }
     if (!sv.ok && !confirm('No pude verificar el cliente en Siesa. ¿Guardar de todos modos?')) return;
   }
+  if (!String(fila.ejecutivo || '').trim() && (fila.nit || fila.ref_cliente)) { const x = await cliDatos(fila.nit || fila.ref_cliente); if (x) { fila.ejecutivo = x.ej; if (!fila.canal) fila.canal = x.canal; if (!fila.nit) fila.nit = x.nit; if (!fila.cliente) fila.cliente = x.nombre; } }
   const j = await extApi({ accion: 'guardar', fila });
   if (!j || !j.ok) { alert((j && j.error) || 'No se pudo guardar'); return; }
   extCerrar(); await extRefrescar();
@@ -2397,7 +2413,7 @@ async function rcInfo() {
   if (s.fuera) b.innerHTML = '<span style="color:#64748b">RC anterior a ' + esc(j.desde) + ': no se puede verificar.</span>';
   else if (!s.existe) b.innerHTML = '<b style="color:#b91c1c">⛔ Este RC NO está registrado en Siesa. No se podrá guardar.</b>';
   else if (s.anulado) b.innerHTML = '<b style="color:#b91c1c">⛔ Este RC está ANULADO en Siesa. No se podrá guardar.</b>';
-  else b.innerHTML = '<b style="color:#15803d">✔ En Siesa:</b> ' + esc(s.cliente) + ' · ' + fm2(s.valor) + ' · ' + esc(s.fecha);
+  else { b.innerHTML = '<b style="color:#15803d">✔ En Siesa:</b> ' + esc(s.cliente) + ' · ' + fm2(s.valor) + ' · ' + esc(s.fecha); rcCompletar(s); }
 }
 /* ---- validar RC: todo RC puesto en el extracto debe existir (y no estar anulado) en Siesa ---- */
 const VAL_COLS = [
@@ -2499,6 +2515,7 @@ function extExcel() {
     const R = [], bad = []; for (const f of i.files) { try { const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true }), r = extExcelLeer(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null })); if (r) { r.archivo = f.name; R.push(r); } else bad.push(f.name); } catch (e) { bad.push(f.name); } }
     if (!R.length) { alert('No reconocí el formato del archivo (Bancolombia, Occidente, Davivienda o Bogotá).'); return; }
     await extClientes(); R.forEach(r => r.filas.forEach(f => { const cl = f.ref_cliente && EXT.cidx.get(f.ref_cliente); if (cl) { f.nit = cl.nit; f.cliente = cl.nombre; f.ejecutivo = cl.ej; f.canal = cl.canal; } }));
+    for (const f of R.flatMap(r => r.filas)) if (f.nit && !f.ejecutivo) { const x = await cliDatos(f.nit); if (x && x.ej) { f.ejecutivo = x.ej; f.canal = f.canal || x.canal; } }
     const faltan = []; R.forEach(r => r.filas.forEach(f => { if (f.ref_cliente && !f.cliente) faltan.push(f.ref_cliente); }));
     try { const S = await cliSiesa(faltan); R.forEach(r => r.filas.forEach(f => { const c = !f.cliente && S[f.ref_cliente]; if (c) { f.nit = c.nit; f.cliente = c.nombre; f.ejecutivo = c.ejecutivo || ejCod(c.vendedor); f.canal = c.canal || ''; } })); } catch (e) { }
     // quita lo que ya está cargado (mismo banco, fecha, descripción y monto); las repetidas legítimas del mismo día se cuentan una por una
