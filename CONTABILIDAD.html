@@ -650,7 +650,8 @@ function anMovMes(nits, mes) {
   return '<div class="inf">📒 <b>Movimiento de ' + AN_MES[+mes.slice(5) - 1] + ' ' + mes.slice(0, 4) + '</b> (' + (nits.length === 1 ? 'este tercero' : nits.length + ' terceros') + '): saldo al cierre del mes anterior <b>' + fm(ini) + '</b> + pagos y otros débitos <b>' + fm(td) + '</b> (' + esc(ls(db)) + ') − legalizaciones y otros créditos <b>' + fm(tc) + '</b> (' + esc(ls(cr)) + ') = saldo al cierre <b>' + fm(ini + td - tc) + '</b></div>';
 }
 // Revisada = tiene nota guardada en el portal (o escrita sin guardar); las notas que solo vienen del libro de Excel NO cuentan
-function anRev(r) { const k = anClave(r), g = Object.assign({}, (AN.notas || {})[k], AN.pend[k]); return !!String(g.nota || '').trim(); }
+function anRev(r) { const k = anClave(r), g = Object.assign({}, (AN.notas || {})[k], AN.pend[k]); return !!String(g.nota || '').trim() || ((AN.notas || {})['REV|' + k] || {}).nota === '1'; }
+async function anRevSet(r) { const clave = 'REV|' + anClave(r); if (((AN.notas || {})[clave] || {}).nota === '1') return; try { const d = await api('contabilidad-anticipos', {}, { notas: [{ clave, responsable: '', nota: '1' }] }); if (d.ok) { AN.notas = AN.notas || {}; AN.notas[clave] = { clave, responsable: '', nota: '1' }; } } catch (e) { } }
 function anInfo(r) {
   const g = Object.assign({}, (AN.notas || {})[anClave(r)], AN.pend[anClave(r)]), B = AN.libro || { docs: {}, nits: {} };
   const b = B.docs[[r.nit, r.doc.replace(/-\d\d$/, ''), Math.round(r.val)].join('|')] || {};
@@ -737,6 +738,7 @@ async function anPonerNota(clave, nota) {
 function anNum(v) { const t = String(v).trim(); if (t === '') return null; const n = parseInt(t.replace(/[^\d-]/g, ''), 10); return isNaN(n) ? null : n; }
 async function anEd(i, campo, v) {
   const r = AN.vista[i], n = anNum(v), k = r.man ? r.k0 : 'OV|' + r.k0;
+  if (n != null) await anRevSet(r); // lo que se edita queda revisado
   if (n != null && !anAlr(r)) await anAlrSet(r, true); // lo que se ajusta aquí queda marcado para acordarse de corregirlo en Siesa
   if (r.man) { const m = anJ(k) || {}; if (n == null) return pintar(); m[campo] = n; await anPonerNota(k, JSON.stringify(m)); return; }
   const o = anJ(k) || {}; if (n == null) delete o[campo]; else o[campo] = n; await anPonerNota(k, Object.keys(o).length ? JSON.stringify(o) : '');
@@ -790,7 +792,7 @@ async function anRestaurar() {
   pintar();
 }
 function anListas() {
-  const guard = Object.values(AN.notas || {}), L = AN.libro || { docs: {}, nits: {} }, unicos = l => [...new Set(l.map(x => String(x || '').trim()).filter(Boolean))].sort();
+  const guard = Object.values(AN.notas || {}).filter(x => !/^(ALR|REV)\|/.test(x.clave || '')), L = AN.libro || { docs: {}, nits: {} }, unicos = l => [...new Set(l.map(x => String(x || '').trim()).filter(Boolean))].sort();
   const resp = unicos((AN.emp || []).concat(guard.map(x => x.responsable), Object.values(L.nits)));
   const notas = unicos(guard.concat(Object.values(AN.pend), Object.values(L.docs)).map(x => x.nota));
   return '<datalist id="anResp">' + resp.map(x => '<option value="' + esc(x) + '"></option>').join('') + '</datalist><datalist id="anNotas">' + notas.map(x => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>';
@@ -859,10 +861,10 @@ function anVerHtml() {
 }
 async function anNota(i, campo, v) {
   const r = AN.vista[i], k = anClave(r), x = Object.assign(anInfo(r), { [campo]: v.trim() }); AN.pend[k] = x;
-  const l = [{ clave: k, responsable: x.responsable, nota: x.nota }]; if (x.responsable) l.push({ clave: 'NIT|' + r.nit, responsable: x.responsable, nota: '' });
+  const l = [{ clave: k, responsable: x.responsable, nota: x.nota }]; if (x.responsable) l.push({ clave: 'NIT|' + r.nit, responsable: x.responsable, nota: '' }); if (v.trim() && ((AN.notas || {})['REV|' + k] || {}).nota !== '1') l.push({ clave: 'REV|' + k, responsable: '', nota: '1' });
   const b = $('anGuardar');
   const dl = $(campo === 'nota' ? 'anNotas' : 'anResp'); if (v.trim() && dl && ![...dl.options].some(o => o.value === v.trim())) dl.appendChild(new Option('', v.trim()));
-  try { const d = await api('contabilidad-anticipos', {}, { notas: l }); if (!d.ok) throw new Error(d.error); AN.notas = AN.notas || {}; l.forEach(y => { AN.notas[y.clave] = y; }); delete AN.pend[k]; if (b) b.textContent = '✔ Guardado'; const tr = document.querySelector('#xg_an tr[data-i="' + i + '"]'); if (tr) tr.style.background = String(x.nota || '').trim() ? '#dcfce7' : ''; }
+  try { const d = await api('contabilidad-anticipos', {}, { notas: l }); if (!d.ok) throw new Error(d.error); AN.notas = AN.notas || {}; l.forEach(y => { AN.notas[y.clave] = y; }); delete AN.pend[k]; if (b) b.textContent = '✔ Guardado'; const tr = document.querySelector('#xg_an tr[data-i="' + i + '"]'); if (tr) tr.style.background = anRev(r) ? '#dcfce7' : ''; }
   catch (e) { if (b) b.textContent = '⚠ Sin guardar: reintentar (' + Object.keys(AN.pend).length + ')'; }
 }
 async function anGuardar(extra) {
@@ -1033,6 +1035,11 @@ async function anAlrSet(r, on) {
 async function anAlerta(i, on) { await anAlrSet(AN.vista[i], on); anPaint(); }
 function anSoloPend() { const g = XG.an; if (!g) return; if (g.f.rev) delete g.f.rev; else g.f.rev = { sel: new Set(['No']) }; anPaint(); }
 function anSoloAlr() { const g = XG.an; if (!g) return; if (g.f.alr) delete g.f.alr; else g.f.alr = { sel: new Set(['Sí']) }; anPaint(); }
+async function anActualizar() {
+  try { const n = await api('contabilidad-anticipos', { accion: 'notas' }); const pend = AN.pend || {}; AN.notas = {}; (n.notas || []).forEach(x => { AN.notas[x.clave] = x; }); AN.pend = pend; AN.msg = '🔄 Cambios actualizados ' + new Date().toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }); }
+  catch (e) { alert('No se pudo actualizar: ' + e.message); return; }
+  pintar();
+}
 function anDet(i) { const r = (AN.vista || [])[i]; if (!r) return; AN.det = AN.det || {}; const k = anClave(r); AN.det[k] = !AN.det[k]; anPaint(); }
 function anDetFila(r, n) {
   if (r.leg || !(AN.det && AN.det[anClave(r)])) return '';
@@ -1098,7 +1105,7 @@ function anHtml() {
   const ters = [...new Map(todo.map(r => [r.nit, r.nom])).entries()].sort((a, b) => a[1].localeCompare(b[1])); if (AN.ter && !ters.some(t => t[0] === AN.ter)) AN.ter = '';
   const nDel = Object.keys(AN.notas || {}).filter(k => k.startsWith('DEL|') && AN.notas[k].nota === '1').length;
   h += '<div class="inf">' + X.abiertos.length + ' anticipos vivos por ' + fm(X.abiertos.reduce((a, r) => a + r.saldo, 0)) + (X.contra.length ? ' · ' + X.contra.length + ' créditos sin cruzar por ' + fm(X.contra.reduce((a, r) => a - r.saldo, 0)) : '') + ' · saldo neto: ' + fm(neto) + (AN.res ? ' · saldo final de Siesa (sin exterior): ' + fm(X.saldoSiesa) + (X.ajustes ? ' · con ajustes hechos a mano' : Math.abs(neto - X.saldoSiesa) < 5 ? ' ✔ cuadra' : ' ⚠ no cuadra') : '. Compáralo con el auxiliar de Siesa.') + '</div>';
-  h += '<div class="bar"><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button><label>🔍 Tercero o NIT <input list="anTers" value="' + esc(AN.q || '') + '" placeholder="Escribe el nombre o NIT…" style="width:260px" onchange="AN.q=this.value;pintar()"></label><datalist id="anTers">' + ters.map(t => '<option value="' + esc(t[1]) + '">' + esc(t[0]) + '</option>').join('') + '</datalist><label>Hasta el mes <select onchange="AN.mesF=this.value;pintar()"><option value="">Todos</option>' + meses.map(m => '<option value="' + m + '"' + (AN.mesF === m ? ' selected' : '') + '>' + nm(m) + '</option>').join('') + '</select></label><label><input type="checkbox" ' + (AN.solo ? 'checked' : '') + ' onchange="AN.solo=this.checked;pintar()"> Solo ese mes</label><button class="btn g" onclick="AN.todo=true;AN.abr={};pintar()">▾ Desplegar todos</button><button class="btn g" onclick="AN.todo=false;AN.abr={};pintar()">▸ Contraer todos</button><button class="btn g" onclick="AN.agregar=!AN.agregar;pintar()">➕ Agregar línea</button>' + (nDel ? '<button class="btn g" onclick="anRestDel()">↩ Restaurar eliminados (' + nDel + ')</button>' : '') + '</div>';
+  h += '<div class="bar"><button class="btn" onclick="anActualizar()" title="Trae los cambios que otras personas hicieron (notas, revisadas, alertas) sin volver a consultar Siesa">🔄 Actualizar cambios</button><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button><label>🔍 Tercero o NIT <input list="anTers" value="' + esc(AN.q || '') + '" placeholder="Escribe el nombre o NIT…" style="width:260px" onchange="AN.q=this.value;pintar()"></label><datalist id="anTers">' + ters.map(t => '<option value="' + esc(t[1]) + '">' + esc(t[0]) + '</option>').join('') + '</datalist><label>Hasta el mes <select onchange="AN.mesF=this.value;pintar()"><option value="">Todos</option>' + meses.map(m => '<option value="' + m + '"' + (AN.mesF === m ? ' selected' : '') + '>' + nm(m) + '</option>').join('') + '</select></label><label><input type="checkbox" ' + (AN.solo ? 'checked' : '') + ' onchange="AN.solo=this.checked;pintar()"> Solo ese mes</label><button class="btn g" onclick="AN.todo=true;AN.abr={};pintar()">▾ Desplegar todos</button><button class="btn g" onclick="AN.todo=false;AN.abr={};pintar()">▸ Contraer todos</button><button class="btn g" onclick="AN.agregar=!AN.agregar;pintar()">➕ Agregar línea</button>' + (nDel ? '<button class="btn g" onclick="anRestDel()">↩ Restaurar eliminados (' + nDel + ')</button>' : '') + '</div>';
   if (AN.agregar) h += '<div class="bar" style="flex-wrap:wrap"><label>Cuenta <input id="anNcta" value="' + esc(AN.cta) + '" style="width:110px" list="anCtas"></label><datalist id="anCtas">' + [...new Set(todo.map(r => r.cta))].map(c => '<option value="' + c + '">').join('') + '</datalist><label>Fecha <input id="anNfec" type="date" value="' + fin + '"></label><label>NIT <input id="anNnit" style="width:110px"></label><label>Tercero <input id="anNnom" style="width:220px"></label><label>Concepto <input id="anNdet" style="width:240px"></label><label>Valor <input id="anNval" style="width:110px"></label><label>Legalizado <input id="anNab" style="width:110px" value="0"></label><button class="btn" onclick="anAdd()">Agregar</button></div>';
   h += '<div class="inf">Mostrando ' + vis.length + ' de ' + todo.length + ' líneas · saldo ' + fm(vis.reduce((a, r) => a + r.saldo, 0)) + (AN.mesF || AN.ter || q ? ' · filtro activo' : '') + (AN.mesF && !AN.solo ? ' · incluye los anticipos de meses anteriores con el saldo que tenían a fin de ese mes' : '') + '. Lo que cambies o agregues aquí queda guardado y no se pierde al volver a consultar a Siesa; el Excel descargado lo incluye. Saldo = valor − legalizado.</div>';
   if (AN.mesF && AN.res && vis.length) h += anMovMes([...new Set(vis.map(r => r.nit))], AN.mesF);
