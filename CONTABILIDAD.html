@@ -858,7 +858,7 @@ async function anNota(i, campo, v) {
   const l = [{ clave: k, responsable: x.responsable, nota: x.nota }]; if (x.responsable) l.push({ clave: 'NIT|' + r.nit, responsable: x.responsable, nota: '' });
   const b = $('anGuardar');
   const dl = $(campo === 'nota' ? 'anNotas' : 'anResp'); if (v.trim() && dl && ![...dl.options].some(o => o.value === v.trim())) dl.appendChild(new Option('', v.trim()));
-  try { const d = await api('contabilidad-anticipos', {}, { notas: l }); if (!d.ok) throw new Error(d.error); AN.notas = AN.notas || {}; l.forEach(y => { AN.notas[y.clave] = y; }); delete AN.pend[k]; if (b) b.textContent = '✔ Guardado'; }
+  try { const d = await api('contabilidad-anticipos', {}, { notas: l }); if (!d.ok) throw new Error(d.error); AN.notas = AN.notas || {}; l.forEach(y => { AN.notas[y.clave] = y; }); delete AN.pend[k]; if (b) b.textContent = '✔ Guardado'; const tr = document.querySelector('#xg_an tr[data-i="' + i + '"]'); if (tr) tr.style.background = String(x.nota || '').trim() ? '#dcfce7' : ''; }
   catch (e) { if (b) b.textContent = '⚠ Sin guardar: reintentar (' + Object.keys(AN.pend).length + ')'; }
 }
 async function anGuardar(extra) {
@@ -1018,7 +1018,46 @@ function anLibro(inp) {
   };
   rd.readAsArrayBuffer(f);
 }
-function anTog(i) { const k = AN.ks[i]; if (k == null) return; const ab = AN.abr[k] !== undefined ? AN.abr[k] : AN.todo != null ? AN.todo : AN.ks.length === 1; AN.abr[k] = !ab; pintar(); }
+function anTog(i) { const k = AN.ks[i]; if (k == null) return; const ab = AN.abr[k] !== undefined ? AN.abr[k] : AN.todo != null ? AN.todo : AN.ks.length === 1; AN.abr[k] = !ab; anPaint(); }
+function anPaint() {
+  const C = AN._c; if (!C || !$('xg_an')) return; const fin = C.fin;
+  const inp = (r, c, v, ov) => '<input style="width:105px;text-align:right' + (ov ? ';background:#fef9c3' : '') + '" value="' + Math.round(v) + '" onchange="anEd(' + r._i + ',\'' + c + '\',this.value)">';
+  const cols = [
+    { k: 'fecha', t: 'Fecha', v: r => r.fecha, date: true, h: r => anF(r.fecha) + (r.man ? ' ✋' : '') },
+    { k: 'nit', t: 'NIT', v: r => r.nit }, { k: 'nom', t: 'Tercero', v: r => r.nom, wrap: true },
+    { k: 'tipo', t: 'Tipo doc.', v: r => anTipo(r) }, { k: 'doc', t: 'Documento', v: r => r.docOrig || r.doc },
+    { k: 'det', t: 'Concepto', v: r => r.det, wrap: true },
+    { k: 'val', t: 'Valor anticipo', v: r => Math.round(r.val), num: true, sum: true, h: r => inp(r, 'val', r.val, r.ov) },
+    { k: 'abono', t: 'Legalizado', v: r => Math.round(r.abono), num: true, sum: true, h: r => inp(r, 'abono', r.abono, r.ov) },
+    { k: 'saldo', t: 'Saldo', v: r => Math.round(r.saldo), num: true, sum: true, h: r => '<b>' + fm(r.saldo) + '</b>' },
+    { k: 'dias', t: 'Días', v: r => Math.round((new Date(fin) - new Date(r.fecha)) / 864e5), num: true },
+    { k: 'resp', t: 'Responsable', v: r => anInfo(r).responsable || '', h: r => '<input list="anResp" placeholder="Buscar…" style="width:180px" value="' + esc(anInfo(r).responsable) + '" onchange="anNota(' + r._i + ',\'responsable\',this.value)">' },
+    { k: 'rev', t: 'Revisada', v: r => String(anInfo(r).nota || '').trim() ? 'Sí' : 'No', h: r => String(anInfo(r).nota || '').trim() ? '✅' : '' },
+    { k: 'nota', t: 'Nota', v: r => anInfo(r).nota || '', h: r => '<input list="anNotas" style="width:260px" value="' + esc(anInfo(r).nota) + '" onchange="anNota(' + r._i + ',\'nota\',this.value)"> <button class="btn g" title="Eliminar esta línea" onclick="anDel(' + r._i + ')">🗑</button>' }
+  ];
+  const cuerpo = (V, cs) => {
+    const kt = r => (r.val ? '' : 'c') + r.cta + '|' + r.nit, ct = r => (r.val ? '' : 'Créditos sin cruzar · ') + r.cta + ' · ' + r.nomCta, n = cs.length;
+    const abierto = k => AN.abr[k] !== undefined ? AN.abr[k] : AN.todo != null ? AN.todo : C.nTer === 1;
+    const td = (c, r) => '<td style="text-align:' + (c.num ? 'right' : 'left') + (c.wrap ? ';white-space:normal;min-width:150px;max-width:280px;overflow-wrap:anywhere' : '') + '">' + (c.h ? c.h(r) : esc(xgV(c, r))) + '</td>';
+    const rev = r => !!String(anInfo(r).nota || '').trim(), fila = (r, cs) => '<tr data-i="' + r._i + '"' + (rev(r) ? ' style="background:#dcfce7"' : '') + '>' + cs.map(c => td(c, r)).join('') + '</tr>';
+    AN.abr = AN.abr || {}; AN.ks = []; const ord = [];
+    let h = '';
+    if (AN.agr === false) { V.forEach(r => { r._i = ord.length; ord.push(r); h += fila(r, cs); }); AN.vista = ord; return h; }
+    const gc = new Map(); V.forEach(r => { const a = ct(r); if (!gc.has(a)) gc.set(a, new Map()); const m = gc.get(a), k = kt(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); });
+    const sm = (L, f) => L.reduce((a, r) => a + f(r), 0);
+    gc.forEach((m, t) => {
+      h += '<tr class="tot"><td colspan="' + n + '" class="l">' + esc(t) + '</td></tr>';
+      m.forEach((L, k) => {
+        const ab = abierto(k); AN.ks.push(k);
+        const nr = L.filter(rev).length;
+        h += '<tr style="background:' + (nr === L.length ? '#bbf7d0' : '#f1f5f9') + ';font-weight:700;cursor:pointer" title="Clic para ' + (ab ? 'contraer' : 'desplegar') + '" onclick="anTog(' + (AN.ks.length - 1) + ')"><td colspan="' + n + '" class="l" style="white-space:normal">' + (ab ? '▾' : '▸') + ' ' + esc(L[0].nit) + ' · ' + esc(L[0].nom) + ' · ' + L.length + ' líneas · ' + (nr === L.length ? '✅ revisado' : '✔ ' + nr + '/' + L.length + ' revisadas') + ' · Valor ' + fm(sm(L, r => r.val)) + ' · Legalizado ' + fm(sm(L, r => r.abono)) + ' · Saldo <b>' + fm(sm(L, r => r.saldo)) + '</b></td></tr>';
+        if (ab) L.forEach(r => { r._i = ord.length; ord.push(r); h += fila(r, cs); });
+      });
+    });
+    AN.vista = ord; return h;
+  };
+  xgInit('an', cols, { rows: C.vis, nombre: 'Anticipos_vista', limit: 1e6, cuerpo }); xgPaint('an');
+}
 function anHtml() {
   if (!AN.hasta) AN.hasta = mesAnterior();
   anRestaurar();
@@ -1040,21 +1079,9 @@ function anHtml() {
   if (AN.agregar) h += '<div class="bar" style="flex-wrap:wrap"><label>Cuenta <input id="anNcta" value="' + esc(AN.cta) + '" style="width:110px" list="anCtas"></label><datalist id="anCtas">' + [...new Set(todo.map(r => r.cta))].map(c => '<option value="' + c + '">').join('') + '</datalist><label>Fecha <input id="anNfec" type="date" value="' + fin + '"></label><label>NIT <input id="anNnit" style="width:110px"></label><label>Tercero <input id="anNnom" style="width:220px"></label><label>Concepto <input id="anNdet" style="width:240px"></label><label>Valor <input id="anNval" style="width:110px"></label><label>Legalizado <input id="anNab" style="width:110px" value="0"></label><button class="btn" onclick="anAdd()">Agregar</button></div>';
   h += '<div class="inf">Mostrando ' + vis.length + ' de ' + todo.length + ' líneas · saldo ' + fm(vis.reduce((a, r) => a + r.saldo, 0)) + (AN.mesF || AN.ter || q ? ' · filtro activo' : '') + (AN.mesF && !AN.solo ? ' · incluye los anticipos de meses anteriores con el saldo que tenían a fin de ese mes' : '') + '. Lo que cambies o agregues aquí queda guardado y no se pierde al volver a consultar a Siesa; el Excel descargado lo incluye. Saldo = valor − legalizado.</div>';
   if (AN.mesF && AN.res && vis.length) h += anMovMes([...new Set(vis.map(r => r.nit))], AN.mesF);
-  h += anListas() + '<div class="tw" style="max-height:65vh;overflow:auto"><style>.anT td{white-space:nowrap}.anT td.l{white-space:normal}.anT td.f{white-space:nowrap}.anT td.s{min-width:120px}</style><table class="anT"><tr><th class="l">Fecha</th><th class="l">NIT</th><th class="l">Tercero</th><th class="l">Tipo doc.</th><th class="l">Documento</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th><th></th></tr>';
-  let cta = '', mes = '', ter = '', abre = true; AN.ks = []; AN.abr = AN.abr || {};
-  const nTer = new Set(vis.map(kt0 => (kt0.val ? '' : 'c') + kt0.cta + '|' + kt0.nit)).size, abierto = k => AN.abr[k] !== undefined ? AN.abr[k] : AN.todo != null ? AN.todo : nTer === 1;
-  const kt = r => (r.val ? '' : 'c') + r.cta + '|' + r.nit, suma = (k, f) => vis.filter(r => kt(r) === k).reduce((a, r) => a + f(r), 0);
-  const inp = (i, c, v, ov) => '<input style="width:105px;text-align:right' + (ov ? ';background:#fef9c3' : '') + '" value="' + Math.round(v) + '" onchange="anEd(' + i + ',\'' + c + '\',this.value)">';
-  vis.forEach((r, i) => {
-    const g = anInfo(r), t = (r.val ? '' : 'Créditos sin cruzar · ') + r.cta + ' · ' + r.nomCta, m = r.fecha.slice(0, 7);
-    if (t !== cta) { cta = t; mes = ''; ter = ''; h += '<tr class="tot"><td colspan="13" class="l">' + esc(t) + '</td></tr>'; }
-    if (false && m !== mes) { mes = m; ter = ''; const L = vis.filter(x => (x.val ? '' : 'c') + x.cta === (r.val ? '' : 'c') + r.cta && x.fecha.slice(0, 7) === m); h += '<tr style="background:#dbeafe;font-weight:700"><td colspan="8" class="l">📅 ' + nm(m) + ' · ' + L.length + ' líneas</td><td>' + fm(L.reduce((a, x) => a + x.saldo, 0)) + '</td><td colspan="4"></td></tr>'; }
-    if (kt(r) !== ter) { ter = kt(r); abre = abierto(ter); AN.ks.push(ter); h += '<tr style="background:#f1f5f9;font-weight:700;cursor:pointer" title="Clic para ' + (abre ? 'contraer' : 'desplegar') + '" onclick="anTog(' + (AN.ks.length - 1) + ')"><td>' + (abre ? '▾' : '▸') + '</td><td class="l">' + esc(r.nit) + '</td><td colspan="4" class="l">' + esc(r.nom) + ' · ' + vis.filter(x => kt(x) === ter).length + ' líneas</td><td>' + fm(suma(ter, x => x.val)) + '</td><td>' + fm(suma(ter, x => x.abono)) + '</td><td><b>' + fm(suma(ter, x => x.saldo)) + '</b></td><td colspan="4"></td></tr>'; }
-    if (!abre) return;
-    h += '<tr><td class="l f">' + anF(r.fecha) + (r.man ? ' ✋' : '') + '</td><td class="l f">' + esc(r.nit) + '</td><td class="l">' + esc(r.nom) + '</td><td class="l">' + esc(anTipo(r)) + '</td><td class="l">' + esc(r.docOrig || r.doc) + '</td><td class="l">' + esc(r.det) + '</td><td>' + inp(i, 'val', r.val, r.ov) + '</td><td>' + inp(i, 'abono', r.abono, r.ov) + '</td><td class="s"><b>' + fm(r.saldo) + '</b></td><td>' + Math.round((new Date(fin) - new Date(r.fecha)) / 864e5) + '</td><td class="l"><input list="anResp" placeholder="Buscar…" style="width:180px" value="' + esc(g.responsable) + '" onchange="anNota(' + i + ',\'responsable\',this.value)"></td><td class="l"><input list="anNotas" style="width:260px" value="' + esc(g.nota) + '" onchange="anNota(' + i + ',\'nota\',this.value)"></td><td><button class="btn g" title="Eliminar esta línea" onclick="anDel(' + i + ')">🗑</button></td></tr>';
-  });
-  if (vis.length) h += '<tr class="tot"><td colspan="6" class="l">TOTAL ' + (new Set(vis.map(r => r.nit)).size === 1 ? esc(vis[0].nom) : 'mostrado') + ' · ' + vis.length + ' líneas</td><td>' + fm(vis.reduce((a, r) => a + r.val, 0)) + '</td><td>' + fm(vis.reduce((a, r) => a + r.abono, 0)) + '</td><td><b>' + fm(vis.reduce((a, r) => a + r.saldo, 0)) + '</b></td><td colspan="4"></td></tr>';
-  return h + '</table></div></div>';
+  AN._c = { fin, vis, nTer: new Set(vis.map(r => (r.val ? '' : 'c') + r.cta + '|' + r.nit)).size };
+  h += anListas() + '<div class="bar" style="padding:0 14px 0"><label><input type="checkbox" ' + (AN.agr === false ? '' : 'checked') + ' onchange="AN.agr=this.checked;anPaint()"> Agrupar por tercero (desplegable)</label></div>' + xgBar('an') + '<style>#xg_an td{white-space:nowrap}#xg_an td input{font:inherit;font-size:11px;padding:3px 5px;border:1px solid #cbd5e1;border-radius:5px}</style><div class="tw" id="xg_an" style="max-height:65vh;overflow:auto"></div></div>';
+  return h;
 }
 
 function pintar() {
@@ -1067,6 +1094,7 @@ function pintar() {
   if (S.planos.length) h += planoHtml(S.planos[S.sel]);
   const tabs = SOLO_ANT ? '' : '<div class="tabs" style="padding:0 0 12px">' + [['conf', '📄 Descuentos confidenciales (CPR)'], ['rev', '↩️ Reversos / cruce de cuentas'], ['ant', '🧾 Anticipos por legalizar'], ['inv', '📦 Inventario por corte (Siesa)'], ['inf', '📊 Informe de ventas (Excel)'], ['ica', '🧾 Liquidación ICA'], ['reve', '👥 Reversos cruce de cuentas · empleados']].map(t => '<div class="tab ' + (S.vista === t[0] ? 'on' : '') + '" onclick="S.vista=\'' + t[0] + '\';try{localStorage.setItem(\'ca_vista\',S.vista)}catch(e){};if(S.vista===\'reve\')revTodos();else if(S.vista===\'inv\')ivInicio();else pintar();scrollTo(0,0)">' + t[1] + '</div>').join('') + '</div>';
   $('app').innerHTML = tabs + (S.vista === 'ica' ? icaHtml() : S.vista === 'inf' ? infHtml() : S.vista === 'inv' ? ivHtml() : S.vista === 'rev' || S.vista === 'reve' ? revHtml() : S.vista === 'ant' ? anHtml() : h);
+  if (S.vista === 'ant') anPaint();
   if (S.vista === 'inv') { if (IV.cortes === null) { IV.cortes = []; ivCortes(); } ivPaint(); }
   if (S.vista === 'ica') icaPaint();
   if (S.vista === 'inf') { infPaint(); if (!INF.auto) { INF.auto = true; infCargar(); } }
@@ -1653,7 +1681,7 @@ function xgBar(id) { return '<div class="bar" style="padding:0 14px"><input id="
 function xgPaint(id) {
   const g = XG[id], box = $('xg_' + id); if (!box) return; const V = xgView(id), cols = g.cols.filter(c => !g.hide.has(c.k));
   const th = cols.map(c => { const s = g.sort && g.sort.k === c.k ? (g.sort.dir > 0 ? ' ▲' : ' ▼') : ''; return '<th class="xgh" style="text-align:' + (c.num && !c.al ? 'right' : 'left') + '"><span style="cursor:pointer" onclick="xgSort(\'' + id + '\',\'' + c.k + '\')">' + esc(c.t) + s + '</span><button class="xgb' + (xgOn(g.f[c.k]) ? ' on' : '') + '" onclick="xgMenu(event,\'' + id + '\',\'' + c.k + '\')">▾</button></th>'; }).join('');
-  const rows = V.slice(0, g.limit).map(r => '<tr' + (g.attr ? g.attr(r) : '') + '>' + cols.map(c => '<td style="text-align:' + (c.num && !c.al ? 'right' : 'left') + (c.wrap ? ';white-space:normal;min-width:150px;max-width:280px;overflow-wrap:anywhere' : '') + '">' + (c.h ? c.h(r) : esc(xgV(c, r))) + '</td>').join('') + '</tr>').join('');
+  const rows = g.cuerpo ? g.cuerpo(V, cols) : V.slice(0, g.limit).map(r => '<tr' + (g.attr ? g.attr(r) : '') + '>' + cols.map(c => '<td style="text-align:' + (c.num && !c.al ? 'right' : 'left') + (c.wrap ? ';white-space:normal;min-width:150px;max-width:280px;overflow-wrap:anywhere' : '') + '">' + (c.h ? c.h(r) : esc(xgV(c, r))) + '</td>').join('') + '</tr>').join('');
   const tot = '<tr class="tot">' + cols.map((c, i) => '<td style="text-align:' + (c.num && !c.al ? 'right' : 'left') + '">' + (i === 0 ? V.length + ' filas' : c.totf ? c.totf(V) : c.sum ? (c.dec ? fm2 : fm)(V.reduce((s, r) => s + (Number(xgV(c, r)) || 0), 0)) : '') + '</td>').join('') + '</tr>';
   box.innerHTML = '<table><thead><tr>' + th + '</tr></thead><tbody>' + (rows || '<tr><td colspan="' + cols.length + '" class="empty">Sin resultados</td></tr>') + '</tbody><tfoot>' + tot + '</tfoot></table>' + (V.length > g.limit ? '<div class="foot">Se muestran ' + g.limit + ' de ' + V.length + '; filtra para ver el resto (el Excel trae todas).</div>' : '');
   if (g.after) g.after(box);
