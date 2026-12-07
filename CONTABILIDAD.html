@@ -664,12 +664,12 @@ function anCruzar(filas) {
   Object.values(G).forEach(g => {
     const orden = (a, b) => a[0].localeCompare(b[0]) || a[6] - b[6];
     const D = g.db.sort(orden).map(f => ({ f, val: c2(f[8] - f[9]), abono: 0 })), C = g.cr.sort(orden).map(f => ({ f, r: c2(f[9] - f[8]) }));
-    const aplicar = (c, d) => { const v = Math.min(c.r, c2(d.val - d.abono)); if (v > 0) { d.abono = c2(d.abono + v); c.r = c2(c.r - v); } };
+    const aplicar = (c, d) => { const v = Math.min(c.r, c2(d.val - d.abono)); if (v > 0) { d.abono = c2(d.abono + v); c.r = c2(c.r - v); (d.aplic = d.aplic || []).push({ doc: anDoc(c.f), fecha: c.f[0], v }); } };
     C.forEach(c => { c.r0 = c.r; });
     C.forEach(c => { const d = D.find(d => !d.abono && Math.abs(d.val - c.r) < 0.01); if (d) aplicar(c, d); });
     C.forEach(c => D.forEach(d => { if (c.r > 0) aplicar(c, d); }));
     const fila = (f, val, abono) => ({ fecha: f[0], cta: f[1], nomCta: f[2], nit: f[3], nom: f[4], doc: anDoc(f), det: anDoc(f) + ' ' + f[7], docOrig: anDoc(f), val, abono, saldo: c2(val - abono) });
-    D.forEach(d => { if (c2(d.val - d.abono) > 0) abiertos.push(fila(d.f, d.val, d.abono)); });
+    D.forEach(d => { if (c2(d.val - d.abono) > 0) abiertos.push(Object.assign(fila(d.f, d.val, d.abono), { aplic: d.aplic })); });
     C.forEach(c => { if (c.r > 0) contra.push(fila(c.f, 0, c.r)); const f = fila(c.f, 0, 0); legs.push(Object.assign(f, { leg: true, cred: c2(c.r0), cruz: c2(c.r0 - c.r), k0: 'LEG|' + f.cta + '|' + f.nit + '|' + f.doc + '|' + Math.round(c.r0) })); });
   });
   const o = (a, b) => a.cta.localeCompare(b.cta) || a.nom.localeCompare(b.nom) || a.fecha.localeCompare(b.fecha);
@@ -1033,13 +1033,20 @@ async function anAlrSet(r, on) {
 async function anAlerta(i, on) { await anAlrSet(AN.vista[i], on); anPaint(); }
 function anSoloPend() { const g = XG.an; if (!g) return; if (g.f.rev) delete g.f.rev; else g.f.rev = { sel: new Set(['No']) }; anPaint(); }
 function anSoloAlr() { const g = XG.an; if (!g) return; if (g.f.alr) delete g.f.alr; else g.f.alr = { sel: new Set(['Sí']) }; anPaint(); }
+function anDet(i) { const r = (AN.vista || [])[i]; if (!r) return; AN.det = AN.det || {}; const k = anClave(r); AN.det[k] = !AN.det[k]; anPaint(); }
+function anDetFila(r, n) {
+  if (r.leg || !(AN.det && AN.det[anClave(r)])) return '';
+  const X = anX(); let L = r.aplic, aprox = false;
+  if (!L || !L.length) { aprox = true; L = (X.leg && X.leg.length ? X.leg.filter(l => l.cta === r.cta && l.nit === r.nit).map(l => ({ doc: l.doc, fecha: l.fecha, v: l.cred })) : (X.movs || []).filter(m => m[0] === r.cta && m[2] === r.nit && m[9] > 0).map(m => ({ doc: m[5], fecha: m[4], v: m[9] }))); }
+  return '<tr><td colspan="' + n + '" class="l" style="white-space:normal;background:#f0f9ff;font-size:12px">↳ ' + (aprox ? 'Legalizaciones (créditos) de este tercero, que se aplican al anticipo más antiguo: ' : 'Legalizaciones aplicadas a este anticipo: ') + (L.length ? L.map(x => '<b>' + esc(x.doc) + '</b> ' + anF(x.fecha) + ' ' + fm(x.v)).join(' · ') : 'no encontré el detalle') + '</td></tr>';
+}
 function anPaint() {
   const C = AN._c; if (!C || !$('xg_an')) return; const fin = C.fin;
   const inp = (r, c, v, ov) => '<input style="width:88px;text-align:right' + (ov ? ';background:#fef9c3' : '') + '" value="' + Math.round(v) + '" onchange="anEd(' + r._i + ',\'' + c + '\',this.value)">';
   const cols = [
     { k: 'fecha', t: 'Fecha', v: r => r.fecha, date: true, h: r => anF(r.fecha) + (r.man ? ' ✋' : '') },
     { k: 'nit', t: 'NIT', v: r => r.nit }, { k: 'nom', t: 'Tercero', v: r => r.nom, wrap: true, mw: 150 },
-    { k: 'tipo', t: 'Tipo doc.', v: r => anTipo(r) }, { k: 'doc', t: 'Documento', v: r => r.docOrig || r.doc },
+    { k: 'tipo', t: 'Tipo doc.', v: r => anTipo(r) }, { k: 'doc', t: 'Documento', v: r => r.docOrig || r.doc, h: r => (!r.leg && r.abono > 0 ? '<span title="Ver qué legalizaciones abonaron a este anticipo" style="cursor:pointer;color:#1d4ed8" onclick="anDet(' + r._i + ')">' + (AN.det && AN.det[anClave(r)] ? '▾' : '▸') + '</span> ' : '') + esc(r.docOrig || r.doc) },
     { k: 'det', t: 'Concepto', v: r => r.det, wrap: true, mw: 170 },
     { k: 'val', t: 'Valor anticipo', v: r => Math.round(r.val), num: true, sum: true, h: r => r.leg ? '' : inp(r, 'val', r.val, r.ov) },
     { k: 'abono', t: 'Legalizado', v: r => Math.round(r.abono), num: true, sum: true, h: r => r.leg ? '' : inp(r, 'abono', r.abono, r.ov) },
@@ -1055,7 +1062,7 @@ function anPaint() {
     const kt = r => (r.val || r.leg ? '' : 'c') + r.cta + '|' + r.nit, ct = r => (r.val || r.leg ? '' : 'Créditos sin cruzar · ') + r.cta + ' · ' + r.nomCta, n = cs.length;
     const abierto = k => AN.abr[k] !== undefined ? AN.abr[k] : AN.todo != null ? AN.todo : C.nTer === 1;
     const td = (c, r) => '<td style="text-align:' + (c.num ? 'right' : 'left') + (c.wrap ? ';white-space:normal;min-width:' + (c.mw || 150) + 'px;max-width:' + (c.mw || 280) + 'px;overflow-wrap:anywhere' : '') + '">' + (c.h ? c.h(r) : esc(xgV(c, r))) + '</td>';
-    const rev = anRev, fila = (r, cs) => '<tr data-i="' + r._i + '"' + (anAlr(r) ? ' style="background:#fed7aa;outline:2px solid #f97316;outline-offset:-2px"' : r.leg ? ' style="background:#e0f2fe"' : rev(r) ? ' style="background:#dcfce7"' : '') + '>' + cs.map(c => td(c, r)).join('') + '</tr>';
+    const rev = anRev, fila = (r, cs) => '<tr data-i="' + r._i + '"' + (anAlr(r) ? ' style="background:#fed7aa;outline:2px solid #f97316;outline-offset:-2px"' : r.leg ? ' style="background:#e0f2fe"' : rev(r) ? ' style="background:#dcfce7"' : '') + '>' + cs.map(c => td(c, r)).join('') + '</tr>' + anDetFila(r, cs.length);
     AN.abr = AN.abr || {}; AN.ks = []; const ord = [];
     let h = '';
     if (AN.agr === false) { V.forEach(r => { r._i = ord.length; ord.push(r); h += fila(r, cs); }); AN.vista = ord; return h; }
