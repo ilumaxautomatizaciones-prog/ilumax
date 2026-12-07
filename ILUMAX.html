@@ -3036,7 +3036,10 @@ async function startApp(){
   // se pierda y toque volver a buscarla) — si no hay nada guardado, o no tiene acceso a ese
   // módulo, se queda en Inicio como siempre.
   const ultimaVista = MODO_ABAST ? Object.assign({}, leerUltimaVista()||{}, {page:'reabast'}) : leerUltimaVista();
-  if(ultimaVista && ultimaVista.page && ultimaVista.page!=='inicio'){
+  let _ir = null; try{ _ir = JSON.parse(sessionStorage.getItem('ilx_ir')||'null'); sessionStorage.removeItem('ilx_ir'); }catch(e){}
+  if(_ir && _ir.ir==='reintegros-ded' && typeof moduloPermitido==='function' && moduloPermitido('reintegros-ded')){
+    RDG.irIds = new Set(String(_ir.ids||'').split(',').map(Number).filter(Boolean)); RDG.irVisto = false; RDG.seg = ''; goPage('reintegros-ded');
+  } else if(ultimaVista && ultimaVista.page && ultimaVista.page!=='inicio'){
     if(ultimaVista.page==='reabast' && ultimaVista.reabastTab && typeof REABAST!=='undefined') REABAST.tab = ultimaVista.reabastTab;
     goPage(ultimaVista.page);
   } else {
@@ -37044,7 +37047,9 @@ async function renderAnticiposLeg(){
     + '<iframe id="antl-if" src="'+url.replace(/"/g,'&quot;')+'" style="width:100%;height:calc(100vh - 150px);min-height:560px;border:0;margin-top:8px;background:#fff;"></iframe>';
 }
 /* ===== Reintegro de deducciones de gastos colaboradores (Contabilidad): legalizaciones/deducciones manuales con recibo en imagen ===== */
-const RDG = { rows: null, seg: '', msg: '' };
+const RDG = { rows: null, seg: '', msg: '', irIds: null, irVisto: false };
+// Enlace del correo de aviso: ILUMAX.html?ir=reintegros-ded&ids=1,2 abre el módulo y resalta los registros que cambiaron (se guarda antes del inicio de sesión)
+try { const _p = new URLSearchParams(location.search); if (_p.get('ir') === 'reintegros-ded') sessionStorage.setItem('ilx_ir', JSON.stringify({ ir: 'reintegros-ded', ids: _p.get('ids') || '' })); } catch (e) { }
 const RDG_TIPOS = ['Devengo', 'Legalización', 'Deducción'], RDG_SEGS = ['Pendiente', 'Revisado', 'Pagado'], RDG_CATS = ['Alimentos', 'Alojamiento', 'Coche/Transporte', 'Compras'];
 const RDG_MES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
 const RDG_SEGC = { Pendiente: ['#fef3c7', '#92400e'], Revisado: ['#dbeafe', '#1e40af'], Pagado: ['#dcfce7', '#166534'] };
@@ -37056,7 +37061,7 @@ const rdgBy = id => (RDG.rows || []).find(r => r.id === id);
 // Aviso por correo a Lisdany (rrhh@) cuando otra persona cambia algo: se agrupan los cambios y se manda un solo correo tras 45 s de calma (o al salir de la pestaña)
 const RDG_COLA = { c: [], t: null };
 function rdgAvisar(accion, r, detalle) {
-  RDG_COLA.c.push({ accion, elemento: r && r.elemento, fecha: r && r.fecha, cantidad: r && r.cantidad, detalle: detalle || '', hora: new Date().toISOString() });
+  RDG_COLA.c.push({ accion, id: r && r.id, elemento: r && r.elemento, fecha: r && r.fecha, cantidad: r && r.cantidad, detalle: detalle || '', hora: new Date().toISOString() });
   clearTimeout(RDG_COLA.t); RDG_COLA.t = setTimeout(rdgEnviarAviso, 45000);
 }
 async function rdgEnviarAviso() {
@@ -37111,7 +37116,9 @@ function rdgPintar() {
     + '<div style="font-size:11px;color:var(--mu);margin-bottom:10px">Legalizaciones, devengos y deducciones que se trabajan a mano (todavía sin relación con CSR). Sube el recibo y el anexo de cada registro: la imagen se ve aquí mismo.</div>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn btn-p btn-sm" onclick="rdgEditar(0)">➕ Nuevo registro</button><button class="btn btn-g btn-sm" onclick="rdgRecargar()">🔄 Actualizar</button>'
     + ['', ...RDG_SEGS].map(s => '<button class="btn ' + (RDG.seg === s ? 'btn-bl' : 'btn-g') + ' btn-sm" onclick="RDG.seg=\'' + s + '\';rdgPintar()">' + (s || 'Todos') + '</button>').join('')
-    + (RDG.msg ? '<span style="font-size:11px;color:var(--rd)">' + rdgE(RDG.msg) + '</span>' : '') + '</div><div id="rdg-kpi" style="margin-top:10px"></div></div>'
+    + (RDG.msg ? '<span style="font-size:11px;color:var(--rd)">' + rdgE(RDG.msg) + '</span>' : '') + '</div>'
+    + (RDG.irIds && RDG.irIds.size ? '<div style="margin-top:10px;padding:8px 12px;background:#fef9c3;border:1px solid #fde047;border-radius:8px;font-size:12px">🔔 Vienes del aviso por correo: los registros que cambiaron están resaltados en amarillo. <button class="btn btn-g btn-xs" onclick="RDG.irIds=null;rdgPintar()">Quitar resaltado</button></div>' : '')
+    + '<div id="rdg-kpi" style="margin-top:10px"></div></div>'
     + '<div class="card" style="padding:0">' + ssocgBar('rdg') + '<div class="tw" id="ssocg_rdg" style="max-height:70vh;overflow:auto"></div></div></div>';
   rdgGrid();
 }
@@ -37120,7 +37127,8 @@ function rdgGrid() {
   if (k) k.innerHTML = '<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:12px"><span><b>' + R.length + '</b> registros · <b>' + rdgM(R.reduce((a, r) => a + (Number(r.cantidad) || 0), 0)) + '</b></span>'
     + '<span>⏳ Pendientes: <b>' + all.filter(r => r.seguimiento === 'Pendiente').length + '</b> por ' + rdgM(all.filter(r => r.seguimiento === 'Pendiente').reduce((a, r) => a + (Number(r.cantidad) || 0), 0)) + '</span>'
     + '<span>🖼 Sin imagen del recibo: <b>' + all.filter(r => !r.recibo_url).length + '</b></span></div>';
-  ssocgInit('rdg', rdgCols(), { rows: R, nombre: 'Reintegro_deducciones_colaboradores', attr: r => r.seguimiento === 'Pagado' ? ' style="background:#f0fdf4"' : '' }); ssocgPaint('rdg');
+  ssocgInit('rdg', rdgCols(), { rows: R, nombre: 'Reintegro_deducciones_colaboradores', attr: r => ' data-rid="' + r.id + '"' + (RDG.irIds && RDG.irIds.has(r.id) ? ' style="background:#fef08a;outline:2px solid #f59e0b;outline-offset:-2px"' : r.seguimiento === 'Pagado' ? ' style="background:#f0fdf4"' : '') }); ssocgPaint('rdg');
+  if (RDG.irIds && RDG.irIds.size && !RDG.irVisto) { const f = [...RDG.irIds].map(i => document.querySelector('#ssocg_rdg tr[data-rid="' + i + '"]')).find(Boolean); if (f) { RDG.irVisto = true; f.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }
 }
 async function rdgRecargar() { await rdgCargar(); rdgPintar(); toast('Lista actualizada', 'ok'); }
 async function rdgPatch(id, datos) {

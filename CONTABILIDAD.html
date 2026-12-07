@@ -1104,9 +1104,10 @@ function pintar() {
   if (S.planos.length) h += '<div class="tabs">' + S.planos.map((p, i) => '<div class="tab ' + (i === S.sel ? 'on' : '') + '" onclick="S.sel=' + i + ';pintar()">' + esc(p.tipo) + ' · ' + p.rows.length + ' reglas</div>').join('') + '</div>';
   h += '</div>';
   if (S.planos.length) h += planoHtml(S.planos[S.sel]);
-  const tabs = SOLO_ANT ? '' : '<div class="tabs" style="padding:0 0 12px">' + [['conf', '📄 Descuentos confidenciales (CPR)'], ['rev', '↩️ Reversos / cruce de cuentas'], ['ant', '🧾 Anticipos por legalizar'], ['inv', '📦 Inventario por corte (Siesa)'], ['inf', '📊 Informe de ventas (Excel)'], ['ica', '🧾 Liquidación ICA'], ['reve', '👥 Reversos cruce de cuentas · empleados']].map(t => '<div class="tab ' + (S.vista === t[0] ? 'on' : '') + '" onclick="S.vista=\'' + t[0] + '\';try{localStorage.setItem(\'ca_vista\',S.vista)}catch(e){};if(S.vista===\'reve\')revTodos();else if(S.vista===\'inv\')ivInicio();else pintar();scrollTo(0,0)">' + t[1] + '</div>').join('') + '</div>';
-  $('app').innerHTML = tabs + (S.vista === 'ica' ? icaHtml() : S.vista === 'inf' ? infHtml() : S.vista === 'inv' ? ivHtml() : S.vista === 'rev' || S.vista === 'reve' ? revHtml() : S.vista === 'ant' ? anHtml() : h);
+  const tabs = SOLO_ANT ? '' : '<div class="tabs" style="padding:0 0 12px">' + [['conf', '📄 Descuentos confidenciales (CPR)'], ['rev', '↩️ Reversos / cruce de cuentas'], ['ant', '🧾 Anticipos por legalizar'], ['inv', '📦 Inventario por corte (Siesa)'], ['inf', '📊 Informe de ventas (Excel)'], ['ica', '🧾 Liquidación ICA'], ['reve', '👥 Reversos cruce de cuentas · empleados'], ['rei', '💵 Reintegro de deducciones']].map(t => '<div class="tab ' + (S.vista === t[0] ? 'on' : '') + '" onclick="S.vista=\'' + t[0] + '\';try{localStorage.setItem(\'ca_vista\',S.vista)}catch(e){};if(S.vista===\'reve\')revTodos();else if(S.vista===\'inv\')ivInicio();else pintar();scrollTo(0,0)">' + t[1] + '</div>').join('') + '</div>';
+  $('app').innerHTML = tabs + (S.vista === 'ica' ? icaHtml() : S.vista === 'inf' ? infHtml() : S.vista === 'inv' ? ivHtml() : S.vista === 'rev' || S.vista === 'reve' ? revHtml() : S.vista === 'ant' ? anHtml() : S.vista === 'rei' ? reiHtml() : h);
   if (S.vista === 'ant') anPaint();
+  if (S.vista === 'rei') reiPaint();
   if (S.vista === 'inv') { if (IV.cortes === null) { IV.cortes = []; ivCortes(); } ivPaint(); }
   if (S.vista === 'ica') icaPaint();
   if (S.vista === 'inf') { infPaint(); if (!INF.auto) { INF.auto = true; infCargar(); } }
@@ -1738,6 +1739,131 @@ function xgExcel(id) {
   XLSX.utils.book_append_sheet(wb, ws, 'VISTA'); XLSX.writeFile(wb, (g.nombre || id) + '.xlsx');
 }
 
+
+/* ===== Reintegro de deducciones de gastos colaboradores (legalizaciones/deducciones manuales con recibo en imagen) ===== */
+const REI = { rows: null, seg: '', msg: '', cargando: false, cola: [], t: null };
+const REI_TIPOS = ['Devengo', 'Legalización', 'Deducción'], REI_SEGS = ['Pendiente', 'Revisado', 'Pagado'], REI_CATS = ['Alimentos', 'Alojamiento', 'Coche/Transporte', 'Compras'];
+const REI_MES = ['ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO', 'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'];
+const REI_SEGC = { Pendiente: ['#fef3c7', '#92400e'], Revisado: ['#dbeafe', '#1e40af'], Pagado: ['#dcfce7', '#166534'] };
+const REI_ETQ = { elemento: 'Colaborador', tipo: 'Tipo', fecha: 'Fecha', cantidad: 'Cantidad', categoria: 'Categoría', concepto: 'Concepto', descripcion: 'Descripción', seguimiento: 'Seguimiento', quincena: 'Quincena', asignado_a: 'Asignado a' };
+const reiFecha = f => { if (!f) return ''; const p = String(f).slice(0, 10).split('-'); return p[2] + '/' + p[1] + '/' + p[0]; };
+const reiQuinc = f => { if (!f) return ''; const p = String(f).slice(0, 10).split('-'); return (+p[2] <= 15 ? '1Q ' : '2Q ') + REI_MES[+p[1] - 1] + ' ' + p[0]; };
+const reiBy = id => (REI.rows || []).find(r => r.id === id);
+const reiPdf = u => /\.pdf(\?|$)/i.test(u || '');
+function reiNum(v) { let t = String(v == null ? '' : v).replace(/[$\s]/g, ''); if (!t) return NaN; if (/,/.test(t) && /\./.test(t)) t = t.replace(/\./g, '').replace(',', '.'); else if (/,/.test(t)) t = t.replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); return parseFloat(t); }
+function reiQuien() { let q = ''; try { q = localStorage.getItem('rei_quien') || ''; } catch (e) { } if (!q) { q = (prompt('Tu nombre (aparece en los avisos de cambios y en «Modificado por»):') || '').trim().slice(0, 60); if (q) try { localStorage.setItem('rei_quien', q); } catch (e) { } } return q || 'Contabilidad'; }
+function reiAviso(t) { REI.msg = t; const e = $('rei-msg'); if (e) e.textContent = t; }
+async function reiApi(accion, extra) { const d = await api('contabilidad-reintegros', {}, Object.assign({ accion, quien: reiQuien() }, extra || {})); if (d.error) throw new Error(d.error); return d; }
+function reiAvisar(accion, r, detalle) { REI.cola.push({ accion, id: r && r.id, elemento: r && r.elemento, fecha: r && r.fecha, cantidad: r && r.cantidad, detalle: detalle || '', hora: new Date().toISOString() }); clearTimeout(REI.t); REI.t = setTimeout(reiEnviarAviso, 45000); }
+async function reiEnviarAviso() { clearTimeout(REI.t); const c = REI.cola.splice(0); if (!c.length) return; try { await reiApi('avisar', { cambios: c }); } catch (e) { REI.cola.unshift(...c); console.warn('Aviso de reintegros:', e.message); } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') reiEnviarAviso(); });
+function reiDiff(a, d) { return Object.keys(REI_ETQ).filter(k => String(a[k] == null ? '' : a[k]) !== String(d[k] == null ? '' : d[k]) && !(k === 'cantidad' && Number(a[k]) === Number(d[k]))).map(k => REI_ETQ[k] + ': ' + (a[k] == null || a[k] === '' ? '(vacío)' : a[k]) + ' → ' + (d[k] == null || d[k] === '' ? '(vacío)' : d[k])); }
+function reiThumb(r, c) {
+  const u = r[c + '_url'], n = r[c + '_nombre'];
+  if (u) return reiPdf(u) ? '<button class="btn g" style="padding:3px 8px;font-size:10px" onclick="reiVer(' + r.id + ',\'' + c + '\')">📄 Ver PDF</button>'
+    : '<img src="' + esc(u) + '" loading="lazy" title="Clic para ver grande" style="height:46px;width:64px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:zoom-in;background:#f1f5f9" onclick="reiVer(' + r.id + ',\'' + c + '\')" onerror="this.outerHTML=\'<span style=&quot;color:#b91c1c;font-size:10px&quot;>⚠ no carga</span>\'">';
+  return (n ? '<div style="font-size:10px;color:#c2410c;max-width:150px;overflow:hidden;text-overflow:ellipsis" title="' + esc(n) + '">⚠ sin imagen · ' + esc(n) + '</div>' : '') + '<button class="btn g" style="padding:3px 8px;font-size:10px" onclick="reiSubir(' + r.id + ',\'' + c + '\')">📎 Cargar</button>';
+}
+function reiCols() {
+  return [
+    { k: 'fecha', t: 'Fecha', v: r => r.fecha || '', date: true, h: r => reiFecha(r.fecha) },
+    { k: 'elemento', t: 'Elemento', v: r => r.elemento || '' }, { k: 'tipo', t: 'Tipo', v: r => r.tipo || '' },
+    { k: 'cantidad', t: 'Cantidad', v: r => Number(r.cantidad) || 0, num: true, sum: true, h: r => fm(r.cantidad) },
+    { k: 'categoria', t: 'Categoría', v: r => r.categoria || '' }, { k: 'concepto', t: 'Concepto', v: r => r.concepto || '' },
+    { k: 'descripcion', t: 'Descripción', v: r => r.descripcion || '', wrap: true },
+    { k: 'recibo', t: 'Recibo', v: r => r.recibo_url ? 'Con imagen' : r.recibo_nombre ? 'Sin imagen (falta cargar)' : 'Sin recibo', h: r => reiThumb(r, 'recibo') },
+    { k: 'seguimiento', t: 'Seguimiento', v: r => r.seguimiento || '', h: r => { const c = REI_SEGC[r.seguimiento] || ['#f1f5f9', '#334155']; return '<select onchange="reiSeg(' + r.id + ',this.value)" style="border:0;border-radius:999px;padding:4px 8px;font-size:11px;font-weight:700;background:' + c[0] + ';color:' + c[1] + '">' + REI_SEGS.map(s => '<option' + (s === r.seguimiento ? ' selected' : '') + '>' + s + '</option>').join('') + '</select>'; } },
+    { k: 'quincena', t: 'N. Quincena', v: r => r.quincena || '' },
+    { k: 'anexo', t: 'Anexos', v: r => r.anexo_url ? 'Con imagen' : r.anexo_nombre ? 'Sin imagen (falta cargar)' : 'Sin anexo', h: r => reiThumb(r, 'anexo') },
+    { k: 'asignado', t: 'Asignado a', v: r => r.asignado_a || '' }, { k: 'creado', t: 'Creado por', v: r => r.creado_por || '' },
+    { k: 'modificado', t: 'Modificado', v: r => String(r.modificado || '').slice(0, 10), date: true, h: r => reiFecha(r.modificado) + (r.modificado_por ? '<div style="font-size:10px;color:#64748b">' + esc(r.modificado_por) + '</div>' : '') },
+    { k: 'acc', t: 'Acciones', v: r => '', h: r => '<button class="btn g" style="padding:3px 8px" title="Editar" onclick="reiEditar(' + r.id + ')">✏️</button> <button class="btn g" style="padding:3px 8px" title="Eliminar" onclick="reiEliminar(' + r.id + ')">🗑</button>' }
+  ];
+}
+async function reiCargar() { try { const d = await reiApi('listar'); REI.rows = d.filas || []; REI.msg = ''; } catch (e) { if (e.message === 'auth') return; REI.rows = REI.rows || []; REI.msg = 'No se pudo leer: ' + e.message; } }
+function reiHtml() {
+  if (!REI.rows && !REI.cargando) { REI.cargando = true; reiCargar().then(() => { REI.cargando = false; if (S.vista === 'rei') pintar(); }); }
+  if (!REI.rows) return '<div class="card"><h2>💵 Reintegro de deducciones de gastos colaboradores</h2><div class="inf">Cargando…</div></div>';
+  return '<div class="card"><h2>💵 Reintegro de deducciones de gastos colaboradores</h2><div class="n" style="padding:8px 14px">Legalizaciones, devengos y deducciones que se trabajan a mano (todavía sin relación con CSR). Sube el recibo y el anexo de cada registro: la imagen se ve aquí mismo.</div>'
+    + '<div class="bar"><button class="btn" onclick="reiEditar(0)">➕ Nuevo registro</button><button class="btn g" onclick="reiRecargar()">🔄 Actualizar</button>'
+    + ['', ...REI_SEGS].map(s => '<button class="btn ' + (REI.seg === s ? '' : 'g') + '" onclick="REI.seg=\'' + s + '\';pintar()">' + (s || 'Todos') + '</button>').join('') + '<span class="n" id="rei-msg">' + esc(REI.msg) + '</span></div><div id="rei-kpi" class="n" style="padding:0 14px 8px"></div></div>'
+    + '<div class="card">' + xgBar('rei') + '<div class="tw" id="xg_rei" style="max-height:70vh;overflow:auto"></div></div>';
+}
+function reiPaint() {
+  if (!REI.rows || !$('xg_rei')) return;
+  const R = REI.rows.filter(r => !REI.seg || r.seguimiento === REI.seg), all = REI.rows, k = $('rei-kpi'), pend = all.filter(r => r.seguimiento === 'Pendiente');
+  if (k) k.innerHTML = '<b>' + R.length + '</b> registros · <b>' + fm(R.reduce((a, r) => a + (Number(r.cantidad) || 0), 0)) + '</b> &nbsp;·&nbsp; ⏳ Pendientes: <b>' + pend.length + '</b> por ' + fm(pend.reduce((a, r) => a + (Number(r.cantidad) || 0), 0)) + ' &nbsp;·&nbsp; 🖼 Sin imagen del recibo: <b>' + all.filter(r => !r.recibo_url).length + '</b>';
+  xgInit('rei', reiCols(), { rows: R, nombre: 'Reintegro_deducciones_colaboradores', attr: r => r.seguimiento === 'Pagado' ? ' style="background:#f0fdf4"' : '' }); xgPaint('rei');
+}
+async function reiRecargar() { await reiCargar(); pintar(); }
+function reiPon(f) { const i = REI.rows.findIndex(r => r.id === f.id); if (i >= 0) REI.rows[i] = f; else REI.rows.unshift(f); }
+async function reiSeg(id, v) { const r0 = reiBy(id), ant = r0 && r0.seguimiento; try { const d = await reiApi('guardar', { id, datos: { seguimiento: v } }); reiPon(d.fila); if (r0 && ant !== v) reiAvisar('Seguimiento', d.fila, (ant || '(vacío)') + ' → ' + v); reiAviso('Seguimiento: ' + v); } catch (e) { reiAviso('No se pudo guardar: ' + e.message); } reiPaint(); }
+function reiComprimir(file) { return new Promise((ok, mal) => { const im = new Image(), u = URL.createObjectURL(file); im.onload = () => { const m = 1800, s = Math.min(1, m / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * s); c.height = Math.round(im.height * s); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : mal(new Error('no comprime')), 'image/jpeg', 0.86); }; im.onerror = () => { URL.revokeObjectURL(u); mal(new Error('imagen no válida')); }; im.src = u; }); }
+async function reiPrep(file) {
+  let blob = file; if (/^image\//.test(file.type) && file.size > 700e3) { try { blob = await reiComprimir(file); } catch (e) { blob = file; } }
+  if (blob.size > 5.5e6) throw new Error('El archivo pesa más de 5 MB'); const tipo = blob.type || file.type;
+  if (!/^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(tipo)) throw new Error('Solo imagen (JPG, PNG, WEBP) o PDF');
+  const datos = await new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => mal(new Error('no se pudo leer')); r.readAsDataURL(blob); });
+  return { tipo, datos, nombre: file.name };
+}
+function reiSubir(id, campo) {
+  const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*,.pdf';
+  i.onchange = async () => { const f = i.files && i.files[0]; if (!f) return; reiAviso('Subiendo ' + f.name + '…');
+    try { const p = await reiPrep(f), d = await reiApi('subir', { id, campo, tipo: p.tipo, datos: p.datos, nombre: p.nombre }); reiPon(d.fila); reiAvisar('Imagen cargada', d.fila, (campo === 'recibo' ? 'Recibo: ' : 'Anexo: ') + f.name); reiAviso('✅ Imagen cargada'); reiPaint(); reiCerrarVer(); }
+    catch (e) { reiAviso('No se pudo cargar: ' + e.message); } };
+  i.click();
+}
+function reiCerrarVer() { const m = $('rei-ver'); if (m) m.remove(); }
+function reiVer(id, campo) {
+  const r = reiBy(id), u = r && r[campo + '_url']; if (!u) return; reiCerrarVer();
+  const d = document.createElement('div'); d.id = 'rei-ver'; d.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.88);z-index:9000;display:flex;flex-direction:column;align-items:center;padding:14px;gap:10px'; d.onclick = e => { if (e.target === d) reiCerrarVer(); };
+  d.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;color:#fff;font-size:12px"><b>' + esc(r.elemento) + ' · ' + fm(r.cantidad) + ' · ' + esc(r[campo + '_nombre'] || '') + '</b><a class="btn g" style="text-decoration:none" href="' + esc(u) + '" target="_blank" rel="noopener">↗ Abrir en pestaña</a><button class="btn g" onclick="reiSubir(' + id + ',\'' + campo + '\')">🔁 Reemplazar</button><button class="btn g" onclick="reiQuitar(' + id + ',\'' + campo + '\')">🗑 Quitar</button><button class="btn" onclick="reiCerrarVer()">✕ Cerrar</button></div>'
+    + (reiPdf(u) ? '<iframe src="' + esc(u) + '" style="flex:1;width:min(1000px,96vw);border:0;background:#fff;border-radius:8px"></iframe>' : '<div style="flex:1;overflow:auto;max-width:96vw;text-align:center"><img src="' + esc(u) + '" style="max-width:100%;max-height:calc(100vh - 90px);border-radius:8px;background:#fff" onerror="this.outerHTML=\'<div style=&quot;color:#fff;padding:30px&quot;>⚠ La imagen no carga. Usa «Reemplazar» para subirla de nuevo.</div>\'"></div>');
+  document.body.appendChild(d);
+}
+async function reiQuitar(id, campo) { if (!confirm('¿Quitar esta imagen del registro?')) return; try { const d = await reiApi('quitar', { id, campo }); reiPon(d.fila); reiAvisar('Imagen quitada', d.fila, campo === 'recibo' ? 'Recibo' : 'Anexo'); reiCerrarVer(); reiPaint(); } catch (e) { reiAviso('No se pudo: ' + e.message); } }
+async function reiEliminar(id) { const r = reiBy(id); if (!r || !confirm('¿Eliminar este registro?\n' + r.elemento + ' · ' + reiFecha(r.fecha) + ' · ' + fm(r.cantidad) + '\nNo se puede deshacer.')) return; try { await reiApi('eliminar', { id }); reiAvisar('Eliminado', r, r.descripcion || ''); REI.rows = REI.rows.filter(x => x.id !== id); reiPaint(); } catch (e) { reiAviso('No se pudo eliminar: ' + e.message); } }
+function reiCerrarForm() { const m = $('rei-form'); if (m) m.remove(); }
+function reiAutoQ() { const q = $('reif_quin'), f = $('reif_fecha'); if (q && f && f.value && (!q.value || q.value === window._reiQAuto)) { q.value = reiQuinc(f.value); window._reiQAuto = q.value; } }
+function reiEditar(id) {
+  const r = id ? reiBy(id) : null, v = (c, d) => esc(r ? (r[c] == null ? '' : r[c]) : d), rows = REI.rows || [], uniq = f => [...new Set(rows.map(x => x[f]).filter(Boolean))].sort();
+  reiCerrarForm(); const d = document.createElement('div'); d.id = 'rei-form'; d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:8000;display:flex;align-items:center;justify-content:center;padding:14px';
+  const dl = (i, a) => '<datalist id="' + i + '">' + a.map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>', fi = 'width:100%;font:inherit;font-size:13px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;box-sizing:border-box', g = (l, h) => '<div style="margin-bottom:10px"><label style="display:block;font-size:11px;color:#64748b;font-weight:700;margin-bottom:3px">' + l + '</label>' + h + '</div>';
+  const arch = (c, l) => g(l + (r && r[c + '_url'] ? ' (ya tiene imagen; elige otra para reemplazarla)' : (r && r[c + '_nombre'] ? ' (⚠ falta cargar la imagen de ' + esc(r[c + '_nombre']) + ')' : '')), '<input type="file" id="reif_' + c + '" accept="image/*,.pdf" style="' + fi + '">');
+  const hoy = new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+  d.innerHTML = '<div style="background:#fff;color:#0f172a;border-radius:14px;max-width:640px;width:100%;max-height:94vh;overflow:auto;padding:16px">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b style="font-size:15px">' + (r ? '✏️ Editar registro' : '➕ Nuevo registro') + '</b><button class="btn g" onclick="reiCerrarForm()">✕</button></div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 12px">'
+    + g('Elemento (colaborador)', '<input id="reif_el" list="reil_el" value="' + v('elemento', '') + '" style="' + fi + '">') + dl('reil_el', uniq('elemento'))
+    + g('Tipo', '<select id="reif_tipo" style="' + fi + '">' + REI_TIPOS.map(t => '<option' + ((r ? r.tipo : 'Legalización') === t ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>')
+    + g('Fecha', '<input type="date" id="reif_fecha" value="' + v('fecha', hoy) + '" onchange="reiAutoQ()" style="' + fi + '">')
+    + g('Cantidad ($)', '<input id="reif_cant" inputmode="decimal" value="' + (r ? Math.round(r.cantidad) : '') + '" placeholder="48.787" style="' + fi + '">')
+    + g('Categoría', '<input id="reif_cat" list="reil_cat" value="' + v('categoria', '') + '" style="' + fi + '">') + dl('reil_cat', [...new Set(REI_CATS.concat(uniq('categoria')))])
+    + g('Concepto', '<input id="reif_con" list="reil_con" value="' + v('concepto', '') + '" style="' + fi + '">') + dl('reil_con', uniq('concepto'))
+    + g('Seguimiento', '<select id="reif_seg" style="' + fi + '">' + REI_SEGS.map(t => '<option' + ((r ? r.seguimiento : 'Pendiente') === t ? ' selected' : '') + '>' + t + '</option>').join('') + '</select>')
+    + g('N. Quincena', '<input id="reif_quin" list="reil_q" value="' + v('quincena', reiQuinc(hoy)) + '" style="' + fi + '">') + dl('reil_q', uniq('quincena'))
+    + g('Asignado a', '<input id="reif_asig" list="reil_as" value="' + v('asignado_a', '') + '" style="' + fi + '">') + dl('reil_as', uniq('asignado_a')) + '</div>'
+    + g('Descripción', '<textarea id="reif_des" rows="3" style="' + fi + ';resize:vertical">' + v('descripcion', '') + '</textarea>')
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0 12px">' + arch('recibo', 'Recibo (imagen o PDF)') + arch('anexo', 'Anexo (imagen o PDF)') + '</div>'
+    + '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px"><button class="btn g" onclick="reiCerrarForm()">Cancelar</button><button class="btn" id="reif_ok" onclick="reiGuardar(' + (id || 0) + ')">💾 Guardar</button></div></div>';
+  document.body.appendChild(d); window._reiQAuto = $('reif_quin').value;
+}
+async function reiGuardar(id) {
+  const v = i => ($(i).value || '').trim(), cant = reiNum(v('reif_cant'));
+  const dd = { elemento: v('reif_el'), tipo: v('reif_tipo'), fecha: v('reif_fecha') || null, cantidad: cant, categoria: v('reif_cat'), concepto: v('reif_con'), descripcion: v('reif_des').toUpperCase(), seguimiento: v('reif_seg'), quincena: v('reif_quin').toUpperCase(), asignado_a: v('reif_asig') };
+  if (!dd.elemento || !dd.fecha || isNaN(cant)) { alert('Falta el colaborador, la fecha o la cantidad.'); return; }
+  const b = $('reif_ok'); if (b) { b.disabled = true; b.textContent = 'Guardando…'; }
+  try {
+    const fr = $('reif_recibo').files[0], fa = $('reif_anexo').files[0], nuevo = !id, ant = nuevo ? null : Object.assign({}, reiBy(id));
+    const pr = fr ? await reiPrep(fr) : null, pa = fa ? await reiPrep(fa) : null;
+    let d = await reiApi('guardar', { id: id || 0, datos: dd }); id = d.fila.id; reiPon(d.fila);
+    if (pr) { d = await reiApi('subir', { id, campo: 'recibo', tipo: pr.tipo, datos: pr.datos, nombre: pr.nombre }); reiPon(d.fila); }
+    if (pa) { d = await reiApi('subir', { id, campo: 'anexo', tipo: pa.tipo, datos: pa.datos, nombre: pa.nombre }); reiPon(d.fila); }
+    const det = nuevo ? [] : reiDiff(ant, dd); if (fr) det.push('Recibo cargado: ' + fr.name); if (fa) det.push('Anexo cargado: ' + fa.name);
+    if (nuevo || det.length) reiAvisar(nuevo ? 'Nuevo registro' : 'Editado', reiBy(id) || dd, nuevo ? (dd.descripcion || '') + (det.length ? ' · ' + det.join(' · ') : '') : det.join(' · '));
+    reiAviso('✅ Guardado'); reiCerrarForm(); reiPaint();
+  } catch (e) { alert('No se pudo guardar: ' + e.message); if (b) { b.disabled = false; b.textContent = '💾 Guardar'; } }
+}
 
 /* ===== Inventario por corte (export de Siesa: costo promedio instalación) ===== */
 const IV = { cortes: null, corte: '', rows: [], msg: '', modo: 'exist', ocupado: false };
