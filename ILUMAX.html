@@ -37053,6 +37053,20 @@ const rdgM = n => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
 const rdgFecha = f => { if (!f) return ''; const p = String(f).slice(0, 10).split('-'); return p[2] + '/' + p[1] + '/' + p[0]; };
 const rdgQuinc = f => { if (!f) return ''; const p = String(f).slice(0, 10).split('-'); return (+p[2] <= 15 ? '1Q ' : '2Q ') + RDG_MES[+p[1] - 1] + ' ' + p[0]; };
 const rdgBy = id => (RDG.rows || []).find(r => r.id === id);
+// Aviso por correo a Lisdany (rrhh@) cuando otra persona cambia algo: se agrupan los cambios y se manda un solo correo tras 45 s de calma (o al salir de la pestaña)
+const RDG_COLA = { c: [], t: null };
+function rdgAvisar(accion, r, detalle) {
+  RDG_COLA.c.push({ accion, elemento: r && r.elemento, fecha: r && r.fecha, cantidad: r && r.cantidad, detalle: detalle || '', hora: new Date().toISOString() });
+  clearTimeout(RDG_COLA.t); RDG_COLA.t = setTimeout(rdgEnviarAviso, 45000);
+}
+async function rdgEnviarAviso() {
+  clearTimeout(RDG_COLA.t); const c = RDG_COLA.c.splice(0); if (!c.length) return;
+  try { const r = await fetch(SB_URL + '/functions/v1/reintegros-notificar', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY }, body: JSON.stringify({ actor: (CU && CU.nombre) || '', actorEmail: (CU && CU.email) || '', cambios: c }) }); if (!r.ok) throw new Error('aviso ' + r.status); }
+  catch (e) { RDG_COLA.c.unshift(...c); console.warn('Aviso de reintegros:', e.message); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') rdgEnviarAviso(); });
+const RDG_ETQ = { elemento: 'Colaborador', tipo: 'Tipo', fecha: 'Fecha', cantidad: 'Cantidad', categoria: 'Categoría', concepto: 'Concepto', descripcion: 'Descripción', seguimiento: 'Seguimiento', quincena: 'Quincena', asignado_a: 'Asignado a' };
+function rdgDiff(a, d) { return Object.keys(RDG_ETQ).filter(k => String(a[k] == null ? '' : a[k]) !== String(d[k] == null ? '' : d[k]) && !(k === 'cantidad' && Number(a[k]) === Number(d[k]))).map(k => RDG_ETQ[k] + ': ' + (a[k] == null || a[k] === '' ? '(vacío)' : a[k]) + ' → ' + (d[k] == null || d[k] === '' ? '(vacío)' : d[k])); }
 const rdgPdf = u => /\.pdf(\?|$)/i.test(u || '');
 function rdgNum(v) { let t = String(v == null ? '' : v).replace(/[$\s]/g, ''); if (!t) return NaN; if (/,/.test(t) && /\./.test(t)) t = t.replace(/\./g, '').replace(',', '.'); else if (/,/.test(t)) t = t.replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); return parseFloat(t); }
 function rdgThumb(r, c) {
@@ -37113,7 +37127,7 @@ async function rdgPatch(id, datos) {
   const d = Object.assign({ modificado_por: (CU && CU.nombre) || '', modificado: new Date().toISOString() }, datos);
   const r = await sb.patch('reintegros_deducciones', 'id=eq.' + id, d); const x = rdgBy(id); if (x) Object.assign(x, d, (r && r[0]) || {}); return x;
 }
-async function rdgSeg(id, v) { try { await rdgPatch(id, { seguimiento: v }); toast('Seguimiento: ' + v, 'ok'); rdgGrid(); } catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); rdgGrid(); } }
+async function rdgSeg(id, v) { const r0 = rdgBy(id), ant = r0 && r0.seguimiento; try { await rdgPatch(id, { seguimiento: v }); if (r0 && ant !== v) rdgAvisar('Seguimiento', r0, (ant || '(vacío)') + ' → ' + v); toast('Seguimiento: ' + v, 'ok'); rdgGrid(); } catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); rdgGrid(); } }
 function rdgComprimir(file) {
   return new Promise((ok, mal) => { const im = new Image(), u = URL.createObjectURL(file); im.onload = () => { const m = 1800, s = Math.min(1, m / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * s); c.height = Math.round(im.height * s); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : mal(new Error('no comprime')), 'image/jpeg', 0.86); }; im.onerror = () => { URL.revokeObjectURL(u); mal(new Error('imagen no válida')); }; im.src = u; });
 }
@@ -37128,7 +37142,7 @@ async function rdgSubirArchivo(file, id, campo) {
 function rdgSubir(id, campo) {
   const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*,.pdf';
   i.onchange = async () => { const f = i.files && i.files[0]; if (!f) return; toast('Subiendo ' + f.name + '…', 'inf');
-    try { const u = await rdgSubirArchivo(f, id, campo); await rdgPatch(id, { [campo + '_url']: u, [campo + '_nombre']: f.name }); toast('✅ Imagen cargada', 'ok'); rdgGrid(); rdgCerrarVer(); }
+    try { const u = await rdgSubirArchivo(f, id, campo); await rdgPatch(id, { [campo + '_url']: u, [campo + '_nombre']: f.name }); rdgAvisar('Imagen cargada', rdgBy(id), (campo === 'recibo' ? 'Recibo: ' : 'Anexo: ') + f.name); toast('✅ Imagen cargada', 'ok'); rdgGrid(); rdgCerrarVer(); }
     catch (e) { toast('No se pudo cargar: ' + e.message, 'er'); } };
   i.click();
 }
@@ -37142,10 +37156,10 @@ function rdgVer(id, campo) {
     + (rdgPdf(u) ? '<iframe src="' + rdgE(u) + '" style="flex:1;width:min(1000px,96vw);border:0;background:#fff;border-radius:8px"></iframe>' : '<div style="flex:1;overflow:auto;max-width:96vw;text-align:center"><img src="' + rdgE(u) + '" style="max-width:100%;max-height:calc(100vh - 90px);border-radius:8px;background:#fff" onerror="this.outerHTML=\'<div style=&quot;color:#fff;padding:30px&quot;>⚠ La imagen no carga. Usa «Reemplazar» para subirla de nuevo.</div>\'"></div>');
   document.body.appendChild(d);
 }
-async function rdgQuitar(id, campo) { if (!confirm('¿Quitar esta imagen del registro?')) return; try { await rdgPatch(id, { [campo + '_url']: null }); toast('Imagen quitada', 'ok'); rdgCerrarVer(); rdgGrid(); } catch (e) { toast('No se pudo: ' + e.message, 'er'); } }
+async function rdgQuitar(id, campo) { if (!confirm('¿Quitar esta imagen del registro?')) return; try { await rdgPatch(id, { [campo + '_url']: null }); rdgAvisar('Imagen quitada', rdgBy(id), campo === 'recibo' ? 'Recibo' : 'Anexo'); toast('Imagen quitada', 'ok'); rdgCerrarVer(); rdgGrid(); } catch (e) { toast('No se pudo: ' + e.message, 'er'); } }
 async function rdgEliminar(id) {
   const r = rdgBy(id); if (!r || !confirm('¿Eliminar este registro?\n' + r.elemento + ' · ' + rdgFecha(r.fecha) + ' · ' + rdgM(r.cantidad) + '\nNo se puede deshacer.')) return;
-  try { await sb.delete('reintegros_deducciones', 'id=eq.' + id); RDG.rows = RDG.rows.filter(x => x.id !== id); toast('Registro eliminado', 'ok'); rdgGrid(); } catch (e) { toast('No se pudo eliminar: ' + e.message, 'er'); }
+  try { await sb.delete('reintegros_deducciones', 'id=eq.' + id); rdgAvisar('Eliminado', r, r.descripcion || ''); RDG.rows = RDG.rows.filter(x => x.id !== id); toast('Registro eliminado', 'ok'); rdgGrid(); } catch (e) { toast('No se pudo eliminar: ' + e.message, 'er'); }
 }
 function rdgCerrarForm() { const m = document.getElementById('rdg-form'); if (m) m.remove(); }
 function rdgEditar(id) {
@@ -37178,9 +37192,12 @@ async function rdgGuardar(id) {
   const b = document.getElementById('rdgf_ok'); if (b) { b.disabled = true; b.textContent = 'Guardando…'; }
   try {
     const fr = document.getElementById('rdgf_recibo').files[0], fa = document.getElementById('rdgf_anexo').files[0];
+    const nuevo = !id, ant = nuevo ? null : Object.assign({}, rdgBy(id));
     if (id) { await rdgPatch(id, d); } else { const nu = await sb.post('reintegros_deducciones', Object.assign({ creado_por: (CU && CU.nombre) || '', modificado_por: (CU && CU.nombre) || '' }, d)); id = nu && nu[0] && nu[0].id; RDG.rows.unshift(nu[0]); }
     const x = {}; if (fr) { x.recibo_url = await rdgSubirArchivo(fr, id, 'recibo'); x.recibo_nombre = fr.name; } if (fa) { x.anexo_url = await rdgSubirArchivo(fa, id, 'anexo'); x.anexo_nombre = fa.name; }
     if (Object.keys(x).length) await rdgPatch(id, x);
+    const det = nuevo ? [] : rdgDiff(ant, d); if (fr) det.push('Recibo cargado: ' + fr.name); if (fa) det.push('Anexo cargado: ' + fa.name);
+    if (nuevo || det.length) rdgAvisar(nuevo ? 'Nuevo registro' : 'Editado', rdgBy(id) || d, nuevo ? (d.descripcion || '') + (det.length ? ' · ' + det.join(' · ') : '') : det.join(' · '));
     toast('✅ Guardado', 'ok'); rdgCerrarForm(); rdgGrid();
   } catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); if (b) { b.disabled = false; b.textContent = '💾 Guardar'; } }
 }
