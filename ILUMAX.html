@@ -35697,6 +35697,11 @@ async function cmCargarMes(){
   }
   CM.man = (await cmCfg('com_manual_'+CM.mes)) || {};
   try{ CM.pptoCanal = ((await cmCfg('rv_ppto_canal')) || {})[CM.mes] || {}; }catch(e){ CM.pptoCanal = {}; }
+  // Recaudo de la líder de canal (pagos de Cartera con ejecutivo JLOPEZ/JCUBILLOS en el mes)
+  CM.recLider = null;
+  try{ const t = await sb.get('configuracion','clave=eq.rv_link_token&select=valor'), k = (t && t[0] && t[0].valor) || '';
+    const x = await fetch(SB_URL+'/functions/v1/comisiones-recaudo-lider?k='+encodeURIComponent(k)+'&mes='+CM.mes, {headers:{apikey:SB_KEY, Authorization:'Bearer '+SB_KEY}}), j = await x.json();
+    if(j && j.ok) CM.recLider = {rec:j.recaudo, n:j.pagos}; }catch(e){ console.warn('Recaudo de la líder', e); }
 }
 async function cmSiesa(){
   const hoy = new Date(), mesAct = hoy.getFullYear()+'-'+String(hoy.getMonth()+1).padStart(2,'0');
@@ -35728,19 +35733,21 @@ function cmCalcular(){
   const totV = Object.values(ventas).reduce((a,b)=>a+b,0), totP = Object.values(ppto).reduce((a,b)=>a+b,0), res = {};
   const hacer = p=>{
     const man = CM.man[p.id]||{}, items = (p.items||[]).map((it,i)=>{
-      const mi = (man.it||{})[i]||{}; let ap = 0, ar = 0, srcP = '';
+      const mi = (man.it||{})[i]||{}; let ap = 0, ar = 0, srcP = '', recL = null;
       if(it.f==='venta'){ ap = ppto[p.id]||0; ar = ventas[p.id]||0; }
       else if(it.f==='total'){ ap = totP; ar = totV; }
       // Líder de canal: Venta = presupuesto de Homecenter + Hard Discount + Moderno contra lo facturado a su nombre en esos canales; Margen = 20 contra 20 (marcador de cumplido)
       else if(p.cargo==='lider' && it.f==='manual' && /^VENTA/.test(cmNorm(it.n))){ const L = /HOMECENTER|HARD DISCOUNT|MODERNO/;
         ap = Object.entries(CM.pptoCanal||{}).reduce((t,[k,v])=>t+(L.test(cmNorm(k))?(Number(v)||0):0),0); srcP = 'canal';
         ar = CM.datos.reduce((t,d)=>{ const q = cmPersDe(d.vend); return t+(q && q.id===p.id && L.test(cmNorm(d.canal))?(d.val||0):0); },0); }
-      else if(p.cargo==='lider' && it.f==='manual' && /^MARGEN/.test(cmNorm(it.n))){ ap = 20; ar = 20; }
+      // Segundo ítem de la líder: recaudo de sus clientes. Si el recaudo llega al 20 % de su presupuesto de venta se paga el 100 % (20 contra 20); si no, proporcional
+      else if(p.cargo==='lider' && it.f==='manual' && /^MARGEN|^RECAUDO/.test(cmNorm(it.n))){ const L = /HOMECENTER|HARD DISCOUNT|MODERNO/, pv = Object.entries(CM.pptoCanal||{}).reduce((t,[k,v])=>t+(L.test(cmNorm(k))?(Number(v)||0):0),0);
+        ap = 20; srcP = 'canal'; ar = CM.recLider && pv>0 ? Math.min(20, Math.round(CM.recLider.rec/pv*1000)/10) : 20; recL = CM.recLider ? {rec:CM.recLider.rec, pv} : null; }
       else if(it.f==='equipo'){ P.filter(q=>q.cargo==='vendedor' && res[q.id]).forEach(q=>{ const x = res[q.id].items.find(y=>y.n===it.n); if(x){ ap += x.ppto; ar += x.real; } });
         // La coordinadora se evalúa contra el presupuesto de su canal (Esp + Mixto + Proy. + Online + Distrib.), igual que en septiembre
         if(p.cargo==='coord' && /^VENTA/.test(cmNorm(it.n))){ const pc = CM_CANAL_COORD.reduce((a,k)=>a+(Number((CM.pptoCanal||{})[k])||0),0); if(pc>0){ ap = pc; srcP = 'canal'; } } }
       const pp = mi.p!=null && mi.p!=='' ? Number(mi.p) : ap, rr = mi.r!=null && mi.r!=='' ? Number(mi.r) : ar, cu = pp>0 ? rr/pp : 0;
-      return {n:it.n, peso:Number(it.peso)||0, f:it.f, srcP, autoP:ap, autoR:ar, ppto:pp, real:rr, cump:cu, res:cu*(Number(it.peso)||0)/100, ovP:mi.p!=null&&mi.p!=='', ovR:mi.r!=null&&mi.r!==''};
+      return {n:recL?'Recaudo ('+Math.round(recL.rec/1e6)+' M = '+(recL.pv>0?(Math.round(recL.rec/recL.pv*1000)/10):0)+' % del ppto; desde 20 % = 100 %)':it.n, peso:Number(it.peso)||0, f:it.f, srcP, autoP:ap, autoR:ar, ppto:pp, real:rr, cump:cu, res:cu*(Number(it.peso)||0)/100, ovP:mi.p!=null&&mi.p!=='', ovR:mi.r!=null&&mi.r!==''};
     });
     const cum = items.reduce((a,x)=>a+x.res,0), prem = cmPremio(cum);
     let pts = 0; const detPts = (R.puntos||[]).map(l=>{ const mv = (man.pts||{})[l.id], auto = !p.sinPts && (mv==null||mv==='') && l.id==='mix' && !!MX[p.id], v = p.sinPts ? 0 : auto ? Math.round(MX[p.id].total*1000)/10 : (Number(mv)||0); let x = 0;
