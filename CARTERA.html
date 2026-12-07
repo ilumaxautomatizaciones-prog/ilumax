@@ -149,7 +149,7 @@ function pintar() {
   $('out').style.display = '';
   const pos = sumB(D.cls), venc = D.cls.reduce((s, c) => s + c.b[1] + c.b[2] + c.b[3] + c.b[4], 0), v90 = D.cls.reduce((s, c) => s + c.b[4], 0), fav = D.cls.reduce((s, c) => s + c.fav, 0);
   const rec30 = D.recs.filter(r => Date.parse(hoy) - Date.parse(r.fecha) < 30 * 864e5).reduce((s, r) => s + r.valor, 0);
-  const tabs = [['cli', '👥 Saldo por cliente'], ['fac', '🧾 Facturas'], ['con', '🧮 Conciliación'], ['ven', '🧑‍💼 Vencidas por vendedor'], ['rec', '💵 Recaudos'], ['ppe', '📊 Ppto vs Ejecución'], ['ext', '🏦 Extracto bancario'], ['tes', '💰 Tesorería'], ['ct', '📦 Contados por despachar'], ['ccl', '🪪 Clientes'], ['ofac', '🛡️ OFAC']];
+  const tabs = [['cli', '👥 Saldo por cliente'], ['fac', '🧾 Facturas'], ['con', '🧮 Conciliación'], ['ven', '🧑‍💼 Vencidas por vendedor'], ['rec', '💵 Recaudos'], ['ppe', '📊 Ppto vs Ejecución'], ['ext', '🏦 Extracto bancario'], ['tes', '💰 Tesorería'], ['ct', '📦 Contados por despachar'], ['ccl', '🪪 Clientes'], ['ofac', '🛡️ OFAC'], ['cpv', '✉️ Correos a proveedores']];
   if (GIR.ok === undefined) girCheck();
   $('app').innerHTML = '<div class="kpis">'
     + kpiK('cli', 'Cartera por cobrar', fm(pos), D.cls.filter(c => c.tot > 0).length + ' clientes con saldo')
@@ -244,6 +244,8 @@ function vista(soloTabla) {
     cclVista();
   } else if (TAB === 'ofac') {
     ofacVista();
+  } else if (TAB === 'cpv') {
+    cpvVista();
   } else if (TT === 'gir' && GIR.ok) {
     girVista();
   } else if (TT === 'dc' && GIR.ok) {
@@ -641,6 +643,97 @@ async function ppeExcel() {
   const out = await ppeInyectarGraficos(await wb.xlsx.writeBuffer(), wg.id, charts), a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'PPTO_VS_EJECUCION_RECAUDO_' + PPE.mes + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
+/* ===== Correos a proveedores: fechas de pago (envío masivo desde el correo de la empresa) ===== */
+const CPV = { rows: null, pl: null, sel: new Set(), msg: '', cargando: false, ocupado: false };
+const CPV_MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const CPV_MAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+const cpvFecha = f => { const p = String(f || '').slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : ''; };
+const cpvFechaTxt = f => { const p = String(f || '').slice(0, 10).split('-'); return p.length === 3 ? (+p[2]) + ' de ' + CPV_MES[+p[1] - 1] + ' de ' + p[0] : ''; };
+const cpvDin = n => (n == null || n === '' || isNaN(Number(n))) ? '' : '$' + Math.round(Number(n)).toLocaleString('es-CO');
+const cpvCorreos = s => String(s || '').split(/[;,\s]+/).map(x => x.trim()).filter(Boolean);
+const cpvBy = id => (CPV.rows || []).find(r => r.id === id);
+function cpvQuien() { let q = ''; try { q = localStorage.getItem('cpv_quien') || ''; } catch (e) { } if (!q) { q = (prompt('Tu nombre (queda registrado quién envía los correos):') || '').trim().slice(0, 60); if (q) try { localStorage.setItem('cpv_quien', q); } catch (e) { } } return q || 'Cartera'; }
+async function cpvApi(accion, extra) { const r = await fnApiCpv(Object.assign({ accion, quien: cpvQuien() }, extra || {})); if (r.error) throw new Error(r.error); return r; }
+async function fnApiCpv(b) { try { const r = await fetch('https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-correos-prov?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } }
+function cpvMsg(t) { CPV.msg = t; const e = $('cpv-msg'); if (e) e.textContent = t; }
+function cpvRender(t, r) { const din = cpvDin(r.valor), m = { proveedor: r.proveedor || '', nit: r.nit || '', fecha_pago: cpvFechaTxt(r.fecha_pago), valor: din, valor_txt: din ? ' por valor de ' + din : '', nota: r.nota || '' }; return String(t || '').replace(/\{(\w+)\}/g, (x, k) => k in m ? m[k] : x); }
+function cpvEstado(r) { if (r.enviado_en) return '✅ Enviado ' + String(r.enviado_en).slice(0, 10).split('-').reverse().join('/') + (r.enviado_por ? ' · ' + r.enviado_por : ''); if (r.error) return '⚠ ' + r.error; const pa = cpvCorreos(r.correo); if (!pa.length) return '⛔ Sin correo'; if (pa.some(x => !CPV_MAIL.test(x))) return '⛔ Correo no válido'; if (!r.fecha_pago) return '⛔ Sin fecha de pago'; return '⏳ Pendiente'; }
+const cpvListo = r => !r.enviado_en && cpvEstado(r) === '⏳ Pendiente' || (!r.enviado_en && /^⚠/.test(cpvEstado(r)) && cpvCorreos(r.correo).length && cpvCorreos(r.correo).every(x => CPV_MAIL.test(x)) && r.fecha_pago);
+function cpvCols() {
+  const inp = (r, c, w, tipo) => '<input ' + (tipo ? 'type="' + tipo + '" ' : '') + 'style="width:' + w + 'px" value="' + esc(r[c] == null ? '' : (c === 'valor' ? Math.round(r[c]) : r[c])) + '" onchange="cpvEd(' + r.id + ',\'' + c + '\',this.value)">';
+  return [
+    { k: 'sel', t: '✔', v: r => CPV.sel.has(r.id) ? 'Sí' : 'No', h: r => '<input type="checkbox" ' + (CPV.sel.has(r.id) ? 'checked ' : '') + 'onchange="cpvSel(' + r.id + ',this.checked)">' },
+    { k: 'proveedor', t: 'Proveedor', v: r => r.proveedor || '', h: r => inp(r, 'proveedor', 210) },
+    { k: 'nit', t: 'NIT', v: r => r.nit || '', h: r => inp(r, 'nit', 100) },
+    { k: 'correo', t: 'Correo(s)', v: r => r.correo || '', h: r => inp(r, 'correo', 230) },
+    { k: 'fecha_pago', t: 'Fecha de pago', v: r => r.fecha_pago || '', date: true, h: r => inp(r, 'fecha_pago', 130, 'date') },
+    { k: 'valor', t: 'Valor (opcional)', v: r => Number(r.valor) || 0, num: true, sum: true, h: r => inp(r, 'valor', 105) },
+    { k: 'nota', t: 'Nota (opcional)', v: r => r.nota || '', h: r => inp(r, 'nota', 200) },
+    { k: 'estado', t: 'Estado', v: r => cpvEstado(r), h: r => '<span style="font-size:12px">' + esc(cpvEstado(r)) + '</span>' },
+    { k: 'acc', t: '', v: r => '', h: r => '<button class="btn g" title="Eliminar" onclick="cpvDel(' + r.id + ')">🗑</button>' + (r.enviado_en ? ' <button class="btn g" title="Marcar para poder enviarlo otra vez" onclick="cpvReset(' + r.id + ')">↺</button>' : '') }
+  ];
+}
+async function cpvCargar() { try { const d = await cpvApi('listar'); CPV.rows = d.filas || []; CPV.pl = d.plantilla; CPV.msg = ''; } catch (e) { CPV.rows = CPV.rows || []; CPV.msg = 'No se pudo leer: ' + e.message; } }
+function cpvVista() {
+  const c = $('cont'); if (!c) return;
+  if (!CPV.rows && !CPV.cargando) { CPV.cargando = true; cpvCargar().then(() => { CPV.cargando = false; if (TAB === 'cpv') vista(); }); }
+  if (!CPV.rows) { c.innerHTML = '<div class="card"><h2>✉️ Correos a proveedores</h2><div class="inf">Cargando…</div></div>'; return; }
+  const P = CPV.pl || {};
+  c.innerHTML = '<div class="card"><h2>✉️ Correos a proveedores · fechas de pago</h2><div class="n" style="padding:6px 14px">Carga los proveedores con su correo y fecha de pago (Excel o a mano), revisa el mensaje, prueba y envía. Cada proveedor recibe su propio correo, desde el correo de la empresa.</div>'
+    + '<div style="padding:0 14px 10px;display:grid;gap:8px;max-width:820px"><label class="n">Asunto<input id="cpv-asu" style="width:100%" value="' + esc(P.asunto || '') + '"></label>'
+    + '<label class="n">Mensaje (usa {proveedor} {nit} {fecha_pago} {valor} {valor_txt} {nota})<textarea id="cpv-cue" rows="9" style="width:100%;font:inherit">' + esc(P.cuerpo || '') + '</textarea></label>'
+    + '<label class="n">Con copia a (opcional, separados por coma)<input id="cpv-cc" style="width:100%" value="' + esc(P.cc || '') + '"></label>'
+    + '<div class="bar" style="padding:0"><button class="btn g" onclick="cpvPlantilla()">💾 Guardar mensaje</button><button class="btn g" onclick="cpvPrevia()">👁 Vista previa</button><button class="btn g" onclick="cpvPrueba()">📧 Enviar prueba a mi correo</button></div></div></div>'
+    + '<div class="card"><div class="bar" style="padding:10px 14px 0"><button class="btn g" onclick="cpvAgregar()">➕ Agregar proveedor</button><button class="btn g" onclick="cpvExcelIn()">📥 Cargar Excel</button><button class="btn g" onclick="cpvPlantillaXlsx()">⬇ Plantilla Excel</button><button class="btn g" onclick="cpvSelListos()">☑ Seleccionar los pendientes listos</button><button class="btn g" onclick="CPV.sel.clear();cpvPaint()">☐ Quitar selección</button><button class="btn" id="cpv-env" onclick="cpvEnviar()">✉️ Enviar a los seleccionados</button><span class="n" id="cpv-msg">' + esc(CPV.msg) + '</span></div><div id="cpv-kpi" class="n" style="padding:4px 14px"></div>' + xgBar('cpv') + '<div class="tw" id="xg_cpv"></div></div>';
+  cpvPaint();
+}
+function cpvPaint() {
+  if (!CPV.rows || !$('xg_cpv')) return; const R = CPV.rows, k = $('cpv-kpi');
+  if (k) k.innerHTML = '<b>' + R.length + '</b> proveedores · ✅ enviados <b>' + R.filter(r => r.enviado_en).length + '</b> · ⏳ listos para enviar <b>' + R.filter(cpvListo).length + '</b> · ⛔ con datos incompletos <b>' + R.filter(r => !r.enviado_en && /^⛔/.test(cpvEstado(r))).length + '</b> · seleccionados <b>' + CPV.sel.size + '</b>';
+  xgInit('cpv', cpvCols(), { rows: R, limit: 800, nombre: 'Correos_proveedores', attr: r => r.enviado_en ? ' style="background:#f0fdf4"' : r.error ? ' style="background:#fef2f2"' : '' }); xgPaint('cpv');
+}
+function cpvSel(id, on) { if (on) CPV.sel.add(id); else CPV.sel.delete(id); const k = $('cpv-kpi'); if (k) cpvPaint(); }
+function cpvSelListos() { CPV.sel = new Set((CPV.rows || []).filter(cpvListo).map(r => r.id)); cpvPaint(); }
+async function cpvEd(id, campo, v) { const r = cpvBy(id); if (!r) return; const o = { id }; ['proveedor', 'nit', 'correo', 'fecha_pago', 'valor', 'nota'].forEach(k => { o[k] = r[k]; }); o[campo] = campo === 'valor' ? (String(v).trim() === '' ? null : Number(String(v).replace(/[^\d.,-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.'))) : v.trim(); try { const d = await cpvApi('guardar', { filas: [o] }); if (d.filas && d.filas[0]) Object.assign(r, d.filas[0]); } catch (e) { cpvMsg('No se pudo guardar: ' + e.message); } cpvPaint(); }
+async function cpvAgregar() { try { const d = await cpvApi('guardar', { filas: [{ proveedor: '' }] }); (d.filas || []).forEach(f => CPV.rows.push(f)); cpvPaint(); } catch (e) { cpvMsg('No se pudo agregar: ' + e.message); } }
+async function cpvDel(id) { const r = cpvBy(id); if (!r || !confirm('¿Eliminar a ' + (r.proveedor || 'este proveedor') + ' de la lista?')) return; try { await cpvApi('eliminar', { ids: [id] }); CPV.rows = CPV.rows.filter(x => x.id !== id); CPV.sel.delete(id); cpvPaint(); } catch (e) { cpvMsg('No se pudo eliminar: ' + e.message); } }
+async function cpvReset(id) { const r = cpvBy(id); if (!r) return; try { const d = await cpvApi('guardar', { filas: [{ id, proveedor: r.proveedor, nit: r.nit, correo: r.correo, fecha_pago: r.fecha_pago, valor: r.valor, nota: r.nota, reset: true }] }); if (d.filas && d.filas[0]) Object.assign(r, d.filas[0]); cpvPaint(); } catch (e) { cpvMsg('No se pudo: ' + e.message); } }
+function cpvPl() { return { asunto: ($('cpv-asu').value || '').trim(), cuerpo: $('cpv-cue').value || '', cc: ($('cpv-cc').value || '').trim() }; }
+async function cpvPlantilla() { const p = cpvPl(); try { await cpvApi('plantilla', p); CPV.pl = p; cpvMsg('✅ Mensaje guardado'); } catch (e) { cpvMsg('No se pudo guardar: ' + e.message); } }
+function cpvPrevia() { const p = cpvPl(), r = (CPV.rows || []).find(x => CPV.sel.has(x.id)) || (CPV.rows || [])[0] || { proveedor: 'PROVEEDOR EJEMPLO SAS', nit: '900123456', fecha_pago: new Date().toISOString().slice(0, 10), valor: 1500000, nota: '' }; const d = document.createElement('div'); d.id = 'cpv-prev'; d.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9000;display:flex;align-items:center;justify-content:center;padding:14px'; d.onclick = e => { if (e.target === d) d.remove(); }; d.innerHTML = '<div style="background:#fff;color:#0f172a;border-radius:12px;max-width:720px;width:100%;max-height:90vh;overflow:auto;padding:16px"><div style="display:flex;justify-content:space-between;margin-bottom:8px"><b>👁 Vista previa (con los datos de ' + esc(r.proveedor || '—') + ')</b><button class="btn g" onclick="this.closest(\'#cpv-prev\').remove()">✕</button></div><div style="font-size:12px;color:#64748b">Para: ' + esc(r.correo || '(sin correo)') + '</div><div style="font-weight:700;margin:6px 0">' + esc(cpvRender(p.asunto, r)) + '</div><div style="white-space:pre-wrap;font-size:14px;line-height:1.5">' + esc(cpvRender(p.cuerpo, r)) + '</div></div>'; document.body.appendChild(d); }
+async function cpvPrueba() {
+  let m = ''; try { m = localStorage.getItem('cpv_prueba') || ''; } catch (e) { } m = (prompt('¿A qué correo envío la prueba?', m) || '').trim(); if (!m) return; if (!CPV_MAIL.test(m)) { alert('Correo no válido'); return; } try { localStorage.setItem('cpv_prueba', m); } catch (e) { }
+  const r = (CPV.rows || []).find(x => CPV.sel.has(x.id)) || (CPV.rows || []).find(x => x.fecha_pago && cpvCorreos(x.correo).length); if (!r) { alert('Agrega un proveedor con correo y fecha de pago para probar.'); return; }
+  cpvMsg('Enviando prueba…'); try { const d = await cpvApi('enviar', { ids: [r.id], prueba: m, plantilla: cpvPl() }); const x = d.res && d.res[0]; cpvMsg(x && x.ok ? '✅ Prueba enviada a ' + m + ' (con los datos de ' + (r.proveedor || '') + ')' : '⚠ No se pudo: ' + (x && x.error)); } catch (e) { cpvMsg('⚠ ' + e.message); }
+}
+async function cpvEnviar() {
+  if (CPV.ocupado) return; const ids = (CPV.rows || []).filter(r => CPV.sel.has(r.id) && !r.enviado_en && cpvListo(r)).map(r => r.id), omit = CPV.sel.size - ids.length;
+  if (!ids.length) { alert('No hay proveedores seleccionados listos para enviar (con correo válido, fecha de pago y sin enviar antes).'); return; }
+  if (!confirm('Se enviará un correo a ' + ids.length + ' proveedor(es) con el mensaje de arriba (' + cpvPl().asunto + ').' + (omit ? '\n' + omit + ' seleccionado(s) se omiten por estar incompletos o ya enviados.' : '') + '\n\nEsto no se puede deshacer. ¿Enviar?')) return;
+  CPV.ocupado = true; const b = $('cpv-env'); if (b) b.disabled = true; let ok = 0, mal = 0; const pl = cpvPl();
+  for (let i = 0; i < ids.length; i += 15) {
+    const lote = ids.slice(i, i + 15); cpvMsg('Enviando ' + Math.min(i + 15, ids.length) + ' de ' + ids.length + '…');
+    try { const d = await cpvApi('enviar', { ids: lote, plantilla: pl }); (d.res || []).forEach(x => { x.ok ? ok++ : mal++; }); } catch (e) { mal += lote.length; }
+  }
+  CPV.ocupado = false; CPV.sel.clear(); await cpvCargar(); cpvMsg('✅ ' + ok + ' enviados' + (mal ? ' · ⚠ ' + mal + ' con error (mira la columna Estado)' : '')); if (TAB === 'cpv') cpvVista();
+}
+function cpvPlantillaXlsx() { if (typeof XLSX === 'undefined') { alert('No cargó la librería de Excel.'); return; } const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Proveedor', 'NIT', 'Correo', 'Fecha de pago', 'Valor', 'Nota'], ['PROVEEDOR EJEMPLO SAS', '900123456', 'cartera@proveedor.com', '2026-12-18', 1500000, 'Factura FE-1234']]), 'Proveedores'); XLSX.writeFile(wb, 'Plantilla_correos_proveedores.xlsx'); }
+function cpvExcelIn() {
+  if (typeof XLSX === 'undefined') { alert('No cargó la librería de Excel.'); return; } const i = document.createElement('input'); i.type = 'file'; i.accept = '.xlsx,.xls,.csv';
+  i.onchange = async () => { const f = i.files && i.files[0]; if (!f) return; cpvMsg('Leyendo ' + f.name + '…');
+    try {
+      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: false }), A = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' }), n = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z]/g, '');
+      const hi = A.findIndex(r => r.some(c => /proveedor|tercero|razon/.test(n(c)))); if (hi < 0) throw new Error('No encontré la fila de encabezados (Proveedor, NIT, Correo, Fecha de pago, Valor, Nota). Usa la plantilla.');
+      const H = A[hi].map(n), ix = re => H.findIndex(h => re.test(h)), c = { prov: ix(/proveedor|tercero|razon/), nit: ix(/^nit|cedula|identificacion/), mail: ix(/correo|mail/), fec: ix(/fecha|pago/), val: ix(/valor|monto|total/), nota: ix(/nota|observ|detalle|factura/) };
+      const fe = v => { if (typeof v === 'number') return new Date(Math.round((v - 25569) * 864e5)).toISOString().slice(0, 10); const t = String(v || '').trim(), m1 = t.match(/^(\d{4})-(\d{2})-(\d{2})/), m2 = t.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/); return m1 ? m1[0] : m2 ? m2[3] + '-' + m2[2].padStart(2, '0') + '-' + m2[1].padStart(2, '0') : null; };
+      const g = (r, k) => c[k] >= 0 ? r[c[k]] : '', L = A.slice(hi + 1).filter(r => String(g(r, 'prov')).trim() || String(g(r, 'mail')).trim()).map(r => ({ proveedor: String(g(r, 'prov')).trim(), nit: String(g(r, 'nit')).trim(), correo: String(g(r, 'mail')).trim(), fecha_pago: fe(g(r, 'fec')), valor: typeof g(r, 'val') === 'number' ? g(r, 'val') : (String(g(r, 'val')).trim() ? Number(String(g(r, 'val')).replace(/[^\d.,-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.')) : null), nota: String(g(r, 'nota')).trim() }));
+      if (!L.length) throw new Error('El archivo no trae proveedores.'); if (!confirm('Se agregarán ' + L.length + ' proveedores a la lista. ¿Continuar?')) { cpvMsg(''); return; }
+      for (let k = 0; k < L.length; k += 200) { const d = await cpvApi('guardar', { filas: L.slice(k, k + 200) }); (d.filas || []).forEach(x => CPV.rows.push(x)); }
+      cpvMsg('✅ ' + L.length + ' proveedores cargados'); cpvPaint();
+    } catch (e) { cpvMsg('⚠ ' + e.message); } };
+  i.click();
+}
+
 const FN2 = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-rc-fechas';
 async function fnApi(b) { try { const r = await fetch(FN2 + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } }
 const ppeDias = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
