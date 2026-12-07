@@ -635,6 +635,8 @@ const anFin = () => { if (AN.res) return AN.corte; const [y, m] = AN.hasta.split
 const anF = f => f.slice(8, 10) + '/' + f.slice(5, 7) + '/' + f.slice(0, 4);
 const anDoc = f => f[5] + '-' + String(f[6]).padStart(8, '0');
 const anClave = r => r.man ? 'NT|' + r.k0 : r.k0 || [r.cta, r.nit, r.doc, Math.round(r.val)].join('|'); // la llave no cambia aunque se edite el valor
+// Tipo del documento con el que se hizo el anticipo: de «001-NI-00000001» o «PE-00000599-00» sale NI / PE
+const anTipo = r => { const m = String(r.docOrig || r.doc || '').match(/(?:^|-)([A-Z]{1,4})-\d/); return m ? m[1] : ''; };
 function anInfo(r) {
   const g = Object.assign({}, (AN.notas || {})[anClave(r)], AN.pend[anClave(r)]), B = AN.libro || { docs: {}, nits: {} };
   const b = B.docs[[r.nit, r.doc.replace(/-\d\d$/, ''), Math.round(r.val)].join('|')] || {};
@@ -651,7 +653,7 @@ function anCruzar(filas) {
     const aplicar = (c, d) => { const v = Math.min(c.r, c2(d.val - d.abono)); if (v > 0) { d.abono = c2(d.abono + v); c.r = c2(c.r - v); } };
     C.forEach(c => { const d = D.find(d => !d.abono && Math.abs(d.val - c.r) < 0.01); if (d) aplicar(c, d); });
     C.forEach(c => D.forEach(d => { if (c.r > 0) aplicar(c, d); }));
-    const fila = (f, val, abono) => ({ fecha: f[0], cta: f[1], nomCta: f[2], nit: f[3], nom: f[4], doc: anDoc(f), det: anDoc(f) + ' ' + f[7], val, abono, saldo: c2(val - abono) });
+    const fila = (f, val, abono) => ({ fecha: f[0], cta: f[1], nomCta: f[2], nit: f[3], nom: f[4], doc: anDoc(f), det: anDoc(f) + ' ' + f[7], docOrig: anDoc(f), val, abono, saldo: c2(val - abono) });
     D.forEach(d => { if (c2(d.val - d.abono) > 0) abiertos.push(fila(d.f, d.val, d.abono)); });
     C.forEach(c => { if (c.r > 0) contra.push(fila(c.f, 0, c.r)); });
   });
@@ -672,10 +674,10 @@ function anLeerSiesa(A) {
     const ter = typeof a === 'string' && t.match(/^\s+(\S+)\s+(.*)$/);
     if (ter) { T = { cta, nom, nit: ter[1], razon: ter[2].trim(), ini: num(r[8]), fin: num(r[11]), g: {}, movs: [], db: num(r[9]), cr: num(r[10]) }; terceros.push(T); return; }
     if (T && r[1] && /^(\d{4}-\d{2}-\d{2}|\d{5}(\.\d+)?$)/.test(t)) {
-      const ref = String(r[7] || r[1]).trim(), g = T.g[ref] = T.g[ref] || { db: 0, cr: 0, fecha: '', det: '' };
+      const ref = String(r[7] || r[1]).trim(), g = T.g[ref] = T.g[ref] || { db: 0, cr: 0, fecha: '', det: '', docDb: '' };
       T.movs.push([T.cta, T.nom, T.nit, T.razon, iso(a), String(r[1]).trim(), ref, String(r[4] || '').trim(), num(r[9]), num(r[10])]);
       g.db += num(r[9]); g.cr += num(r[10]);
-      if (num(r[9]) > 0 && !g.fecha) { g.fecha = iso(a); g.det = String(r[4] || ref).trim(); }
+      if (num(r[9]) > 0 && !g.fecha) { g.fecha = iso(a); g.det = String(r[4] || ref).trim(); g.docDb = String(r[1]).trim(); }
     }
   });
   const usar = terceros.filter(t => !AN_FUERA.includes(t.cta));
@@ -684,7 +686,7 @@ function anLeerSiesa(A) {
   usar.forEach(t => {
     const fila = (fecha, doc, det, val, abono) => ({ fecha, cta: t.cta, nomCta: t.nom, nit: t.nit, nom: t.razon, doc, det, val: c2(val), abono: c2(abono), saldo: c2(val - abono) });
     let previo = 0, suma = 0; const antes = new Date(new Date(ini) - 864e5).toISOString().slice(0, 10);
-    Object.entries(t.g).forEach(([ref, g]) => { const s = c2(g.db - g.cr); if (s >= 0.5) { abiertos.push(fila(g.fecha, ref, g.det, g.db, g.cr)); suma += s; } else if (s < 0) previo += s; });
+    Object.entries(t.g).forEach(([ref, g]) => { const s = c2(g.db - g.cr); if (s >= 0.5) { abiertos.push(Object.assign(fila(g.fecha, ref, g.det, g.db, g.cr), { docOrig: g.docDb })); suma += s; } else if (s < 0) previo += s; });
     const resto = c2(t.ini + previo); // lo que venía de antes, menos lo que se le abonó este año
     if (Math.abs(resto) >= 0.5) { (resto > 0 ? abiertos : contra).push(resto > 0 ? fila(antes, 'SALDO-ANTERIOR', 'Saldo anterior al ' + anF(ini) + ' sin legalizar', t.ini, -previo) : fila(fin, 'SIN-CRUCE', 'Créditos sin anticipo que cruzar', 0, -resto)); suma += resto; }
     if (Math.abs(suma - t.fin) > 2) mal.push(t.razon);
@@ -1012,16 +1014,16 @@ function anHtml() {
   h += '<div class="bar"><button class="btn" onclick="anExcel()">📊 Descargar Excel</button><button class="btn g" id="anGuardar" onclick="anGuardar()">💾 Guardar notas</button><label>🔍 Tercero o NIT <input value="' + esc(AN.q || '') + '" placeholder="Buscar…" style="width:200px" onchange="AN.q=this.value;pintar()"></label><label>Mes del anticipo <select onchange="AN.mesF=this.value;pintar()"><option value="">Todos</option>' + meses.map(m => '<option value="' + m + '"' + (AN.mesF === m ? ' selected' : '') + '>' + nm(m) + '</option>').join('') + '</select></label><label><input type="checkbox" ' + (AN.agr ? 'checked' : '') + ' onchange="AN.agr=this.checked;pintar()"> Sumar por tercero</label><button class="btn g" onclick="AN.agregar=!AN.agregar;pintar()">➕ Agregar línea</button>' + (nDel ? '<button class="btn g" onclick="anRestDel()">↩ Restaurar eliminados (' + nDel + ')</button>' : '') + '</div>';
   if (AN.agregar) h += '<div class="bar" style="flex-wrap:wrap"><label>Cuenta <input id="anNcta" value="' + esc(AN.cta) + '" style="width:110px" list="anCtas"></label><datalist id="anCtas">' + [...new Set(todo.map(r => r.cta))].map(c => '<option value="' + c + '">').join('') + '</datalist><label>Fecha <input id="anNfec" type="date" value="' + fin + '"></label><label>NIT <input id="anNnit" style="width:110px"></label><label>Tercero <input id="anNnom" style="width:220px"></label><label>Concepto <input id="anNdet" style="width:240px"></label><label>Valor <input id="anNval" style="width:110px"></label><label>Legalizado <input id="anNab" style="width:110px" value="0"></label><button class="btn" onclick="anAdd()">Agregar</button></div>';
   h += '<div class="inf">Mostrando ' + vis.length + ' de ' + todo.length + ' líneas · saldo ' + fm(vis.reduce((a, r) => a + r.saldo, 0)) + (AN.mesF || q ? ' · filtro activo' : '') + '. Lo que cambies o agregues aquí queda guardado y no se pierde al volver a consultar a Siesa; el Excel descargado lo incluye. Saldo = valor − legalizado.</div>';
-  h += anListas() + '<div class="tw" style="max-height:65vh;overflow:auto"><table><tr><th class="l">Fecha</th><th class="l">NIT</th><th class="l">Tercero</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th><th></th></tr>';
+  h += anListas() + '<div class="tw" style="max-height:65vh;overflow:auto"><table><tr><th class="l">Fecha</th><th class="l">NIT</th><th class="l">Tercero</th><th class="l">Tipo doc.</th><th class="l">Documento</th><th class="l">Concepto</th><th>Valor anticipo</th><th>Legalizado</th><th>Saldo</th><th>Días</th><th class="l">Responsable</th><th class="l">Nota</th><th></th></tr>';
   let cta = '', mes = '', ter = '';
   const kt = r => (r.val ? '' : 'c') + r.cta + '|' + r.nit + '|' + r.fecha.slice(0, 7), suma = (k, f) => vis.filter(r => kt(r) === k).reduce((a, r) => a + f(r), 0);
   const inp = (i, c, v, ov) => '<input style="width:105px;text-align:right' + (ov ? ';background:#fef9c3' : '') + '" value="' + Math.round(v) + '" onchange="anEd(' + i + ',\'' + c + '\',this.value)">';
   vis.forEach((r, i) => {
     const g = anInfo(r), t = (r.val ? '' : 'Créditos sin cruzar · ') + r.cta + ' · ' + r.nomCta, m = r.fecha.slice(0, 7);
-    if (t !== cta) { cta = t; mes = ''; ter = ''; h += '<tr class="tot"><td colspan="11" class="l">' + esc(t) + '</td></tr>'; }
-    if (m !== mes) { mes = m; ter = ''; const L = vis.filter(x => (x.val ? '' : 'c') + x.cta === (r.val ? '' : 'c') + r.cta && x.fecha.slice(0, 7) === m); h += '<tr style="background:#dbeafe;font-weight:700"><td colspan="6" class="l">📅 ' + nm(m) + ' · ' + L.length + ' líneas</td><td>' + fm(L.reduce((a, x) => a + x.saldo, 0)) + '</td><td colspan="4"></td></tr>'; }
-    if (AN.agr && kt(r) !== ter) { ter = kt(r); h += '<tr style="background:#f1f5f9;font-weight:700"><td></td><td class="l">' + esc(r.nit) + '</td><td colspan="2" class="l">' + esc(r.nom) + ' · ' + vis.filter(x => kt(x) === ter).length + ' líneas</td><td>' + fm(suma(ter, x => x.val)) + '</td><td>' + fm(suma(ter, x => x.abono)) + '</td><td><b>' + fm(suma(ter, x => x.saldo)) + '</b></td><td colspan="4"></td></tr>'; }
-    h += '<tr><td class="l">' + anF(r.fecha) + (r.man ? ' ✋' : '') + '</td><td class="l">' + esc(r.nit) + '</td><td class="l">' + esc(r.nom) + '</td><td class="l">' + esc(r.det) + '</td><td>' + inp(i, 'val', r.val, r.ov) + '</td><td>' + inp(i, 'abono', r.abono, r.ov) + '</td><td><b>' + fm(r.saldo) + '</b></td><td>' + Math.round((new Date(fin) - new Date(r.fecha)) / 864e5) + '</td><td class="l"><input list="anResp" placeholder="Buscar…" style="width:180px" value="' + esc(g.responsable) + '" onchange="anNota(' + i + ',\'responsable\',this.value)"></td><td class="l"><input list="anNotas" style="width:260px" value="' + esc(g.nota) + '" onchange="anNota(' + i + ',\'nota\',this.value)"></td><td><button class="btn g" title="Eliminar esta línea" onclick="anDel(' + i + ')">🗑</button></td></tr>';
+    if (t !== cta) { cta = t; mes = ''; ter = ''; h += '<tr class="tot"><td colspan="13" class="l">' + esc(t) + '</td></tr>'; }
+    if (m !== mes) { mes = m; ter = ''; const L = vis.filter(x => (x.val ? '' : 'c') + x.cta === (r.val ? '' : 'c') + r.cta && x.fecha.slice(0, 7) === m); h += '<tr style="background:#dbeafe;font-weight:700"><td colspan="8" class="l">📅 ' + nm(m) + ' · ' + L.length + ' líneas</td><td>' + fm(L.reduce((a, x) => a + x.saldo, 0)) + '</td><td colspan="4"></td></tr>'; }
+    if (AN.agr && kt(r) !== ter) { ter = kt(r); h += '<tr style="background:#f1f5f9;font-weight:700"><td></td><td class="l">' + esc(r.nit) + '</td><td colspan="4" class="l">' + esc(r.nom) + ' · ' + vis.filter(x => kt(x) === ter).length + ' líneas</td><td>' + fm(suma(ter, x => x.val)) + '</td><td>' + fm(suma(ter, x => x.abono)) + '</td><td><b>' + fm(suma(ter, x => x.saldo)) + '</b></td><td colspan="4"></td></tr>'; }
+    h += '<tr><td class="l">' + anF(r.fecha) + (r.man ? ' ✋' : '') + '</td><td class="l">' + esc(r.nit) + '</td><td class="l">' + esc(r.nom) + '</td><td class="l">' + esc(anTipo(r)) + '</td><td class="l">' + esc(r.docOrig || r.doc) + '</td><td class="l">' + esc(r.det) + '</td><td>' + inp(i, 'val', r.val, r.ov) + '</td><td>' + inp(i, 'abono', r.abono, r.ov) + '</td><td><b>' + fm(r.saldo) + '</b></td><td>' + Math.round((new Date(fin) - new Date(r.fecha)) / 864e5) + '</td><td class="l"><input list="anResp" placeholder="Buscar…" style="width:180px" value="' + esc(g.responsable) + '" onchange="anNota(' + i + ',\'responsable\',this.value)"></td><td class="l"><input list="anNotas" style="width:260px" value="' + esc(g.nota) + '" onchange="anNota(' + i + ',\'nota\',this.value)"></td><td><button class="btn g" title="Eliminar esta línea" onclick="anDel(' + i + ')">🗑</button></td></tr>';
   });
   return h + '</table></div></div>';
 }
