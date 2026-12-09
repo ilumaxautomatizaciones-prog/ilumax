@@ -670,10 +670,11 @@ function cpvCols() {
     { k: 'valor', t: 'Valor (opcional)', v: r => Number(r.valor) || 0, num: true, sum: true, h: r => inp(r, 'valor', 105) },
     { k: 'nota', t: 'Nota (opcional)', v: r => r.nota || '', h: r => inp(r, 'nota', 200) },
     { k: 'estado', t: 'Estado', v: r => cpvEstado(r), h: r => '<span style="font-size:12px">' + esc(cpvEstado(r)) + '</span>' },
+    { k: 'carta', t: 'Carta general', v: r => r.carta_enviada_en ? 'Enviada' : r.carta_error ? 'Error' : 'Pendiente', h: r => '<span style="font-size:12px">' + (r.carta_enviada_en ? '✅ ' + String(r.carta_enviada_en).slice(0, 10).split('-').reverse().join('/') : r.carta_error ? '⚠ ' + esc(r.carta_error) : '—') + '</span>' },
     { k: 'acc', t: '', v: r => '', h: r => '<button class="btn g" title="Eliminar" onclick="cpvDel(' + r.id + ')">🗑</button>' + (r.enviado_en ? ' <button class="btn g" title="Marcar para poder enviarlo otra vez" onclick="cpvReset(' + r.id + ')">↺</button>' : '') }
   ];
 }
-async function cpvCargar() { try { const d = await cpvApi('listar'); CPV.rows = d.filas || []; CPV.pl = d.plantilla; CPV.msg = ''; } catch (e) { CPV.rows = CPV.rows || []; CPV.msg = 'No se pudo leer: ' + e.message; } }
+async function cpvCargar() { try { const d = await cpvApi('listar'); CPV.rows = d.filas || []; CPV.pl = d.plantilla; CPV.plc = d.plantillaCarta; CPV.carta = d.carta || null; CPV.msg = ''; } catch (e) { CPV.rows = CPV.rows || []; CPV.msg = 'No se pudo leer: ' + e.message; } }
 function cpvVista() {
   const c = $('cont'); if (!c) return;
   if (!CPV.rows && !CPV.cargando) { CPV.cargando = true; cpvCargar().then(() => { CPV.cargando = false; if (TAB === 'cpv') vista(); }); }
@@ -684,6 +685,7 @@ function cpvVista() {
     + '<label class="n">Mensaje (usa {proveedor} {nit} {fecha_pago} {valor} {valor_txt} {nota})<textarea id="cpv-cue" rows="9" style="width:100%;font:inherit">' + esc(P.cuerpo || '') + '</textarea></label>'
     + '<label class="n">Con copia a (opcional, separados por coma)<input id="cpv-cc" style="width:100%" value="' + esc(P.cc || '') + '"></label>'
     + '<div class="bar" style="padding:0"><button class="btn g" onclick="cpvPlantilla()">💾 Guardar mensaje</button><button class="btn g" onclick="cpvPrevia()">👁 Vista previa</button><button class="btn g" onclick="cpvPrueba()">📧 Enviar prueba a mi correo</button></div></div></div>'
+    + cpvCartaCard()
     + '<div class="card"><div class="bar" style="padding:10px 14px 0"><label class="n">Vence desde <input type="date" id="cpv-d1"></label><label class="n">hasta <input type="date" id="cpv-d2"></label><button class="btn" onclick="cpvSiesa()">📥 Traer de Siesa (cuentas por pagar)</button><button class="btn g" onclick="cpvAgregar()">➕ Agregar proveedor</button><button class="btn g" onclick="cpvExcelIn()">📥 Cargar Excel</button><button class="btn g" onclick="cpvPlantillaXlsx()">⬇ Plantilla Excel</button><label class="n">Rotación desde <input type="date" id="cpv-rd" value="2026-01-01"></label><button class="btn g" onclick="cpvRotacion()">📊 Rotación de pagos a proveedores (Excel)</button><button class="btn g" onclick="cpvSelListos()">☑ Seleccionar los pendientes listos</button><button class="btn g" onclick="CPV.sel.clear();cpvPaint()">☐ Quitar selección</button><button class="btn" id="cpv-env" onclick="cpvEnviar()">✉️ Enviar a los seleccionados</button><span class="n" id="cpv-msg">' + esc(CPV.msg) + '</span></div><div id="cpv-kpi" class="n" style="padding:4px 14px"></div>' + xgBar('cpv') + '<div class="tw" id="xg_cpv"></div></div>';
   cpvPaint();
 }
@@ -736,6 +738,46 @@ async function cpvEnviar() {
     try { const d = await cpvApi('enviar', { ids: lote, plantilla: pl }); (d.res || []).forEach(x => { x.ok ? ok++ : mal++; }); } catch (e) { mal += lote.length; }
   }
   CPV.ocupado = false; CPV.sel.clear(); await cpvCargar(); cpvMsg('✅ ' + ok + ' enviados' + (mal ? ' · ⚠ ' + mal + ' con error (mira la columna Estado)' : '')); if (TAB === 'cpv') cpvVista();
+}
+
+/* --- Carta general (comunicado informativo con PDF adjunto, sin fecha de pago ni saldo) --- */
+const cpvCartaOk = r => !r.carta_enviada_en && cpvCorreos(r.correo).length && cpvCorreos(r.correo).every(x => CPV_MAIL.test(x));
+function cpvCartaCard() {
+  const P = CPV.plc || {}, C = CPV.carta;
+  return '<div class="card"><h2>📎 Carta general a proveedores (con PDF adjunto)</h2><div class="n" style="padding:6px 14px">Comunicado informativo igual para todos: no usa fecha de pago ni valor. Sube el PDF, revisa el mensaje, envía una prueba a tu correo y luego envía a los proveedores seleccionados (solo se envía una vez a cada uno).</div>'
+    + '<div style="padding:0 14px 10px;display:grid;gap:8px;max-width:820px">'
+    + '<div class="bar" style="padding:0"><span class="n" id="cpvc-pdf">' + (C ? '📄 <b>' + esc(C.nombre) + '</b> · ' + Math.round(C.tam / 1024) + ' KB · subido ' + esc(String(C.subido || '').slice(0, 10).split('-').reverse().join('/')) : '⚠ Aún no hay PDF cargado') + '</span><button class="btn g" onclick="cpvCartaSubir()">⬆ Subir / cambiar PDF</button>' + (C ? '<a class="btn g" target="_blank" href="https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-correos-prov?pdf=1">👁 Ver PDF</a>' : '') + '</div>'
+    + '<label class="n">Asunto<input id="cpvc-asu" style="width:100%" value="' + esc(P.asunto || '') + '"></label>'
+    + '<label class="n">Mensaje<textarea id="cpvc-cue" rows="8" style="width:100%;font:inherit">' + esc(P.cuerpo || '') + '</textarea></label>'
+    + '<label class="n">Con copia a (opcional, separados por coma)<input id="cpvc-cc" style="width:100%" value="' + esc(P.cc || '') + '"></label>'
+    + '<div class="bar" style="padding:0"><button class="btn g" onclick="cpvCartaGuardar()">💾 Guardar mensaje</button><button class="btn g" onclick="cpvCartaPrueba()">📧 Enviar prueba a mi correo</button><button class="btn g" onclick="cpvCartaSel()">☑ Seleccionar todos los que no la han recibido</button><button class="btn" id="cpvc-env" onclick="cpvCartaEnviar()">✉️ Enviar carta a los seleccionados</button><span class="n" id="cpvc-msg"></span></div></div></div>';
+}
+function cpvCartaMsg(t) { const e = $('cpvc-msg'); if (e) e.textContent = t; }
+function cpvCartaPl() { return { asunto: ($('cpvc-asu').value || '').trim(), cuerpo: $('cpvc-cue').value || '', cc: ($('cpvc-cc').value || '').trim() }; }
+function cpvCartaSubir() {
+  const i = document.createElement('input'); i.type = 'file'; i.accept = 'application/pdf,.pdf';
+  i.onchange = () => { const f = i.files[0]; if (!f) return; if (f.size > 3000000) { alert('El PDF pesa más de 3 MB.'); return; } cpvCartaMsg('Subiendo…'); const fr = new FileReader(); fr.onload = async () => { try { const d = await cpvApi('carta_subir', { nombre: f.name, b64: String(fr.result).split(',')[1] }); CPV.carta = d.carta; const sp = $('cpvc-pdf'); if (sp) sp.innerHTML = '📄 <b>' + esc(d.carta.nombre) + '</b> · ' + Math.round(d.carta.tam / 1024) + ' KB · recién subido'; cpvCartaMsg('✅ PDF cargado'); } catch (e) { cpvCartaMsg('⚠ ' + e.message); } }; fr.readAsDataURL(f); };
+  i.click();
+}
+async function cpvCartaGuardar() { const p = cpvCartaPl(); try { await cpvApi('plantilla', Object.assign({ carta: true }, p)); CPV.plc = p; cpvCartaMsg('✅ Mensaje guardado'); } catch (e) { cpvCartaMsg('⚠ ' + e.message); } }
+async function cpvCartaPrueba() {
+  if (!CPV.carta) { alert('Primero sube el PDF.'); return; }
+  let m = ''; try { m = localStorage.getItem('cpv_prueba') || ''; } catch (e) { } m = (prompt('¿A qué correo envío la prueba?', m) || '').trim(); if (!m) return; if (!CPV_MAIL.test(m)) { alert('Correo no válido'); return; } try { localStorage.setItem('cpv_prueba', m); } catch (e) { }
+  const r = (CPV.rows || []).find(x => CPV.sel.has(x.id)) || (CPV.rows || [])[0]; if (!r) { alert('Agrega al menos un proveedor a la lista para poder probar.'); return; }
+  cpvCartaMsg('Enviando prueba…'); try { const d = await cpvApi('enviar', { carta: true, ids: [r.id], prueba: m, plantilla: cpvCartaPl() }); const x = d.res && d.res[0]; cpvCartaMsg(x && x.ok ? '✅ Prueba enviada a ' + m + ' — revisa que el PDF venga adjunto' : '⚠ No se pudo: ' + (x && x.error)); } catch (e) { cpvCartaMsg('⚠ ' + e.message); }
+}
+function cpvCartaSel() { CPV.sel = new Set((CPV.rows || []).filter(cpvCartaOk).map(r => r.id)); cpvPaint(); cpvCartaMsg(CPV.sel.size + ' seleccionados'); }
+async function cpvCartaEnviar() {
+  if (CPV.ocupado) return; if (!CPV.carta) { alert('Primero sube el PDF.'); return; }
+  const ids = (CPV.rows || []).filter(r => CPV.sel.has(r.id) && cpvCartaOk(r)).map(r => r.id), omit = CPV.sel.size - ids.length;
+  if (!ids.length) { alert('No hay seleccionados listos (con correo válido y sin carta enviada).'); return; }
+  const pl = cpvCartaPl(); if (!confirm('Se enviará la carta «' + CPV.carta.nombre + '» a ' + ids.length + ' proveedor(es) con el asunto: ' + pl.asunto + '.' + (omit ? '\n' + omit + ' seleccionado(s) se omiten por estar incompletos o ya enviados.' : '') + '\n\nEsto no se puede deshacer. ¿Enviar?')) return;
+  CPV.ocupado = true; const b = $('cpvc-env'); if (b) b.disabled = true; let ok = 0, mal = 0;
+  for (let i = 0; i < ids.length; i += 15) {
+    const lote = ids.slice(i, i + 15); cpvCartaMsg('Enviando ' + Math.min(i + 15, ids.length) + ' de ' + ids.length + '…');
+    try { const d = await cpvApi('enviar', { carta: true, ids: lote, plantilla: pl }); (d.res || []).forEach(x => { x.ok ? ok++ : mal++; }); } catch (e) { mal += lote.length; }
+  }
+  CPV.ocupado = false; CPV.sel.clear(); await cpvCargar(); if (TAB === 'cpv') cpvVista(); cpvCartaMsg('✅ ' + ok + ' enviados' + (mal ? ' · ⚠ ' + mal + ' con error (columna Carta general)' : ''));
 }
 function cpvPlantillaXlsx() { if (typeof XLSX === 'undefined') { alert('No cargó la librería de Excel.'); return; } const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Proveedor', 'NIT', 'Correo', 'Fecha de pago', 'Valor', 'Nota'], ['PROVEEDOR EJEMPLO SAS', '900123456', 'cartera@proveedor.com', '2026-12-18', 1500000, 'Factura FE-1234']]), 'Proveedores'); XLSX.writeFile(wb, 'Plantilla_correos_proveedores.xlsx'); }
 function cpvExcelIn() {
