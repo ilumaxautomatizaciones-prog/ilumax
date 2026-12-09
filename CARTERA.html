@@ -1796,7 +1796,7 @@ function xgExcel(id) {
 
 /* ===== Diferencia en cambio FIM vs pagos PI al exterior · solo con el PIN de giros (2281) ===== */
 const DC_API = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-difcambio';
-const DC = { abre: {}, fim: null, pagos: [], meses: {}, desde: '2025-10-01', msg: '' };
+const DC = { abre: {}, cxp: null, fim: null, pagos: [], meses: {}, desde: '2025-10-01', msg: '' };
 const dcApi = async b => { try { const r = await fetch(DC_API + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } };
 const dcMsg = t => { DC.msg = t; const e = $('dcst'); if (e) e.innerHTML = t; };
 const dcClaves = n => { const o = [], re = /\b(OCI|OI)\s*-?\s*0*(\d{1,5})(?:\s*-\s*0*(\d{1,2}))?/gi; let m; while ((m = re.exec(String(n || '')))) { const t = m[1].toUpperCase(), b = String(Number(m[2])); if (m[3] && t === 'OI') o.push(t + b + String(Number(m[3]))); o.push(t + b); } return [...new Set(o)]; };
@@ -1811,6 +1811,14 @@ function dcCalc() {
     ks.forEach(k => add(P, k, l)); dcFacts(p.notas).forEach(k => add(PN, k, l));                                           // factura mencionada en las notas del pago
   });
   [P, PN].forEach(M => Object.values(M).forEach(l => l.sort((a, b) => a.f.localeCompare(b.f))));
+  const CK = {}, CF = {}; (DC.cxp || []).forEach(x => { const n = String(x.notas || '').trim().toUpperCase(); x.u = false; if (n) (CK[x.f + '|' + n] = CK[x.f + '|' + n] || []).push(x); (CF[x.f] = CF[x.f] || []).push(x); });
+  // Une cada FIM con su(s) fila(s) de cuentas por pagar: primero por fecha + notas iguales (las filas con esas notas se marcan usadas); si no hay, por la fila libre del mismo día con valor más parecido (±15 %)
+  const cxpDe = f => {
+    const n = String(f.notas || '').trim().toUpperCase(), g = n ? CK[f.fecha + '|' + n] : null;
+    if (g && g.length) { g.forEach(x => x.u = true); return g; }
+    const C = (CF[f.fecha] || []).filter(x => !x.u).map(x => [Math.abs(x.cr - f.cop) / Math.max(f.cop, 1), x]).filter(z => z[0] < 0.15).sort((p, q) => p[0] - q[0]);
+    if (!C.length) return null; C[0][1].u = true; return [C[0][1]];
+  };
   return (DC.fim || []).map(f => {
     const cl = dcClaves(f.notas), fa = dcFacts(f.notas), k = cl.find(c => P[c]) || fa.find(c => P[c]), L = k ? P[k] : (fa.map(c => PN[c]).find(x => x) || null);
     const r = { ...f, clave: [cl[0], fa[0]].filter(Boolean).join(' · '), usdPag: 0, copPag: 0, antUsd: 0, antCop: 0, ult: '', pis: [] };
@@ -1818,8 +1826,15 @@ function dcCalc() {
     r.usdPag = Math.round(r.usdPag * 100) / 100; r.copPag = Math.round(r.copPag); r.antUsd = Math.round(r.antUsd * 100) / 100; r.antCop = Math.round(r.antCop);
     r.pend = Math.max(0, Math.round((f.usd - r.usdPag) * 100) / 100);
     r.estado = r.usdPag < 0.005 ? 'Sin pago' : r.pend > 0.5 ? (r.antUsd >= r.usdPag - 0.005 ? 'Solo anticipo' : 'Pago parcial') : 'Pagada';
+    r.cierre = ''; r.cxpAb = null;
+    if (DC.cxp) {                                                                     // la FIM solo cuenta como pagada si ya NO tiene saldo en cuentas por pagar (cruzada con AR / pagada del todo)
+      const g = cxpDe(f);
+      if (g) { r.cxpAb = g.some(x => x.db < x.cr - 1); r.cierre = r.cxpAb ? '' : g.map(x => x.canc).sort().pop() || ''; }
+      if (r.cxpAb === true) r.estado = 'Abierta en CxP';
+      else if (r.cxpAb === false && r.estado !== 'Pagada') r.estado = 'Cerrada en CxP, falta pago PI';
+    }
     r.dif = r.estado === 'Pagada' ? Math.round(f.cop - r.copPag) : 0;            // la diferencia se causa cuando la FIM queda pagada del todo
-    r.mes = DC.meses[f.doc] || (r.estado === 'Pagada' && r.ult ? r.ult.slice(0, 7) : '');
+    r.mes = DC.meses[f.doc] || (r.estado === 'Pagada' ? (r.cierre || r.ult).slice(0, 7) : '');
     r.tasa = f.usd ? f.cop / f.usd : 0;
     return r;
   });
@@ -1840,11 +1855,11 @@ const DC_COLS = [
 ];
 function dcVista() { if (DC.fim && DC.cargado) { dcPintar(); return; } DC.cargado = true; $('cont').innerHTML = cargaHtml('Cargando'); dcCargar(); }
 async function dcCargar() {
-  const [a, b, c] = await Promise.all([dcApi({ accion: 'pagos_listar' }), dcApi({ accion: 'meses_leer' }), DC.fim ? { ok: true, fim: DC.fim } : dcApi({ accion: 'fim', desde: DC.desde })]);
+  const [a, b, c, d] = await Promise.all([dcApi({ accion: 'pagos_listar' }), dcApi({ accion: 'meses_leer' }), DC.fim ? { ok: true, fim: DC.fim } : dcApi({ accion: 'fim', desde: DC.desde }), dcApi({ accion: 'cxp' })]);
   if (!a.ok || !c.ok) { $('cont').innerHTML = '<div class="err">' + esc((a && a.error) || (c && c.error) || 'No se pudo cargar') + '</div>'; DC.cargado = false; return; }
-  DC.pagos = a.pagos; DC.meses = (b && b.meses) || {}; DC.fim = c.fim; dcPintar();
+  DC.pagos = a.pagos; DC.meses = (b && b.meses) || {}; DC.fim = c.fim; DC.cxp = d && d.ok ? d.cxp : null; dcPintar();
 }
-async function dcTraerFim() { dcMsg('⏳ Trayendo FIM de Siesa…'); const j = await dcApi({ accion: 'fim', desde: DC.desde }); if (!j.ok) { dcMsg('<span style="color:#b91c1c">' + esc(j.error || 'Error') + '</span>'); return; } DC.fim = j.fim; dcPintar(); dcMsg('✅ ' + j.fim.length + ' FIM traídas de Siesa'); }
+async function dcTraerFim() { dcMsg('⏳ Trayendo FIM de Siesa…'); const j = await dcApi({ accion: 'fim', desde: DC.desde }); if (!j.ok) { dcMsg('<span style="color:#b91c1c">' + esc(j.error || 'Error') + '</span>'); return; } DC.fim = j.fim; const cx = await dcApi({ accion: 'cxp' }); DC.cxp = cx && cx.ok ? cx.cxp : DC.cxp; dcPintar(); dcMsg('✅ ' + j.fim.length + ' FIM traídas de Siesa' + (cx && cx.ok ? ' · cuentas por pagar al día' : ' · no pude leer cuentas por pagar')); }
 async function dcMes(doc, mes) { DC.meses[doc] = mes; const r = await dcApi({ accion: 'meses_guardar', doc, mes }); dcMsg(r.ok ? '✅ Mes guardado para ' + esc(doc) : '<span style="color:#b91c1c">' + esc(r.error || 'No se pudo guardar') + '</span>'); dcPintar(); }
 async function dcSubir(inp) {
   const f = inp.files && inp.files[0]; if (!f) return; dcMsg('⏳ Leyendo ' + esc(f.name) + '…');
@@ -1861,7 +1876,7 @@ function dcPintar() {
   const R = dcCalc(), M = {}; R.forEach(r => { if (r.usdPag > 0 && r.mes) { const o = M[r.mes] = M[r.mes] || { n: 0, dif: 0, L: [] }; o.n++; o.dif += r.dif; o.L.push(r); } });
   const meses = Object.keys(M).sort(), sinCruce = R.filter(r => r.estado === 'Sin pago').length, tot = meses.reduce((s, m) => s + M[m].dif, 0);
   $('cont').innerHTML = '<div class="card"><h2>💱 Diferencia en cambio · FIM de ILUMAX TRADING vs pagos PI</h2><div style="padding:0 14px 14px;font-size:12px;color:#64748b">'
-    + 'Diferencia = pesos de la FIM (a la tasa con que se causó) − pesos pagados (USD de cada PI × su TRM). Positivo = ingreso; negativo = gasto. Cada FIM se cruza con los pagos PI por su orden (OI/OCI) o por el número de factura (17xx). Los pagos anteriores a la FIM se muestran como anticipo; la diferencia solo se causa cuando la FIM queda pagada del todo, en el mes del último pago (puedes cambiarlo en cada fila).</div>'
+    + 'Diferencia = pesos de la FIM (a la tasa con que se causó) − pesos pagados (USD de cada PI × su TRM). Positivo = ingreso; negativo = gasto. Cada FIM se cruza con los pagos PI por su orden (OI/OCI) o por el número de factura (17xx). Los pagos anteriores a la FIM se muestran como anticipo; la diferencia solo se causa cuando la FIM ya NO aparece con saldo en cuentas por pagar de Siesa (cruzada con el AR de anticipos o pagada del todo), en el mes en que se cerró (puedes cambiarlo en cada fila). Si sigue abierta en CxP queda como «Abierta en CxP» y no cuenta; si Siesa la cerró pero falta cargar el pago PI queda como «Cerrada en CxP, falta pago PI».</div>'
     + '<div class="bar" style="padding:0 14px 8px;gap:8px;flex-wrap:wrap"><label class="btn">📤 Cargar relación de pagos PI (Excel de Siesa)<input type="file" accept=".xlsx,.xls" style="display:none" onchange="dcSubir(this)"></label>'
     + '<button class="btn g" onclick="dcTraerFim()"><i class="ic-sync"></i> Traer FIM de Siesa</button><span style="font-size:12px">Desde <input type="date" value="' + DC.desde + '" onchange="DC.desde=this.value" style="font-size:12px"></span><span id="dcst" style="font-size:12px">' + (DC.msg || '') + '</span></div>'
     + '<div style="padding:0 14px 8px;font-size:12px">' + DC.pagos.length + ' líneas de pago PI cargadas · ' + R.length + ' FIM de Siesa · <b>' + sinCruce + '</b> sin pago cruzado · <b>' + R.filter(r => r.estado === 'Solo anticipo' || r.estado === 'Pago parcial').length + '</b> con anticipo o pago parcial</div>'
