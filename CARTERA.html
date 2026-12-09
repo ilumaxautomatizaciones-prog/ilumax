@@ -1878,7 +1878,7 @@ async function rotCargar() {
 // Cálculo por fila: fecha de compra (OC en Reabastecimiento), rotación en días y revisión contra el historial de giros del sistema.
 function rotCalc() {
   const R = ROT.rows.map(r => Object.assign({}, r)), G = {};
-  R.forEach(r => { r.fc = rotFechaCompra(r.n_impo); r.rot = rotDias(r.fc, r.fecha_pago); r.vp = Number(r.valor_pagar) || 0; const k = r.fecha_pago + '|' + rotNk(r.proveedor).slice(0, 14); (G[k] = G[k] || []).push(r); });
+  R.forEach(r => { r.fc = rotFechaCompra(r.n_impo); r.fe = r.fecha_giro || r.fecha_pago; r.rot = rotDias(r.fc, r.fe); r.vp = Number(r.valor_pagar) || 0; const k = r.fecha_pago + '|' + rotNk(r.proveedor).slice(0, 14); (G[k] = G[k] || []).push(r); });
   Object.values(G).forEach(L => {
     const f = L[0].fecha_pago, suma = L.reduce((s, r) => s + r.vp, 0), p = rotNk(L[0].proveedor).slice(0, 14), lo = rotMas(f, -3), hi = rotMas(f, 3);
     const S = (ROT.pagos || []).filter(x => { const d = String(x.creado || '').slice(0, 10); return d >= lo && d <= hi && p && (rotNk(x.fabricante).startsWith(p.slice(0, 12)) || p.startsWith(rotNk(x.fabricante).slice(0, 12))); });
@@ -1896,7 +1896,7 @@ const ROT_COLS = [
   { k: 'ant', t: 'Anticipo', v: r => r.anticipo, num: true, dec: true, sum: true, h: r => fm2(r.anticipo) },
   { k: 'des', t: 'Descuento', v: r => r.descuento, num: true, dec: true, sum: true, h: r => fm2(r.descuento) },
   { k: 'vp', t: 'Valor a pagar', v: r => r.vp, num: true, dec: true, sum: true, h: r => '<b>' + fm2(r.vp) + '</b>' },
-  { k: 'fc', t: 'Fecha compra', v: r => r.fc, date: true }, { k: 'fp', t: 'Fecha de pago', v: r => r.fecha_pago, date: true },
+  { k: 'fc', t: 'Fecha compra', v: r => r.fc, date: true }, { k: 'fp', t: 'Fecha programada (giro)', v: r => r.fecha_pago, date: true }, { k: 'fg', t: 'Fecha real de pago (soporte)', v: r => r.fecha_giro || '', date: true, h: r => r.fecha_giro ? '<b style="color:#15803d">' + esc(r.fecha_giro) + '</b> <span title="' + esc(r.soporte || '') + '">📎</span>' : '<span style="color:#94a3b8">sin soporte</span>' },
   { k: 'rot', t: 'Rotación (días)', v: r => r.rot, num: true, totf: V => { const p = rotProm(V); return p == null ? '' : 'Prom. ' + p.toFixed(1); }, h: r => r.rot == null ? '' : '<b>' + r.rot + '</b>' },
   { k: 'rev', t: 'Revisión vs sistema', v: r => r.rev, wrap: true, h: r => '<span style="color:' + (r.rev.indexOf('⚠') >= 0 ? '#b45309' : '#15803d') + '">' + esc(r.rev) + '</span>' },
   { k: 'arch', t: 'Archivo', v: r => r.archivo, wrap: true }
@@ -1904,10 +1904,10 @@ const ROT_COLS = [
 function rotPintar() {
   const R = rotCalc(), prom = rotProm(R), fechas = [...new Set(ROT.rows.map(r => r.fecha_pago))].sort(), tot = R.reduce((s, r) => s + r.vp, 0), mal = R.filter(r => r.rev.indexOf('⚠') >= 0).length;
   $('cont').innerHTML = '<div class="card"><h2>⏱ Rotación de pagos · giros al exterior (COE-FOR-002)</h2><div style="padding:0 14px 8px;font-size:12px;color:#64748b">Rotación = fecha de pago − fecha de compra (fecha de la orden de compra en Reabastecimiento). Rotación de pagos del período = Σ(valor pagado × días) ÷ Σ valor pagado. Sube los Excel de giros (uno o varios): se unifican en una sola tabla. Si cargas de nuevo un giro de la misma fecha de pago, reemplaza al anterior.</div>'
-    + '<div class="bar" style="padding:0 14px 8px;gap:8px;flex-wrap:wrap"><label class="btn">📤 Subir Excel de giros<input type="file" accept=".xlsx,.xls" multiple style="display:none" onchange="rotSubir(this)"></label>'
+    + '<div class="bar" style="padding:0 14px 8px;gap:8px;flex-wrap:wrap"><label class="btn">📤 Subir Excel de giros<input type="file" accept=".xlsx,.xls" multiple style="display:none" onchange="rotSubir(this)"></label><label class="btn">📎 Subir soportes de pago (PDF)<input type="file" accept=".pdf" multiple style="display:none" onchange="rotSoportes(this)"></label>'
     + '<button class="btn" onclick="rotGuardar()"' + (ROT.sinGuardar ? '' : ' disabled') + '>💾 Guardar en el sistema</button><button class="btn" onclick="rotExcel()">⬇ Excel unificado</button>'
     + (fechas.length ? '<select id="rotdel" style="font-size:12px">' + fechas.map(f => '<option>' + f + '</option>').join('') + '</select><button class="btn g" onclick="rotQuitar()">🗑 Quitar ese giro</button>' : '') + '<span id="rotst" style="font-size:12px">' + (ROT.msg || '') + '</span></div>'
-    + '<div style="padding:0 14px 8px;font-size:12px">' + R.length + ' renglones · ' + fechas.length + ' fechas de pago · total pagado <b>' + fm2(tot) + '</b> · rotación ponderada <b>' + (prom == null ? '—' : prom.toFixed(1) + ' días') + '</b> · <b>' + mal + '</b> con revisión pendiente' + (ROT.sinGuardar ? ' · <b style="color:#b45309">Hay cambios sin guardar</b>' : '') + '</div>'
+    + '<div style="padding:0 14px 8px;font-size:12px">' + R.length + ' renglones · ' + fechas.length + ' fechas de pago · total pagado <b>' + fm2(tot) + '</b> · rotación ponderada <b>' + (prom == null ? '—' : prom.toFixed(1) + ' días') + '</b> · <b>' + R.filter(r => r.fecha_giro).length + '</b> con fecha real de soporte · <b>' + mal + '</b> con revisión pendiente' + (ROT.sinGuardar ? ' · <b style="color:#b45309">Hay cambios sin guardar</b>' : '') + '</div>'
     + xgBar('rot') + '<div class="tw" id="xg_rot" style="max-height:62vh;overflow:auto"></div></div>';
   xgInit('rot', ROT_COLS, { rows: R, limit: 800, nombre: 'Rotacion_de_pagos' }); xgPaint('rot');
 }
@@ -1936,15 +1936,35 @@ async function rotSubir(inp) {
 }
 async function rotGuardar() { rotMsg('⏳ Guardando…'); const j = await rotApi({ accion: 'guardar', filas: ROT.rows }); if (!j || !j.ok) { rotMsg('<span style="color:#b91c1c">' + esc((j && j.error) || 'No se pudo guardar') + '</span>'); return; } ROT.sinGuardar = false; const a = await rotApi({ accion: 'listar' }); if (a && a.ok) ROT.rows = a.filas; rotPintar(); rotMsg('✅ Guardado: ' + j.n + ' renglones'); }
 async function rotQuitar() { const f = $('rotdel').value; if (!confirm('¿Quitar del sistema el giro con fecha de pago ' + f + '?')) return; const j = await rotApi({ accion: 'eliminar', fecha_pago: f }); if (!j || !j.ok) { rotMsg('<span style="color:#b91c1c">' + esc((j && j.error) || 'Error') + '</span>'); return; } ROT.rows = ROT.rows.filter(r => r.fecha_pago !== f); rotPintar(); rotMsg('🗑 Giro ' + f + ' eliminado'); }
+// Soportes de pago (PDF del banco): se lee la fecha real de salida (IMAD del wire), el monto y el beneficiario, y se asigna a los renglones del giro.
+async function rotPdfJs() { if (window.pdfjsLib) return window.pdfjsLib; await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'; s.onload = ok; s.onerror = () => no(new Error('No pude cargar el lector de PDF')); document.head.appendChild(s); }); pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js'; return pdfjsLib; }
+async function rotLeePdf(f) {
+  const L = await rotPdfJs(), doc = await L.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise; let t = '';
+  for (let i = 1; i <= doc.numPages; i++) { const p = await (await doc.getPage(i)).getTextContent(); t += p.items.map(x => x.str).join(' ') + '\n'; }
+  const T = t.replace(/\s+/g, ' '), im = T.match(/IMAD\s*:?\s*(\d{4})(\d{2})(\d{2})/i), mo = T.match(/Transfer Amount\s*:?\s*([\d,]+\.\d{2})/i);
+  return { nombre: f.name.replace(/^[0-9a-f]{8}-/, ''), fecha: im ? im[1] + '-' + im[2] + '-' + im[3] : '', monto: mo ? Number(mo[1].replace(/,/g, '')) : null, txt: T.toUpperCase(), nk: rotNk(T) };
+}
+async function rotSoportes(inp) {
+  const fs = [...(inp.files || [])]; if (!fs.length) return; rotMsg('⏳ Leyendo ' + fs.length + ' soporte(s)…'); const ok = [], mal = [];
+  for (const f of fs) { try { const p = await rotLeePdf(f); if (!p.fecha || p.monto == null) { mal.push(f.name + ' (no encontré fecha/monto)'); continue; }
+    const G = {}; ROT.rows.forEach(r => { const k = r.fecha_pago + '|' + rotNk(r.proveedor).slice(0, 14); (G[k] = G[k] || []).push(r); });
+    let mejor = null; Object.values(G).forEach(L => { const pk = rotNk(L[0].proveedor).slice(0, 12); if (!pk || p.nk.indexOf(pk) < 0) return; const suma = L.reduce((s, r) => s + (Number(r.valor_pagar) || 0), 0), dd = Math.abs(rotDias(L[0].fecha_pago, p.fecha)); if (Math.abs(suma - p.monto) < 0.05 && dd <= 15 && (!mejor || dd < mejor.dd)) mejor = { L, dd }; });
+    let rs = mejor ? mejor.L : null;
+    if (!rs) { const C = ROT.rows.filter(r => Math.abs((Number(r.valor_pagar) || 0) - p.monto) < 0.05 && p.nk.indexOf(rotNk(r.n_impo)) >= 0); if (C.length === 1) rs = C; }
+    if (!rs) { mal.push(f.name + ' (' + fm2(p.monto) + ' el ' + p.fecha + ': no coincide con ningún giro cargado)'); continue; }
+    rs.forEach(r => { r.fecha_giro = p.fecha; r.soporte = p.nombre; }); ok.push(p.nombre + ' → ' + p.fecha); } catch (e) { mal.push(f.name + ' (' + (e.message || 'error') + ')'); } }
+  inp.value = ''; if (ok.length) ROT.sinGuardar = true; rotPintar();
+  rotMsg((ok.length ? '✅ ' + ok.length + ' soporte(s) aplicados: ' + esc(ok.join(' · ')) + '. Pulsa 💾 Guardar. ' : '') + (mal.length ? '<span style="color:#b45309">⚠ Sin asignar: ' + esc(mal.join(' · ')) + '</span>' : ''));
+}
 function rotExcel() {
-  const R = rotCalc().sort((a, b) => (a.fecha_pago < b.fecha_pago ? -1 : a.fecha_pago > b.fecha_pago ? 1 : 0)); if (!R.length) { alert('No hay giros cargados.'); return; }
+  const R = rotCalc().sort((a, b) => (a.fe < b.fe ? -1 : a.fe > b.fe ? 1 : 0)); if (!R.length) { alert('No hay giros cargados.'); return; }
   const d = s => s ? new Date(s + 'T12:00:00Z') : null, n = R.length, e = n + 1;
-  const A = [['Proveedor', 'Concepto', 'Valor factura', 'Anticipo', 'Descuento', 'Valor a pagar', 'Fecha compra', 'Fecha de pago', 'Rotación (días)']].concat(R.map(r => [r.proveedor, r.concepto, r.valor_factura, r.anticipo, r.descuento, r.vp, d(r.fc), d(r.fecha_pago), r.rot]));
+  const A = [['Proveedor', 'Concepto', 'Valor factura', 'Anticipo', 'Descuento', 'Valor a pagar', 'Fecha compra', 'Fecha de pago', 'Rotación (días)', 'Fecha de pago según']].concat(R.map(r => [r.proveedor, r.concepto, r.valor_factura, r.anticipo, r.descuento, r.vp, d(r.fc), d(r.fe), r.rot, r.fecha_giro ? 'Soporte de pago' : 'Giro programado']));
   A.push(['TOTAL', '', null, null, null, null, null, null, null], ['ROTACIÓN DE PAGOS (promedio ponderado por valor)', '', null, null, null, null, null, null, null]);
   const ws = XLSX.utils.aoa_to_sheet(A, { cellDates: true }); ws['C' + (n + 2)] = { t: 'n', f: 'SUM(C2:C' + e + ')' }; ws['D' + (n + 2)] = { t: 'n', f: 'SUM(D2:D' + e + ')' }; ws['E' + (n + 2)] = { t: 'n', f: 'SUM(E2:E' + e + ')' }; ws['F' + (n + 2)] = { t: 'n', f: 'SUM(F2:F' + e + ')' };
   ws['I' + (n + 3)] = { t: 'n', f: 'IFERROR(SUMPRODUCT(F2:F' + e + ',I2:I' + e + ')/SUMIF(I2:I' + e + ',"<>",F2:F' + e + '),"")' };
   for (let i = 2; i <= n + 2; i++) { ['C', 'D', 'E', 'F'].forEach(c => { if (ws[c + i]) ws[c + i].z = '#,##0.00'; }); ['G', 'H'].forEach(c => { if (ws[c + i] && ws[c + i].v) ws[c + i].z = 'yyyy-mm-dd'; }); }
-  if (ws['I' + (n + 3)]) ws['I' + (n + 3)].z = '0.0'; ws['!cols'] = [{ wch: 42 }, { wch: 34 }, { wch: 15 }, { wch: 13 }, { wch: 13 }, { wch: 15 }, { wch: 13 }, { wch: 13 }, { wch: 14 }]; ws['!autofilter'] = { ref: 'A1:I' + e };
+  if (ws['I' + (n + 3)]) ws['I' + (n + 3)].z = '0.0'; ws['!cols'] = [{ wch: 42 }, { wch: 34 }, { wch: 15 }, { wch: 13 }, { wch: 13 }, { wch: 15 }, { wch: 13 }, { wch: 13 }, { wch: 14 }, { wch: 18 }]; ws['!autofilter'] = { ref: 'A1:J' + e };
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Rotación de pagos'); XLSX.writeFile(wb, 'Rotacion_de_pagos_giros.xlsx');
 }
 
