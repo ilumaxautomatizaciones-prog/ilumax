@@ -1868,7 +1868,7 @@ async function rotOcCarga() {
     (Array.isArray(L) ? L : []).forEach(o => { const f = String(o.fecha_orden || o.creado_en || '').slice(0, 10); if (f && o.numero_oc) { m[String(o.numero_oc).toUpperCase().trim()] = f; m['~' + rotNk(o.numero_oc)] = f; } }); } catch (e) { }
   ROT.oc = m;
 }
-const rotFechaCompra = n => { const raw = String(n || '').toUpperCase().trim(), O = ROT.oc || {}; return O[raw] || O['~' + rotNk(raw)] || O['~' + rotNk(raw.replace(/[-\s]\d+$/, ''))] || ''; };
+const rotFechaCompra = n => { const raw = String(n || '').toUpperCase().trim(), O = ROT.oc || {}, t1 = (raw.match(/(?:OCI|OI)\s?\d+(?:-\d+)?/) || [''])[0].replace(/\s/g, ''); return O[raw] || O['~' + rotNk(raw)] || O['~' + rotNk(raw.replace(/[-\s]\d+$/, ''))] || (t1 && (O[t1] || O['~' + rotNk(t1.replace(/-\d+$/, ''))])) || ''; };
 async function rotHistCarga() { try { const r = await fetch(GIR_API.replace('cartera-giros', 'cartera-giros-borrador') + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ accion: 'hist_listar', empresa: 'trading' }) }); const j = await r.json(); ROT.pagos = j && j.ok ? j.pagos : []; } catch (e) { ROT.pagos = []; } }
 async function rotCargar() {
   const [a] = await Promise.all([rotApi({ accion: 'listar' }), rotOcCarga(), rotHistCarga()]);
@@ -1886,7 +1886,7 @@ function rotCalc() {
     let t; if (!S.length) t = '⚠ Sin pago de este proveedor en el sistema'; else if (Math.abs(ss - suma) < 0.05) t = '✔ Coincide con el sistema'; else t = '⚠ Excel ' + fm2(suma) + ' vs sistema ' + fm2(ss) + ' (dif ' + fm2(suma - ss) + ')';
     L.forEach(r => { r.rev = t; });
   });
-  R.forEach(r => { const e = (Number(r.valor_factura) || 0) - (Number(r.anticipo) || 0) - (Number(r.descuento) || 0); if (Math.abs(e - r.vp) > 0.05) r.rev += ' · ⚠ Valor a pagar ≠ factura − anticipo − descuento (' + fm2(e) + ')'; if (!r.fc) r.rev += ' · ⚠ Sin fecha de compra (OC no encontrada)'; });
+  R.forEach(r => { if (r.hoja === 'soporte') { r.rev = '⚠ Fila creada desde el soporte de pago: falta subir el Excel del giro (valor factura, anticipo, descuento) · ' + r.rev; return; } const e = (Number(r.valor_factura) || 0) - (Number(r.anticipo) || 0) - (Number(r.descuento) || 0); if (Math.abs(e - r.vp) > 0.05) r.rev += ' · ⚠ Valor a pagar ≠ factura − anticipo − descuento (' + fm2(e) + ')'; if (!r.fc) r.rev += ' · ⚠ Sin fecha de compra (OC no encontrada)'; });
   return R;
 }
 const rotProm = V => { let n = 0, d = 0; V.forEach(r => { if (r.rot != null) { n += r.vp * r.rot; d += r.vp; } }); return d ? n / d : null; };
@@ -1931,8 +1931,10 @@ async function rotSubir(inp) {
   for (const f of fs) { try { const r = rotLeer(XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true }), f.name); if (r.length) nuevos.push(...r); else malos.push(f.name); } catch (e) { malos.push(f.name); } }
   inp.value = ''; if (!nuevos.length) { rotMsg('<span style="color:#b91c1c">No encontré renglones de giro (' + esc(malos.join(', ')) + ')</span>'); return; }
   const dup = new Set(), L = []; nuevos.forEach(r => { const k = [r.fecha_pago, rotNk(r.n_impo), Number(r.valor_pagar || 0).toFixed(2)].join('|'); if (!dup.has(k)) { dup.add(k); L.push(r); } });
-  const fechas = new Set(L.map(r => r.fecha_pago)); ROT.rows = ROT.rows.filter(r => !fechas.has(r.fecha_pago)).concat(L); ROT.sinGuardar = true; await rotOcCarga();
-  rotPintar(); rotMsg('✅ ' + L.length + ' renglones de ' + fechas.size + ' fecha(s) cargados' + (nuevos.length > L.length ? ' · ' + (nuevos.length - L.length) + ' repetidos descartados' : '') + (malos.length ? ' · sin datos: ' + esc(malos.join(', ')) : '') + '. Revisa y pulsa 💾 Guardar.');
+  const fechas = new Set(L.map(r => r.fecha_pago)); let abs = 0; const G = {}; L.forEach(r => { const k = r.fecha_pago + '|' + rotNk(r.proveedor).slice(0, 14); (G[k] = G[k] || []).push(r); });
+  ROT.rows = ROT.rows.filter(r => { if (r.hoja !== 'soporte') return true; const g = Object.values(G).find(M => rotNk(M[0].proveedor).slice(0, 12) === rotNk(r.proveedor).slice(0, 12) && Math.abs(M.reduce((x, y) => x + (Number(y.valor_pagar) || 0), 0) - (Number(r.valor_pagar) || 0)) < 0.05 && Math.abs(rotDias(M[0].fecha_pago, r.fecha_giro)) <= 15); if (!g) return true; g.forEach(m => { m.fecha_giro = r.fecha_giro; m.soporte = r.soporte; }); abs++; return false; });
+  ROT.rows = ROT.rows.filter(r => !fechas.has(r.fecha_pago)).concat(L); ROT.sinGuardar = true; await rotOcCarga();
+  rotPintar(); rotMsg('✅ ' + L.length + ' renglones de ' + fechas.size + ' fecha(s) cargados' + (nuevos.length > L.length ? ' · ' + (nuevos.length - L.length) + ' repetidos descartados' : '') + (abs ? ' · ' + abs + ' soporte(s) ya subidos quedaron asignados a su giro' : '') + (malos.length ? ' · sin datos: ' + esc(malos.join(', ')) : '') + '. Revisa y pulsa 💾 Guardar.');
 }
 async function rotGuardar() { rotMsg('⏳ Guardando…'); const j = await rotApi({ accion: 'guardar', filas: ROT.rows }); if (!j || !j.ok) { rotMsg('<span style="color:#b91c1c">' + esc((j && j.error) || 'No se pudo guardar') + '</span>'); return; } ROT.sinGuardar = false; const a = await rotApi({ accion: 'listar' }); if (a && a.ok) ROT.rows = a.filas; rotPintar(); rotMsg('✅ Guardado: ' + j.n + ' renglones'); }
 async function rotQuitar() { const f = $('rotdel').value; if (!confirm('¿Quitar del sistema el giro con fecha de pago ' + f + '?')) return; const j = await rotApi({ accion: 'eliminar', fecha_pago: f }); if (!j || !j.ok) { rotMsg('<span style="color:#b91c1c">' + esc((j && j.error) || 'Error') + '</span>'); return; } ROT.rows = ROT.rows.filter(r => r.fecha_pago !== f); rotPintar(); rotMsg('🗑 Giro ' + f + ' eliminado'); }
@@ -1942,7 +1944,9 @@ async function rotLeePdf(f) {
   const L = await rotPdfJs(), doc = await L.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise; let t = '';
   for (let i = 1; i <= doc.numPages; i++) { const p = await (await doc.getPage(i)).getTextContent(); t += p.items.map(x => x.str).join(' ') + '\n'; }
   const T = t.replace(/\s+/g, ' '), im = T.match(/IMAD\s*:?\s*(\d{4})(\d{2})(\d{2})/i), mo = T.match(/Transfer Amount\s*:?\s*([\d,]+\.\d{2})/i);
-  return { nombre: f.name.replace(/^[0-9a-f]{8}-/, ''), fecha: im ? im[1] + '-' + im[2] + '-' + im[3] : '', monto: mo ? Number(mo[1].replace(/,/g, '')) : null, txt: T.toUpperCase(), nk: rotNk(T) };
+  const ob = T.match(/OBI\s*:\s*(.*?)\s*BBI/i), tk = [...new Set(((ob ? ob[1] : T).toUpperCase().match(/\b(?:OCI|OI)\s?\d+(?:-\d+)?\b/g) || []).map(x => x.replace(/\s/g, '')))];
+  let prov = (ob ? ob[1] : '').replace(/\b(?:OCI|OI)\s?\d+(?:-\d+)?\b/gi, '').replace(/\s+/g, ' ').trim(); if (!prov) prov = f.name.replace(/^[0-9a-f]{8}-/, '').replace(/^SOPORTE[_ ]DE[_ ]PAGO[_ ]/i, '').replace(/\.pdf$/i, '').replace(/_/g, ' ');
+  return { nombre: f.name.replace(/^[0-9a-f]{8}-/, ''), fecha: im ? im[1] + '-' + im[2] + '-' + im[3] : '', monto: mo ? Number(mo[1].replace(/,/g, '')) : null, txt: T.toUpperCase(), nk: rotNk(T), prov, tk };
 }
 async function rotSoportes(inp) {
   const fs = [...(inp.files || [])]; if (!fs.length) return; rotMsg('⏳ Leyendo ' + fs.length + ' soporte(s)…'); const ok = [], mal = [];
@@ -1951,7 +1955,9 @@ async function rotSoportes(inp) {
     let mejor = null; Object.values(G).forEach(L => { const pk = rotNk(L[0].proveedor).slice(0, 12); if (!pk || p.nk.indexOf(pk) < 0) return; const suma = L.reduce((s, r) => s + (Number(r.valor_pagar) || 0), 0), dd = Math.abs(rotDias(L[0].fecha_pago, p.fecha)); if (Math.abs(suma - p.monto) < 0.05 && dd <= 15 && (!mejor || dd < mejor.dd)) mejor = { L, dd }; });
     let rs = mejor ? mejor.L : null;
     if (!rs) { const C = ROT.rows.filter(r => Math.abs((Number(r.valor_pagar) || 0) - p.monto) < 0.05 && p.nk.indexOf(rotNk(r.n_impo)) >= 0); if (C.length === 1) rs = C; }
-    if (!rs) { mal.push(f.name + ' (' + fm2(p.monto) + ' el ' + p.fecha + ': no coincide con ningún giro cargado)'); continue; }
+    if (!rs) { const ya = ROT.rows.find(r => r.hoja === 'soporte' && r.fecha_pago === p.fecha && Math.abs((Number(r.valor_pagar) || 0) - p.monto) < 0.05 && rotNk(r.proveedor).slice(0, 12) === rotNk(p.prov).slice(0, 12)); if (ya) { ya.soporte = p.nombre; ok.push(p.nombre + ' (ya estaba como fila)'); continue; }
+      const conocido = ROT.rows.find(r => r.hoja !== 'soporte' && rotNk(r.proveedor).slice(0, 12) === rotNk(p.prov).slice(0, 12)); const tks = p.tk.join(' ');
+      ROT.rows.push({ fecha_pago: p.fecha, fecha_giro: p.fecha, archivo: 'Soporte de pago', hoja: 'soporte', n_impo: tks, proveedor: conocido ? conocido.proveedor : p.prov, concepto: 'PAGO SEGÚN SOPORTE ' + tks, valor_factura: null, anticipo: null, descuento: null, valor_pagar: p.monto, soporte: p.nombre }); ok.push(p.nombre + ' → fila nueva ' + p.fecha + ' · ' + fm2(p.monto)); continue; }
     rs.forEach(r => { r.fecha_giro = p.fecha; r.soporte = p.nombre; }); ok.push(p.nombre + ' → ' + p.fecha); } catch (e) { mal.push(f.name + ' (' + (e.message || 'error') + ')'); } }
   inp.value = ''; if (ok.length) ROT.sinGuardar = true; rotPintar();
   rotMsg((ok.length ? '✅ ' + ok.length + ' soporte(s) aplicados: ' + esc(ok.join(' · ')) + '. Pulsa 💾 Guardar. ' : '') + (mal.length ? '<span style="color:#b45309">⚠ Sin asignar: ' + esc(mal.join(' · ')) + '</span>' : ''));
