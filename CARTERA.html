@@ -209,8 +209,8 @@ let TS = 'cba';
 function tesSub(k) { TS = k; vista(); }
 function vista(soloTabla) {
   const c = $('cont'); if (!c) return;
-  const TT = TAB === 'tes' ? (((TS === 'gir' || TS === 'dc') && GIR.ok) ? TS : 'cba') : TAB, tb = $('tesBar');
-  if (tb) tb.innerHTML = TAB === 'tes' ? '<div class="bar" style="margin:0 0 10px">' + [['cba', '🧾 Conciliación bancaria']].concat(GIR.ok ? [['gir', '🌏 Giros'], ['dc', '💱 Dif. en cambio']] : []).map(x => '<div class="chip' + (TT === x[0] ? ' on' : '') + '" onclick="tesSub(\'' + x[0] + '\')">' + x[1] + '</div>').join('') + '</div>' : '';
+  const TT = TAB === 'tes' ? (((TS === 'gir' || TS === 'dc' || TS === 'rot') && GIR.ok) ? TS : 'cba') : TAB, tb = $('tesBar');
+  if (tb) tb.innerHTML = TAB === 'tes' ? '<div class="bar" style="margin:0 0 10px">' + [['cba', '🧾 Conciliación bancaria']].concat(GIR.ok ? [['gir', '🌏 Giros'], ['dc', '💱 Dif. en cambio'], ['rot', '⏱ Rotación de pagos']] : []).map(x => '<div class="chip' + (TT === x[0] ? ' on' : '') + '" onclick="tesSub(\'' + x[0] + '\')">' + x[1] + '</div>').join('') + '</div>' : '';
   if (TAB === 'cli') {
     const L = D.cls.filter(c => Math.abs(c.tot) > 0.5 && (!VEND || c.vend === VEND));
     c.innerHTML = '<div class="bar">' + vendSel() + '<button class="btn" onclick="excel()">⬇ Excel completo (3 hojas)</button></div><div class="card"><h2 id="xh_cli">Saldo por cliente · antigüedad por días vencidos</h2>' + xgBar('cli') + '<div class="tw" id="xg_cli"></div></div><div id="clidet"></div>';
@@ -250,6 +250,8 @@ function vista(soloTabla) {
     girVista();
   } else if (TT === 'dc' && GIR.ok) {
     dcVista();
+  } else if (TT === 'rot' && GIR.ok) {
+    rotVista();
   } else {
     if (REC) { recPintar(); return; }
     const L = D.recs, porDia = {}; L.forEach(r => porDia[r.fecha] = (porDia[r.fecha] || 0) + r.valor);
@@ -1849,6 +1851,101 @@ function xgExcel(id) {
   const g = XG[id], V = xgView(id), cols = g.cols.filter(c => !g.hide.has(c.k)); if (!V.length) { alert('No hay filas para exportar.'); return; }
   const ws = XLSX.utils.json_to_sheet(V.map(r => { const o = {}; cols.forEach(c => { const v = xgV(c, r); o[c.t] = c.num && v !== '' ? Number(v) : v; }); return o; })), wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'VISTA'); XLSX.writeFile(wb, (g.nombre || id) + '.xlsx');
+}
+
+/* ===== Rotación de pagos al exterior (giros COE-FOR-002 unificados) · solo con el PIN de giros ===== */
+const ROT_API = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-giros-rot', ROT_RB = { u: 'https://zddbublmydtwdiozcpmd.supabase.co', k: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpkZGJ1YmxteWR0d2Rpb3pjcG1kIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyODA3NDUsImV4cCI6MjEwNTg1Njc0NX0.WBGNaY5XDwa5-_AB5QWPbJs4EQG-3u0oR0w_XdSmDwo' };
+const ROT = { rows: [], pagos: [], oc: null, msg: '', cargado: false, sinGuardar: false };
+const rotApi = async b => { try { const r = await fetch(ROT_API + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } };
+const rotNk = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const rotMsg = h => { ROT.msg = h; const e = $('rotst'); if (e) e.innerHTML = h; };
+const rotDias = (a, b) => (a && b) ? Math.round((new Date(b + 'T12:00:00Z') - new Date(a + 'T12:00:00Z')) / 864e5) : null;
+const rotMas = (f, n) => new Date(new Date(f + 'T12:00:00Z').getTime() + n * 864e5).toISOString().slice(0, 10);
+function rotVista() { if (ROT.cargado) { rotPintar(); return; } ROT.cargado = true; $('cont').innerHTML = cargaHtml('Cargando'); rotCargar(); }
+async function rotOcCarga() {
+  if (ROT.oc) return; const m = {};
+  try { const r = await fetch(ROT_RB.u + '/rest/v1/ordenes_compra?select=numero_oc,fecha_orden,creado_en&limit=5000', { headers: { apikey: ROT_RB.k, Authorization: 'Bearer ' + ROT_RB.k } }); const L = await r.json();
+    (Array.isArray(L) ? L : []).forEach(o => { const f = String(o.fecha_orden || o.creado_en || '').slice(0, 10); if (f && o.numero_oc) { m[String(o.numero_oc).toUpperCase().trim()] = f; m['~' + rotNk(o.numero_oc)] = f; } }); } catch (e) { }
+  ROT.oc = m;
+}
+const rotFechaCompra = n => { const raw = String(n || '').toUpperCase().trim(), O = ROT.oc || {}; return O[raw] || O['~' + rotNk(raw)] || O['~' + rotNk(raw.replace(/[-\s]\d+$/, ''))] || ''; };
+async function rotHistCarga() { try { const r = await fetch(GIR_API.replace('cartera-giros', 'cartera-giros-borrador') + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ accion: 'hist_listar', empresa: 'trading' }) }); const j = await r.json(); ROT.pagos = j && j.ok ? j.pagos : []; } catch (e) { ROT.pagos = []; } }
+async function rotCargar() {
+  const [a] = await Promise.all([rotApi({ accion: 'listar' }), rotOcCarga(), rotHistCarga()]);
+  if (!a || !a.ok) { $('cont').innerHTML = '<div class="err">' + esc((a && a.error) || 'No se pudo cargar') + '</div>'; ROT.cargado = false; return; }
+  ROT.rows = a.filas || []; ROT.sinGuardar = false; rotPintar();
+}
+// Cálculo por fila: fecha de compra (OC en Reabastecimiento), rotación en días y revisión contra el historial de giros del sistema.
+function rotCalc() {
+  const R = ROT.rows.map(r => Object.assign({}, r)), G = {};
+  R.forEach(r => { r.fc = rotFechaCompra(r.n_impo); r.rot = rotDias(r.fc, r.fecha_pago); r.vp = Number(r.valor_pagar) || 0; const k = r.fecha_pago + '|' + rotNk(r.proveedor).slice(0, 14); (G[k] = G[k] || []).push(r); });
+  Object.values(G).forEach(L => {
+    const f = L[0].fecha_pago, suma = L.reduce((s, r) => s + r.vp, 0), p = rotNk(L[0].proveedor).slice(0, 14), lo = rotMas(f, -3), hi = rotMas(f, 3);
+    const S = (ROT.pagos || []).filter(x => { const d = String(x.creado || '').slice(0, 10); return d >= lo && d <= hi && p && (rotNk(x.fabricante).startsWith(p.slice(0, 12)) || p.startsWith(rotNk(x.fabricante).slice(0, 12))); });
+    const ss = S.reduce((s, x) => s + Number(x.monto || 0), 0);
+    let t; if (!S.length) t = '⚠ Sin pago de este proveedor en el sistema'; else if (Math.abs(ss - suma) < 0.05) t = '✔ Coincide con el sistema'; else t = '⚠ Excel ' + fm2(suma) + ' vs sistema ' + fm2(ss) + ' (dif ' + fm2(suma - ss) + ')';
+    L.forEach(r => { r.rev = t; });
+  });
+  R.forEach(r => { const e = (Number(r.valor_factura) || 0) - (Number(r.anticipo) || 0) - (Number(r.descuento) || 0); if (Math.abs(e - r.vp) > 0.05) r.rev += ' · ⚠ Valor a pagar ≠ factura − anticipo − descuento (' + fm2(e) + ')'; if (!r.fc) r.rev += ' · ⚠ Sin fecha de compra (OC no encontrada)'; });
+  return R;
+}
+const rotProm = V => { let n = 0, d = 0; V.forEach(r => { if (r.rot != null) { n += r.vp * r.rot; d += r.vp; } }); return d ? n / d : null; };
+const ROT_COLS = [
+  { k: 'prov', t: 'Proveedor', v: r => r.proveedor }, { k: 'imp', t: 'N° Impo', v: r => r.n_impo }, { k: 'conc', t: 'Concepto', v: r => r.concepto, wrap: true },
+  { k: 'vf', t: 'Valor factura', v: r => r.valor_factura, num: true, dec: true, sum: true, h: r => fm2(r.valor_factura) },
+  { k: 'ant', t: 'Anticipo', v: r => r.anticipo, num: true, dec: true, sum: true, h: r => fm2(r.anticipo) },
+  { k: 'des', t: 'Descuento', v: r => r.descuento, num: true, dec: true, sum: true, h: r => fm2(r.descuento) },
+  { k: 'vp', t: 'Valor a pagar', v: r => r.vp, num: true, dec: true, sum: true, h: r => '<b>' + fm2(r.vp) + '</b>' },
+  { k: 'fc', t: 'Fecha compra', v: r => r.fc, date: true }, { k: 'fp', t: 'Fecha de pago', v: r => r.fecha_pago, date: true },
+  { k: 'rot', t: 'Rotación (días)', v: r => r.rot, num: true, totf: V => { const p = rotProm(V); return p == null ? '' : 'Prom. ' + p.toFixed(1); }, h: r => r.rot == null ? '' : '<b>' + r.rot + '</b>' },
+  { k: 'rev', t: 'Revisión vs sistema', v: r => r.rev, wrap: true, h: r => '<span style="color:' + (r.rev.indexOf('⚠') >= 0 ? '#b45309' : '#15803d') + '">' + esc(r.rev) + '</span>' },
+  { k: 'arch', t: 'Archivo', v: r => r.archivo, wrap: true }
+];
+function rotPintar() {
+  const R = rotCalc(), prom = rotProm(R), fechas = [...new Set(ROT.rows.map(r => r.fecha_pago))].sort(), tot = R.reduce((s, r) => s + r.vp, 0), mal = R.filter(r => r.rev.indexOf('⚠') >= 0).length;
+  $('cont').innerHTML = '<div class="card"><h2>⏱ Rotación de pagos · giros al exterior (COE-FOR-002)</h2><div style="padding:0 14px 8px;font-size:12px;color:#64748b">Rotación = fecha de pago − fecha de compra (fecha de la orden de compra en Reabastecimiento). Rotación de pagos del período = Σ(valor pagado × días) ÷ Σ valor pagado. Sube los Excel de giros (uno o varios): se unifican en una sola tabla. Si cargas de nuevo un giro de la misma fecha de pago, reemplaza al anterior.</div>'
+    + '<div class="bar" style="padding:0 14px 8px;gap:8px;flex-wrap:wrap"><label class="btn">📤 Subir Excel de giros<input type="file" accept=".xlsx,.xls" multiple style="display:none" onchange="rotSubir(this)"></label>'
+    + '<button class="btn" onclick="rotGuardar()"' + (ROT.sinGuardar ? '' : ' disabled') + '>💾 Guardar en el sistema</button><button class="btn" onclick="rotExcel()">⬇ Excel unificado</button>'
+    + (fechas.length ? '<select id="rotdel" style="font-size:12px">' + fechas.map(f => '<option>' + f + '</option>').join('') + '</select><button class="btn g" onclick="rotQuitar()">🗑 Quitar ese giro</button>' : '') + '<span id="rotst" style="font-size:12px">' + (ROT.msg || '') + '</span></div>'
+    + '<div style="padding:0 14px 8px;font-size:12px">' + R.length + ' renglones · ' + fechas.length + ' fechas de pago · total pagado <b>' + fm2(tot) + '</b> · rotación ponderada <b>' + (prom == null ? '—' : prom.toFixed(1) + ' días') + '</b> · <b>' + mal + '</b> con revisión pendiente' + (ROT.sinGuardar ? ' · <b style="color:#b45309">Hay cambios sin guardar</b>' : '') + '</div>'
+    + xgBar('rot') + '<div class="tw" id="xg_rot" style="max-height:62vh;overflow:auto"></div></div>';
+  xgInit('rot', ROT_COLS, { rows: R, limit: 800, nombre: 'Rotacion_de_pagos' }); xgPaint('rot');
+}
+// Lee un Excel de giro COE-FOR-002: fila de encabezados con «N° IMPO» y «VALOR FACTURA», fecha de pago en B7.
+function rotLeer(wb, nombre) {
+  const out = [], iso = d => d instanceof Date ? new Date(d.getTime() + 12 * 3600e3).toISOString().slice(0, 10) : (/^\d{4}-\d{2}-\d{2}/.test(String(d || '')) ? String(d).slice(0, 10) : '');
+  wb.SheetNames.forEach(sn => {
+    const A = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: null }); let h = -1;
+    for (let i = 0; i < Math.min(A.length, 40); i++) if ((A[i] || []).some(c => /VALOR\s*FACTURA/i.test(String(c || '')))) { h = i; break; }
+    if (h < 0) return; const H = A[h].map(c => String(c || '').toUpperCase()), ix = re => H.findIndex(c => re.test(c));
+    const cI = ix(/IMPO/), cP = ix(/PROVEEDOR|BENEFICIARIO/), cC = ix(/CONCEPTO/), cF = ix(/VALOR\s*FACTURA/), cA = ix(/ANTICIPO/), cD = ix(/DESCUENTO/), cV = ix(/VALOR\s*A\s*PAGAR/);
+    let fp = ''; for (let i = 0; i < h && !fp; i++) (A[i] || []).forEach(c => { if (!fp) fp = iso(c); }); if (!fp) return;
+    const n = v => v == null || v === '' || isNaN(Number(v)) ? null : Number(v);
+    for (let i = h + 1; i < A.length; i++) { const r = A[i] || [], imp = String(r[cI] || '').trim(); if (!imp || /^TOTAL/i.test(imp)) continue; if (n(r[cV]) == null && n(r[cF]) == null) continue;
+      out.push({ fecha_pago: fp, archivo: nombre.replace(/\.xlsx?$/i, ''), hoja: sn, n_impo: imp, proveedor: String(r[cP] || '').trim(), concepto: String(r[cC] || '').trim(), valor_factura: n(r[cF]), anticipo: n(r[cA]), descuento: n(r[cD]), valor_pagar: n(r[cV]) }); }
+  });
+  return out;
+}
+async function rotSubir(inp) {
+  const fs = [...(inp.files || [])]; if (!fs.length) return; rotMsg('⏳ Leyendo ' + fs.length + ' archivo(s)…'); const nuevos = []; let malos = [];
+  for (const f of fs) { try { const r = rotLeer(XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true }), f.name); if (r.length) nuevos.push(...r); else malos.push(f.name); } catch (e) { malos.push(f.name); } }
+  inp.value = ''; if (!nuevos.length) { rotMsg('<span style="color:#b91c1c">No encontré renglones de giro (' + esc(malos.join(', ')) + ')</span>'); return; }
+  const dup = new Set(), L = []; nuevos.forEach(r => { const k = [r.fecha_pago, rotNk(r.n_impo), Number(r.valor_pagar || 0).toFixed(2)].join('|'); if (!dup.has(k)) { dup.add(k); L.push(r); } });
+  const fechas = new Set(L.map(r => r.fecha_pago)); ROT.rows = ROT.rows.filter(r => !fechas.has(r.fecha_pago)).concat(L); ROT.sinGuardar = true; await rotOcCarga();
+  rotPintar(); rotMsg('✅ ' + L.length + ' renglones de ' + fechas.size + ' fecha(s) cargados' + (nuevos.length > L.length ? ' · ' + (nuevos.length - L.length) + ' repetidos descartados' : '') + (malos.length ? ' · sin datos: ' + esc(malos.join(', ')) : '') + '. Revisa y pulsa 💾 Guardar.');
+}
+async function rotGuardar() { rotMsg('⏳ Guardando…'); const j = await rotApi({ accion: 'guardar', filas: ROT.rows }); if (!j || !j.ok) { rotMsg('<span style="color:#b91c1c">' + esc((j && j.error) || 'No se pudo guardar') + '</span>'); return; } ROT.sinGuardar = false; const a = await rotApi({ accion: 'listar' }); if (a && a.ok) ROT.rows = a.filas; rotPintar(); rotMsg('✅ Guardado: ' + j.n + ' renglones'); }
+async function rotQuitar() { const f = $('rotdel').value; if (!confirm('¿Quitar del sistema el giro con fecha de pago ' + f + '?')) return; const j = await rotApi({ accion: 'eliminar', fecha_pago: f }); if (!j || !j.ok) { rotMsg('<span style="color:#b91c1c">' + esc((j && j.error) || 'Error') + '</span>'); return; } ROT.rows = ROT.rows.filter(r => r.fecha_pago !== f); rotPintar(); rotMsg('🗑 Giro ' + f + ' eliminado'); }
+function rotExcel() {
+  const R = rotCalc().sort((a, b) => (a.fecha_pago < b.fecha_pago ? -1 : a.fecha_pago > b.fecha_pago ? 1 : 0)); if (!R.length) { alert('No hay giros cargados.'); return; }
+  const d = s => s ? new Date(s + 'T12:00:00Z') : null, n = R.length, e = n + 1;
+  const A = [['Proveedor', 'Concepto', 'Valor factura', 'Anticipo', 'Descuento', 'Valor a pagar', 'Fecha compra', 'Fecha de pago', 'Rotación (días)']].concat(R.map(r => [r.proveedor, r.concepto, r.valor_factura, r.anticipo, r.descuento, r.vp, d(r.fc), d(r.fecha_pago), r.rot]));
+  A.push(['TOTAL', '', null, null, null, null, null, null, null], ['ROTACIÓN DE PAGOS (promedio ponderado por valor)', '', null, null, null, null, null, null, null]);
+  const ws = XLSX.utils.aoa_to_sheet(A, { cellDates: true }); ws['C' + (n + 2)] = { t: 'n', f: 'SUM(C2:C' + e + ')' }; ws['D' + (n + 2)] = { t: 'n', f: 'SUM(D2:D' + e + ')' }; ws['E' + (n + 2)] = { t: 'n', f: 'SUM(E2:E' + e + ')' }; ws['F' + (n + 2)] = { t: 'n', f: 'SUM(F2:F' + e + ')' };
+  ws['I' + (n + 3)] = { t: 'n', f: 'IFERROR(SUMPRODUCT(F2:F' + e + ',I2:I' + e + ')/SUMIF(I2:I' + e + ',"<>",F2:F' + e + '),"")' };
+  for (let i = 2; i <= n + 2; i++) { ['C', 'D', 'E', 'F'].forEach(c => { if (ws[c + i]) ws[c + i].z = '#,##0.00'; }); ['G', 'H'].forEach(c => { if (ws[c + i] && ws[c + i].v) ws[c + i].z = 'yyyy-mm-dd'; }); }
+  if (ws['I' + (n + 3)]) ws['I' + (n + 3)].z = '0.0'; ws['!cols'] = [{ wch: 42 }, { wch: 34 }, { wch: 15 }, { wch: 13 }, { wch: 13 }, { wch: 15 }, { wch: 13 }, { wch: 13 }, { wch: 14 }]; ws['!autofilter'] = { ref: 'A1:I' + e };
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Rotación de pagos'); XLSX.writeFile(wb, 'Rotacion_de_pagos_giros.xlsx');
 }
 
 /* ===== Diferencia en cambio FIM vs pagos PI al exterior · solo con el PIN de giros (2281) ===== */
