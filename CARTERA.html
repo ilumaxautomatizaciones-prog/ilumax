@@ -149,7 +149,7 @@ function pintar() {
   $('out').style.display = '';
   const pos = sumB(D.cls), venc = D.cls.reduce((s, c) => s + c.b[1] + c.b[2] + c.b[3] + c.b[4], 0), v90 = D.cls.reduce((s, c) => s + c.b[4], 0), fav = D.cls.reduce((s, c) => s + c.fav, 0);
   const rec30 = D.recs.filter(r => Date.parse(hoy) - Date.parse(r.fecha) < 30 * 864e5).reduce((s, r) => s + r.valor, 0);
-  const tabs = [['cli', '👥 Saldo por cliente'], ['fac', '🧾 Facturas'], ['con', '🧮 Conciliación'], ['ven', '🧑‍💼 Vencidas por vendedor'], ['rec', '💵 Recaudos'], ['ppe', '📊 Ppto vs Ejecución'], ['ext', '🏦 Extracto bancario'], ['tes', '💰 Tesorería'], ['ct', '📦 Contados por despachar'], ['ccl', '🪪 Clientes'], ['ofac', '🛡️ OFAC'], ['cpv', '✉️ Correos a proveedores']];
+  const tabs = [['cli', '👥 Saldo por cliente'], ['fac', '🧾 Facturas'], ['con', '🧮 Conciliación'], ['ven', '🧑‍💼 Vencidas por vendedor'], ['rec', '💵 Recaudos'], ['ppe', '📊 Ppto vs Ejecución'], ['ext', '🏦 Extracto bancario'], ['tes', '💰 Tesorería'], ['ct', '📦 Contados por despachar'], ['ccl', '🪪 Clientes'], ['ofac', '🛡️ OFAC'], ['cpv', '✉️ Correos a proveedores'], ['eje', '👁 Vista ejecutivo']];
   if (GIR.ok === undefined) girCheck();
   $('app').innerHTML = '<div class="kpis">'
     + kpiK('cli', 'Cartera por cobrar', fm(pos), D.cls.filter(c => c.tot > 0).length + ' clientes con saldo')
@@ -232,6 +232,8 @@ function vista(soloTabla) {
     xgInit('ven', VEN_COLS, { rows: L, limit: 800, nombre: 'Vencidas_por_vendedor', attr: r => ' class="c" onclick="venSel(\'' + esc(r.vend) + '\')"' + (OPEN.vsel === r.vend ? ' style="background:#fffbeb"' : '') });
     if (!XG.ven.sort) XG.ven.sort = { k: 'venc', dir: -1 };
     xgPaint('ven'); venDet();
+  } else if (TAB === 'eje') {
+    ejeVista();
   } else if (TAB === 'ppe') {
     ppeVista();
   } else if (TAB === 'ct') {
@@ -518,6 +520,85 @@ async function conExcel() {
 }
 
 let REC = null;
+// ── Vista ejecutivo (SOLO LECTURA): presupuesto, lo recaudado por cliente, lo que falta, cartera en mora/corriente y extracto ──
+const EJE = { n: '', mes: '', listo: false, t: 0, tm: null };
+async function ejeVista(forzar) {
+  const c = $('cont'); if (!c) return;
+  if (!D) { c.innerHTML = cargaHtml('Cargando cartera'); return; }
+  if (!EJE.listo || forzar || EJE.mes !== PPE.mes) {
+    c.innerHTML = cargaHtml('Cargando presupuesto y extracto');
+    try { await ppeCfgCargar(); await extClientes(); PPE.ext = await extCargarMes(PPE.mes, true); EJE.mes = PPE.mes; EJE.listo = true; EJE.t = Date.now(); } catch (e) { c.innerHTML = '<div class="err">' + esc(e.message || 'No se pudo cargar') + '</div>'; return; }
+  }
+  if (!EJE.tm) EJE.tm = setInterval(async () => { if (TAB !== 'eje' || document.hidden || EJE.ocupado) return; EJE.ocupado = true; try { PPE.ext = await extCargarMes(PPE.mes, true); EJE.t = Date.now(); if (TAB === 'eje' && !EJE.det) ejePintar(); } catch (e) { } EJE.ocupado = false; }, 300000);
+  ejePintar();
+}
+function ejeCalc(n) {
+  const M = PPE_DATA[PPE.mes]; if (!M || !D) return null;
+  const key = nz(n), corte = M.desde.slice(0, 7) + '-25', cl = {};
+  const get = (nit, cli) => { const k = String(nit || '').replace(/\D/g, '') || nz(cli); return cl[k] || (cl[k] = { k, nit: nit || '', cli: cli || '', docs: [], movs: [], pc: 0, rec: 0, sinrc: 0, cart: 0, corr: 0, mora: 0, maxd: 0, b: [0, 0, 0, 0, 0] }); };
+  D.docsL.forEach(x => {
+    let v = nz(x.vend); if (VEND_ALIAS[v]) v = nz(VEND_ALIAS[v]); if (v !== key || !(Math.abs(x.saldo) > 0.5)) return;
+    const c = get(x.nit, x.cli); c.docs.push(x);
+    if (x.saldo > 0) { c.cart += x.saldo; c.b[bk(x.dv)] += x.saldo; if (x.dv > 0) { c.mora += x.saldo; c.maxd = Math.max(c.maxd, x.dv); } else c.corr += x.saldo; if (x.vcto && x.vcto <= M.hasta && !(x.fecha && x.fecha > corte)) c.pc += x.saldo; }
+  });
+  const E = ppeExtFilas(M);
+  E.filas.filter(f => f.n === n).forEach(f => { const c = get(f.r.nit, f.r.cliente); c.movs.push(f); c.rec += f.monto; if (extEst(f.r) !== 'rc') c.sinrc += f.monto; if (!c.cli && f.r.cliente) c.cli = f.r.cliente; });
+  const rows = Object.values(cl).map(c => Object.assign(c, { meta: c.rec + c.pc, falta: c.pc, pct: (c.rec + c.pc) > 0 ? c.rec / (c.rec + c.pc) : 0 })).filter(c => c.meta > 0 || c.cart > 0 || c.rec > 0).sort((a, b) => b.meta - a.meta);
+  const rec = rows.reduce((a, c) => a + c.rec, 0), pc = rows.reduce((a, c) => a + c.pc, 0), cart = rows.reduce((a, c) => a + c.cart, 0), mora = rows.reduce((a, c) => a + c.mora, 0), sinrc = rows.reduce((a, c) => a + c.sinrc, 0);
+  let pp = (M.f[n] || [0])[0] || 0; const ppAuto = !pp; if (!pp) pp = rec + pc;
+  return { M, rows, pp, ppAuto, rec, pc, cart, mora, sinrc, falta: Math.max(pp - rec, 0), pct: pp ? rec / pp : 0, sinId: E.otrosF.filter(x => x.n === 'SIN IDENTIFICAR' && !x.q) };
+}
+const ejeCol = p => p >= 1 ? '#16a34a' : p >= .7 ? '#ea580c' : '#dc2626';
+function ejePintar() {
+  const c = $('cont'); if (!c) return; const M = PPE_DATA[PPE.mes]; if (!M) { c.innerHTML = '<div class="err">Ese mes no está configurado.</div>'; return; }
+  const nombres = Object.keys(M.f).sort(); if (!nombres.includes(EJE.n)) EJE.n = nombres[0] || ''; const R = ejeCalc(EJE.n); if (!R) { c.innerHTML = '<div class="err">Sin datos.</div>'; return; }
+  const meses = Object.keys(PPE_DATA).sort(), hr = new Date(EJE.t).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+  const kp = (l, v, col, sub) => '<div style="flex:1;min-width:150px;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px"><div style="font-size:11px;color:#64748b;font-weight:700;text-transform:uppercase">' + l + '</div><div style="font-size:24px;font-weight:800;color:' + (col || '#0f172a') + '">' + v + '</div>' + (sub ? '<div style="font-size:11px;color:#64748b">' + sub + '</div>' : '') + '</div>';
+  const pc = Math.min(R.pct, 1) * 100, tm = R.cart ? R.mora / R.cart * 100 : 0;
+  c.innerHTML = '<div class="bar"><select onchange="EJE.n=this.value;ejePintar()" style="padding:6px 9px;border-radius:8px;border:1px solid #cbd5e1;font-weight:800;font-size:14px">' + nombres.map(n => '<option' + (n === EJE.n ? ' selected' : '') + '>' + esc(n) + '</option>').join('') + '</select>'
+    + '<select onchange="PPE.mes=this.value;EJE.listo=false;ejeVista()" style="padding:6px 9px;border-radius:8px;border:1px solid #cbd5e1;font-weight:700">' + meses.map(k => '<option value="' + k + '"' + (k === PPE.mes ? ' selected' : '') + '>' + esc((PPE_DATA[k] || {}).titulo || k) + '</option>').join('') + '</select>'
+    + '<button class="btn g" onclick="ejeVista(true)">🔄 Actualizar</button><button class="btn g" onclick="ejePdf()">🖨 PDF</button><span style="font-size:11.5px;color:#64748b">👁 Solo lectura · se actualiza cada 5 min · última lectura ' + hr + '</span></div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin:8px 0">' + kp('Presupuesto del mes', fm(R.pp), '', R.ppAuto ? 'calculado: por cobrar + ya recaudado' : '') + kp('Recaudado (extracto)', fm(R.rec), '#16a34a', fm(R.sinrc) + ' sin recibo de caja') + kp('Falta por recaudar', fm(R.falta), '#dc2626') + kp('Cumplimiento', (R.pct * 100).toFixed(1) + '%', ejeCol(R.pct)) + '</div>'
+    + '<div class="card" style="padding:12px 14px"><div style="font-size:12px;font-weight:700;margin-bottom:4px">Avance del presupuesto</div><div style="height:22px;background:#e2e8f0;border-radius:11px;overflow:hidden"><div style="height:100%;width:' + pc.toFixed(1) + '%;background:' + ejeCol(R.pct) + '"></div></div>'
+    + '<div style="font-size:12px;font-weight:700;margin:10px 0 4px">Mi cartera: <span style="color:#16a34a">corriente ' + fm(R.cart - R.mora) + '</span> · <span style="color:#dc2626">en mora ' + fm(R.mora) + '</span> · total ' + fm(R.cart) + '</div><div style="height:16px;background:#bbf7d0;border-radius:8px;overflow:hidden"><div style="height:100%;width:' + tm.toFixed(1) + '%;background:#ef4444"></div></div></div>'
+    + '<div class="card"><h2>Mis clientes · ' + esc(EJE.n) + '</h2><div class="n" style="padding:0 14px 6px">Meta = recaudado + por cobrar del mes (facturas que vencen hasta fin de mes). Pulsa el cliente para ver sus facturas y pagos. 🔴 = tiene facturas vencidas.</div>' + xgBar('eje') + '<div class="tw" id="xg_eje" style="max-height:64vh;overflow:auto"></div></div>'
+    + (R.sinId.length ? '<div class="card"><h2>Pagos del extracto sin identificar (' + R.sinId.length + ')</h2><div class="n" style="padding:0 14px 6px">Mira si alguno es de tus clientes y avisa a Cartera para identificarlo.</div><div class="tw" style="max-height:30vh;overflow:auto"><table><thead><tr><th>Fecha</th><th>Banco</th><th>Descripción</th><th style="text-align:right">Valor</th></tr></thead><tbody>' + R.sinId.slice(0, 120).map(x => '<tr><td>' + esc(String(x.r.fecha).slice(0, 10)) + '</td><td>' + esc(x.r.banco || '') + '</td><td style="font-size:11px">' + esc(x.r.descripcion || '') + '</td><td style="text-align:right">' + fm(x.monto) + '</td></tr>').join('') + '</tbody></table></div></div>' : '');
+  xgInit('eje', [
+    { k: 'cli', t: 'Cliente', v: r => r.cli || r.nit, h: r => '<a href="#" style="color:#1d4ed8;font-weight:700" onclick="ejeDet(\'' + esc(r.k) + '\');return false">' + esc(r.cli || r.nit) + '</a>' },
+    { k: 'nit', t: 'NIT', v: r => r.nit },
+    { k: 'meta', t: 'Meta del mes', num: 1, sum: 1, v: r => Math.round(r.meta), h: r => fm(r.meta) },
+    { k: 'rec', t: 'Recaudado', num: 1, sum: 1, v: r => Math.round(r.rec), h: r => '<b style="color:#16a34a">' + fm(r.rec) + '</b>' },
+    { k: 'falta', t: 'Falta por cobrar', num: 1, sum: 1, v: r => Math.round(r.falta), h: r => '<b style="color:' + (r.falta > 0 ? '#dc2626' : '#64748b') + '">' + fm(r.falta) + '</b>' },
+    { k: 'pct', t: '% cumplido', num: 1, v: r => Math.round(r.pct * 1000) / 10, h: r => '<div style="display:flex;align-items:center;gap:6px"><div style="width:70px;height:9px;background:#e2e8f0;border-radius:5px;overflow:hidden"><div style="height:100%;width:' + Math.min(r.pct * 100, 100).toFixed(0) + '%;background:' + ejeCol(r.pct) + '"></div></div><b style="font-size:11px">' + (r.pct * 100).toFixed(0) + '%</b></div>' },
+    { k: 'sinrc', t: 'Pagado sin recibo', num: 1, sum: 1, v: r => Math.round(r.sinrc), h: r => r.sinrc ? '<span style="color:#b45309;font-weight:700">' + fm(r.sinrc) + '</span>' : '' },
+    { k: 'cart', t: 'Cartera total', num: 1, sum: 1, v: r => Math.round(r.cart), h: r => fm(r.cart) },
+    { k: 'corr', t: 'Corriente', num: 1, sum: 1, v: r => Math.round(r.corr), h: r => fm(r.corr) },
+    { k: 'mora', t: 'En mora', num: 1, sum: 1, v: r => Math.round(r.mora), h: r => r.mora ? '<span style="color:#dc2626;font-weight:700">' + fm(r.mora) + '</span>' : fm(0) },
+    { k: 'maxd', t: 'Días de mora (máx.)', num: 1, v: r => r.maxd, h: r => r.maxd ? '<b style="color:#dc2626">' + r.maxd + '</b>' : '' },
+    { k: 'est', t: 'Estado', v: r => r.mora > 0 ? 'En mora' : (r.cart > 0 ? 'Al día' : 'Sin saldo'), h: r => r.mora > 0 ? '🔴 En mora' : r.cart > 0 ? '🟢 Al día' : '⚪ Sin saldo' }
+  ], { rows: R.rows, limit: 1500, nombre: 'Recaudo_' + EJE.n.replace(/\W+/g, '_') + '_' + PPE.mes });
+  xgPaint('eje');
+}
+function ejeDet(k) {
+  const R = ejeCalc(EJE.n), c = R && R.rows.find(x => x.k === k); if (!c) return; EJE.det = k;
+  let m = $('eje-det'); if (!m) { m = document.createElement('div'); m.id = 'eje-det'; m.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.55);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding:3vh 12px;overflow:auto'; document.body.appendChild(m); }
+  const th = t => '<th style="background:#0f172a;color:#fff;padding:5px 8px;font-size:11px;text-align:left">' + t + '</th>', td = (t, r) => '<td style="padding:4px 8px;border-bottom:1px solid #e2e8f0;font-size:12px;text-align:' + (r ? 'right' : 'left') + '">' + t + '</td>';
+  const docs = c.docs.slice().sort((a, b) => b.dv - a.dv);
+  m.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:900px;width:97vw;padding:16px 18px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:15px">' + esc(c.cli || c.nit) + ' · NIT ' + esc(c.nit) + '</b><button class="btn" onclick="ejeDetCerrar()">✕</button></div>'
+    + '<div style="font-size:12px;color:#64748b;margin:6px 0">Meta del mes ' + fm(c.meta) + ' · recaudado ' + fm(c.rec) + ' · falta ' + fm(c.falta) + ' · cartera total ' + fm(c.cart) + ' (en mora ' + fm(c.mora) + ')</div>'
+    + '<div style="font-weight:700;margin:8px 0 4px">Facturas pendientes</div><div class="tw" style="max-height:34vh;overflow:auto"><table style="width:100%"><thead><tr>' + th('Documento') + th('Fecha') + th('Vence') + th('Días de mora') + '<th style="background:#0f172a;color:#fff;padding:5px 8px;font-size:11px;text-align:right">Saldo</th></tr></thead><tbody>'
+    + docs.map(d => '<tr>' + td('<b>' + esc(d.tipo + d.consec + (d.cuota ? '-' + d.cuota : '')) + '</b>') + td(esc(d.fecha || '')) + td(esc(d.vcto || '')) + td(d.saldo > 0 && d.dv > 0 ? '<b style="color:#dc2626">' + d.dv + '</b>' : (d.saldo > 0 ? '<span style="color:#16a34a">al día</span>' : '')) + td('<span style="color:' + (d.saldo < 0 ? '#16a34a' : '#0f172a') + '">' + fm(d.saldo) + '</span>', 1) + '</tr>').join('') + '</tbody></table></div>'
+    + '<div style="font-weight:700;margin:12px 0 4px">Pagos del mes en el extracto</div>' + (c.movs.length ? '<div class="tw" style="max-height:26vh;overflow:auto"><table style="width:100%"><thead><tr>' + th('Fecha banco') + th('Banco') + th('Recibo de caja') + '<th style="background:#0f172a;color:#fff;padding:5px 8px;font-size:11px;text-align:right">Valor</th></tr></thead><tbody>' + c.movs.map(f => '<tr>' + td(esc(String(f.r.fecha).slice(0, 10))) + td(esc(f.r.banco || '')) + td(f.r.rc ? esc(f.r.rc) : '<span style="color:#b45309;font-weight:700">falta recibo</span>') + td(fm(f.monto), 1) + '</tr>').join('') + '</tbody></table></div>' : '<div style="font-size:12px;color:#64748b">Sin pagos en el extracto este mes.</div>') + '</div>';
+}
+function ejeDetCerrar() { const m = $('eje-det'); if (m) m.remove(); EJE.det = null; }
+function ejePdf() {
+  const R = ejeCalc(EJE.n); if (!R || !XG.eje) return; const V = xgView('eje'), w = window.open('', '_blank'); if (!w) { alert('Permite las ventanas emergentes para generar el PDF.'); return; }
+  const f = fm, rows = V.map(r => '<tr><td>' + esc(r.cli || r.nit) + '</td><td class="r">' + f(r.meta) + '</td><td class="r">' + f(r.rec) + '</td><td class="r">' + f(r.falta) + '</td><td class="r">' + (r.pct * 100).toFixed(0) + '%</td><td class="r">' + f(r.cart) + '</td><td class="r">' + f(r.mora) + '</td><td class="r">' + (r.maxd || '') + '</td></tr>').join('');
+  w.document.write('<!doctype html><meta charset="utf-8"><title>Recaudo ' + esc(EJE.n) + '</title><style>body{font:12px Arial;margin:18px;color:#0f172a}h1{font-size:18px;margin:0}table{border-collapse:collapse;width:100%;margin-top:10px}th{background:#0f172a;color:#fff;padding:5px;text-align:left}td{padding:4px 5px;border-bottom:1px solid #ddd}.r{text-align:right}.k{display:inline-block;margin:6px 14px 6px 0}@media print{@page{size:landscape;margin:10mm}}</style><h1>ILUMAX · Recaudo ' + esc(R.M.titulo || PPE.mes) + ' · ' + esc(EJE.n) + '</h1><div>'
+    + '<span class="k">Presupuesto <b>' + f(R.pp) + '</b></span><span class="k">Recaudado <b>' + f(R.rec) + '</b></span><span class="k">Falta <b>' + f(R.falta) + '</b></span><span class="k">Cumplimiento <b>' + (R.pct * 100).toFixed(1) + '%</b></span><span class="k">Cartera en mora <b>' + f(R.mora) + '</b> de ' + f(R.cart) + '</span></div>'
+    + '<table><thead><tr><th>Cliente</th><th>Meta</th><th>Recaudado</th><th>Falta</th><th>%</th><th>Cartera</th><th>En mora</th><th>Días</th></tr></thead><tbody>' + rows + '</tbody></table><div style="margin-top:8px;color:#64748b">Generado ' + new Date().toLocaleString('es-CO') + '</div>');
+  w.document.close(); setTimeout(() => w.print(), 400);
+}
 // ── Presupuesto vs ejecución de recaudo por ejecutivo y semana ──
 // Semanas 1 y 2: valores del Excel de Cartera (tal cual). Semana 3: recaudo de Siesa (RC) tal cual.
 // Semana 4: cuadre = recaudo total del mes en Siesa − semanas 1, 2 y 3 (lo que faltaba por reflejar).
