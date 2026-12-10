@@ -1955,9 +1955,17 @@ async function rotOcCarga() {
   ROT.oc = m;
   const V = {}, SIN = {};
   try { const H = { apikey: ROT_RB.k, Authorization: 'Bearer ' + ROT_RB.k };
-    const [a, b] = await Promise.all([fetch(ROT_RB.u + '/rest/v1/ordenes_compra?select=id,numero_oc,terminos_pago&limit=5000', { headers: H }).then(r => r.json()), fetch(ROT_RB.u + '/rest/v1/oc_etapas?select=oc_id,fecha_fin&nombre=eq.Embarque&fecha_fin=not.is.null&limit=5000', { headers: H }).then(r => r.json())]);
-    const BL = {}; (Array.isArray(b) ? b : []).forEach(e => { BL[e.oc_id] = String(e.fecha_fin).slice(0, 10); });
-    (Array.isArray(a) ? a : []).forEach(o => { const bl = BL[o.id]; if (!o.numero_oc) return; if (!bl) { const q = String(o.numero_oc).toUpperCase().trim().replace(/-\d+$/, ''); SIN[q] = SIN[q] || 1; return; } const mm = /(\d+)\s*days/i.exec(o.terminos_pago || ''), d = mm ? +mm[1] : 0, v = { vcto: rotMas(bl, d), bl, dias: d }; V[String(o.numero_oc).toUpperCase().trim()] = v; V['~' + rotNk(o.numero_oc)] = v; const bs = String(o.numero_oc).toUpperCase().trim().replace(/-\d+$/, ''); if (bs !== String(o.numero_oc).toUpperCase().trim()) { [bs, '~' + rotNk(bs)].forEach(kk => { if (!V[kk] || V[kk].vcto < v.vcto) V[kk] = v; }); } }); } catch (e) { }
+    const [a, b, pv] = await Promise.all([fetch(ROT_RB.u + '/rest/v1/ordenes_compra?select=id,numero_oc,proveedor,terminos_pago,fecha_orden,creado_en&limit=5000', { headers: H }).then(r => r.json()), fetch(ROT_RB.u + '/rest/v1/oc_etapas?select=oc_id,estado,fecha_fin&nombre=eq.Embarque&limit=5000', { headers: H }).then(r => r.json()), fetch(ROT_RB.u + '/rest/v1/proveedores?select=nombre,termino_pago,dias_pago_despues_bl&limit=2000', { headers: H }).then(r => r.json())]);
+    const EM = {}; (Array.isArray(b) ? b : []).forEach(e => { EM[e.oc_id] = e; });
+    const PV = {}; (Array.isArray(pv) ? pv : []).forEach(p => { PV[String(p.nombre || '').toLowerCase().trim()] = p; });
+    // Igual que Abastecimiento (ocEstimarFechaSaldo): días del proveedor o de los términos de pago; base = embarque real (si ya se cerró) o fecha de la OC + 65 días estimados hasta el embarque.
+    (Array.isArray(a) ? a : []).forEach(o => { if (!o.numero_oc) return;
+      const p = PV[String(o.proveedor || '').toLowerCase().trim()] || {}; let d = p.dias_pago_despues_bl != null && p.dias_pago_despues_bl !== '' ? Number(p.dias_pago_despues_bl) : null;
+      if (d == null || isNaN(d)) { const mm = /(\d+)\s*(?:d[ií]as|days)/i.exec(o.terminos_pago || p.termino_pago || ''); d = mm ? +mm[1] : null; }
+      const fo = String(o.fecha_orden || o.creado_en || '').slice(0, 10); if (d == null || !fo) { SIN[String(o.numero_oc).toUpperCase().trim().replace(/-\d+$/, '')] = 1; return; }
+      const e = EM[o.id], ex = !!(e && e.estado === 'completada' && e.fecha_fin), bl = ex ? String(e.fecha_fin).slice(0, 10) : rotMas(fo, 65), v = { vcto: rotMas(bl, d), bl, dias: d, ex };
+      const nm = String(o.numero_oc).toUpperCase().trim(); V[nm] = v; V['~' + rotNk(nm)] = v;
+      const bs = nm.replace(/-\d+$/, ''); if (bs !== nm) [bs, '~' + rotNk(bs)].forEach(kk => { if (!V[kk] || (!V[kk].ex && v.ex) || (V[kk].ex === v.ex && V[kk].vcto < v.vcto)) V[kk] = v; }); }); } catch (e) { }
   ROT.ocv = V; ROT.ocsin = SIN;
 }
 const rotFechaCompra = n => rotBusca(ROT.oc, n);
@@ -1989,7 +1997,7 @@ function rotVencDe(r) {
 // Cálculo por fila: fecha de compra (OC en Reabastecimiento), rotación en días y revisión contra el historial de giros del sistema.
 function rotCalc() {
   const R = ROT.rows.map(r => Object.assign({}, r)), G = {};
-  R.forEach(r => { r.fc = rotFechaCompra(r.n_impo); r.fe = r.fecha_giro || r.fecha_pago; r.anti = /^\s*ANTICIPO/i.test(r.concepto || ''); r.vp = Number(r.valor_pagar) || 0; const vd = rotVencDe(r); r.fact = vd.fact || ''; r.vcto = vd.vcto || ''; r.vtodos = vd.todos || ''; r.mismas = vd.mismas || ''; r.vabs = ''; if (!r.vcto) { const va = rotVencAbast(r.n_impo); if (va && va.vcto) { r.vcto = va.vcto; r.vabs = 'BL ' + va.bl + ' + ' + va.dias + ' d'; } } r.dv = rotDias(r.vcto, r.fecha_giro || r.fecha_pago); r.rot = r.anti ? null : r.dv; const k = r.fecha_pago + '|' + rotNk(r.proveedor).slice(0, 14); (G[k] = G[k] || []).push(r); });
+  R.forEach(r => { r.fc = rotFechaCompra(r.n_impo); r.fe = r.fecha_giro || r.fecha_pago; r.anti = /^\s*ANTICIPO/i.test(r.concepto || ''); r.vp = Number(r.valor_pagar) || 0; const vd = rotVencDe(r); r.fact = vd.fact || ''; r.vcto = vd.vcto || ''; r.vtodos = vd.todos || ''; r.mismas = vd.mismas || ''; r.vabs = ''; if (!r.vcto) { const va = rotVencAbast(r.n_impo); if (va && va.vcto) { r.vcto = va.vcto; r.vabs = (va.ex ? 'BL real ' : 'BL estimado (OC + 65 d) ') + va.bl + ' + ' + va.dias + ' d' + (va.ex ? '' : ' · aprox.'); } } r.dv = rotDias(r.vcto, r.fecha_giro || r.fecha_pago); r.rot = r.anti ? null : r.dv; const k = r.fecha_pago + '|' + rotNk(r.proveedor).slice(0, 14); (G[k] = G[k] || []).push(r); });
   Object.values(G).forEach(L => {
     const f = L[0].fecha_pago, suma = L.reduce((s, r) => s + r.vp, 0), p = rotNk(L[0].proveedor).slice(0, 14), lo = rotMas(f, -3), hi = rotMas(f, 3);
     const S = (ROT.pagos || []).filter(x => { const d = String(x.creado || '').slice(0, 10); return d >= lo && d <= hi && p && (rotNk(x.fabricante).startsWith(p.slice(0, 12)) || p.startsWith(rotNk(x.fabricante).slice(0, 12))); });
