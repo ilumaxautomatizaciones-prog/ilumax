@@ -11853,7 +11853,27 @@ function ppConstruir(){
       out.push(p); });
     pagos.length = 0; out.forEach(p=>pagos.push(p)); }
   pagos.forEach(p=>{ if(p.estado!=='pagado' && p.fecha && p.fecha < hoy) p.vencido = true; });
+  try{ ppGuardarSnap(pagos); }catch(e){}
   return pagos;
+}
+// Foto de la Programación de pagos (fecha del saldo por OC) para CARTERA → Rotación de pagos: el vencimiento "de ley" es el que programó Abastecimiento.
+// Si el saldo ya se pagó, se conserva la última fecha programada que se había guardado.
+let PP_SNAP = { prev:null, last:'', t:null };
+function ppGuardarSnap(pagos){
+  clearTimeout(PP_SNAP.t);
+  PP_SNAP.t = setTimeout(async ()=>{
+    try{
+      if(typeof sb==='undefined' || !sb.upsert) return;
+      if(!PP_SNAP.prev){ const r = await sb.get('configuracion','clave=eq.pp_programacion'); let j = r && r[0] ? r[0].valor : null; try{ j = typeof j==='string' ? JSON.parse(j) : j; }catch(e){ j = null; } PP_SNAP.prev = (j && j.oc) || {}; }
+      const oc = {...PP_SNAP.prev}, hoyM = {}; let cambio = false;
+      pagos.forEach(p=>{ if(p.tipo!=='saldo' || p.estado==='pagado' || !p.fecha || isNaN(p.fecha) || !p.num) return;
+        const k = String(p.num).toUpperCase().trim(), f = ppIso(p.fecha); if(!hoyM[k] || f < hoyM[k].f) hoyM[k] = {f, o:(p.origen||'').slice(0,60)}; });   // varias entregas de saldo: vale la primera
+      Object.keys(hoyM).forEach(k=>{ if(!oc[k] || oc[k].f!==hoyM[k].f || oc[k].o!==hoyM[k].o){ oc[k] = hoyM[k]; cambio = true; } });
+      const txt = JSON.stringify(oc); if(!cambio || txt===PP_SNAP.last) return;
+      await sb.upsert('configuracion', {clave:'pp_programacion', valor:JSON.stringify({ts:new Date().toISOString(), por:(typeof CU!=='undefined' && CU && CU.nombre)||'', oc}), tipo:'json'}, 'clave');
+      PP_SNAP.prev = oc; PP_SNAP.last = txt;
+    }catch(e){ console.warn('pp_programacion', e); }
+  }, 4000);
 }
 function ppFiltrar(pagos){
   const f = PP.f, q = pciNorm(f.q);
