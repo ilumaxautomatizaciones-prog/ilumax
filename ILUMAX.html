@@ -20544,6 +20544,7 @@ function ppCargarExcelJS(){
 async function ppExcel(){
   try{ await ppCargarExcelJS(); }catch(e){ if(typeof toast==='function') toast('No cargó el generador dinámico; descargo la versión básica','wa'); return ppExcelBasico(); }
   try{ await tesoCargar(); }catch(e){}
+  try{ if(typeof tcxpCargarSiesa==='function' && !(typeof TCXP!=='undefined' && TCXP.siesa)) await tcxpCargarSiesa(); }catch(e){}
   try{ ppExcelDinamico(); }catch(e){ console.error(e); if(typeof toast==='function') toast('Error generando el Excel dinámico; descargo la versión básica','wa'); ppExcelBasico(); }
 }
 function ppExcelDinamico(){
@@ -20578,8 +20579,21 @@ function ppExcelDinamico(){
 
   // ── Detalle de pagos (base de todo: editar Fecha/Estado/Valor recalcula el resto) ──
   wsD.views = [{state:'frozen', ySplit:1, showGridLines:true}];
-  enc(wsD, 1, 1, ['Mes','Semana (lunes)','Fecha','OC','Proveedor','Tipo','Valor US$','Valor COP','Estado','Tipo de fecha','Origen de la fecha','Embarque','Revisión semanal','Nota']);
+  enc(wsD, 1, 1, ['Mes','Semana (lunes)','Fecha','OC','Proveedor','Tipo','Valor US$','Valor COP','Estado','Tipo de fecha','Origen de la fecha','Embarque','Revisión semanal','Nota','N° factura (Siesa)','Vencimiento factura (el que emite el proveedor)','Fecha BL','Condición de pago','Vencimiento real (BL + días)','Factura / BL (archivo)']);
+  // Factura (Siesa CxP abiertas), BL real (etapa Embarque) y condición de pago del proveedor, por OC
+  const sRows = (typeof TCXP!=='undefined' && TCXP.siesa && TCXP.siesa.rows) || [];
+  const tokOC = t => (String(t||'').toUpperCase().match(/(?:OCI|OI)\s?\d+(?:-\d+)?/g)||[]).map(x=>x.replace(/\s/g,''));
+  const datosOC = p => {
+    const o = (REABAST.ordenesCompra||[]).find(x=>x.id===p.ocId) || {}, prov = (REABAST.proveedores||[]).find(x=>(x.nombre||'').toLowerCase()===(o.proveedor||'').toLowerCase()) || {};
+    const et = (REABAST.ocEtapas[p.ocId]||[]).find(e=>e.etapa_id==='embarque'), blOk = et && et.estado==='completada' && et.fecha_fin ? String(et.fecha_fin).slice(0,10) : '';
+    let dias = prov.dias_pago_despues_bl!=null && prov.dias_pago_despues_bl!=='' ? Number(prov.dias_pago_despues_bl) : null; if(dias==null||isNaN(dias)){ const m = String(o.terminos_pago||prov.termino_pago||'').match(/(\d+)\s*(?:d[ií]as|days)/i); dias = m ? +m[1] : null; }
+    const vreal = blOk && dias!=null ? new Date(new Date(blOk+'T12:00:00').getTime()+dias*86400000).toISOString().slice(0,10) : '';
+    let fac = [], vfa = [];
+    if(p.tipo==='saldo'){ const n = ceNum(p.num), b = n.replace(/-\d+$/,''); sRows.forEach(r=>{ const t = tokOC((r.nota||'')+' '+(r.oc||'')); if(t.includes(n) || t.some(x=>x.replace(/-\d+$/,'')===b)){ const m = /FACT\.?\s*(\d{3,5})/i.exec(r.nota||''); const f = m ? m[1] : String(r.doc||'').replace(/^Siesa\s*/,''); if(f && !fac.includes(f)) fac.push(f); if(r.vence && !vfa.includes(r.vence)) vfa.push(r.vence); } }); }
+    return {fac:fac.join(' · '), vfa:vfa.sort(), bl:blOk, cond:String(o.terminos_pago||prov.termino_pago||'').trim()+(dias!=null && !/\d+\s*(d[ií]as|days)/i.test(o.terminos_pago||'') ? ' ('+dias+' días tras BL)' : ''), vreal, url:(et&&et.adjunto_url)||''};
+  };
   todos.forEach((p,i)=>{ const r = i+2;
+    const X = datosOC(p); put(wsD,r,15,X.fac); put(wsD,r,16,X.vfa.length?iso2d(X.vfa[X.vfa.length-1]):null,FEC); put(wsD,r,17,X.bl?iso2d(X.bl):null,FEC); put(wsD,r,18,X.cond); put(wsD,r,19,X.vreal?iso2d(X.vreal):null,FEC); if(X.url) put(wsD,r,20,{text:'📎 ver',hyperlink:X.url});
     put(wsD,r,3, fd(p.fecha), FEC); put(wsD,r,4,p.num); put(wsD,r,5,p.prov); put(wsD,r,6,p.tipo==='anticipo'?'Anticipo':'Saldo'); put(wsD,r,7,r2(p.usd),USD);
     put(wsD,r,9,estTxt(p)); put(wsD,r,10,p.tipo==='saldo' && p.estado!=='pagado' ? (p.certero?'Certera (ya zarpó)':'Proyectada') : '');
     put(wsD,r,11,p.origen||''); put(wsD,r,12,p.emb ? p.emb.txt.replace(/^\W+\s*/,'') : '');
@@ -20593,8 +20607,8 @@ function ppExcelDinamico(){
     wsD.getCell(r,9).dataValidation = {type:'list', allowBlank:true, formulae:['"Pagado,Pendiente,Autorizado,Vencido"']};
     [3,6,7,9].forEach(c=>{ wsD.getCell(r,c).fill = sol(AM); });
   }
-  anchos(wsD,[16,14,12,10,36,11,14,16,13,18,32,22,30,30]);
-  wsD.autoFilter = {from:{row:1,column:1}, to:{row:FDET,column:14}};
+  anchos(wsD,[16,14,12,10,36,11,14,16,13,18,32,22,30,30,16,20,13,34,18,14]);
+  wsD.autoFilter = {from:{row:1,column:1}, to:{row:FDET,column:20}};
   wsD.addConditionalFormatting({ref:`I2:I${FDET}`, rules:[
     {type:'cellIs', operator:'equal', formulae:['"Vencido"'], style:{font:{color:{argb:'FF9C0006'}, bold:true}, fill:{type:'pattern', pattern:'solid', bgColor:{argb:'FFFFC7CE'}}}},
     {type:'cellIs', operator:'equal', formulae:['"Pagado"'], style:{font:{color:{argb:'FF166534'}}, fill:{type:'pattern', pattern:'solid', bgColor:{argb:'FFDCFCE7'}}}},
