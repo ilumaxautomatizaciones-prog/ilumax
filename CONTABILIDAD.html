@@ -1888,7 +1888,7 @@ async function reiGuardar(id) {
 }
 
 /* ===== Inventario por corte (export de Siesa: costo promedio instalación) ===== */
-const IV = { cortes: null, corte: '', rows: [], msg: '', modo: 'exist', ocupado: false };
+const IV = { cortes: null, corte: '', rows: [], msg: '', modo: 'exist', ocupado: false, pr: null };
 const ivn = n => (Number(n) || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 });
 const ivMes = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 const ivFecha = c => { const p = String(c).split('-'); return p.length === 3 ? Number(p[2]) + ' ' + ivMes[Number(p[1]) - 1] + ' ' + p[0] : c; };
@@ -1904,7 +1904,19 @@ async function ivAbrir(c) {
   catch (e) { if (e.message === 'auth') return; IV.msg = 'Error: ' + e.message; IV.rows = []; }
   pintar();
 }
-function ivInicio() { if (IV.cortes === null) { IV.cortes = []; pintar(); ivCortes(); } else pintar(); }
+async function ivPrecios(forzar) {
+  if (IV.pr && !forzar) return;
+  try { const d = await api('contabilidad-precios', { accion: 'leer' }); if (d.error) throw new Error(d.error); const m = {}; (d.filas || []).forEach(a => { m[String(a[0])] = a.slice(1); }); IV.pr = { listas: d.listas || [], map: m, act: d.actualizado || '' }; }
+  catch (e) { if (e.message !== 'auth') IV.msg = 'No se pudieron leer las listas de precios: ' + e.message; }
+}
+async function ivPreciosHoy() {
+  if (!confirm('Se traerán de Siesa los precios vigentes de todas las listas y reemplazan los guardados aquí. Tarda cerca de medio minuto. ¿Continuar?')) return;
+  IV.ocupado = true; IV.msg = 'Consultando las listas de precios en Siesa…'; pintar();
+  try { const d = await api('contabilidad-precios', { accion: 'hoy' }, {}); if (d.error) throw new Error(d.error); IV.msg = '✔ ' + ivn(d.precios) + ' precios · ' + d.listas + ' listas · ' + ivn(d.referencias) + ' referencias'; await ivPrecios(true); }
+  catch (e) { if (e.message !== 'auth') alert('No se pudieron traer los precios: ' + e.message); IV.msg = ''; }
+  IV.ocupado = false; pintar();
+}
+function ivInicio() { if (!IV.pr && !IV.prTry) { IV.prTry = true; ivPrecios().then(() => { if (IV.rows.length) pintar(); }); } if (IV.cortes === null) { IV.cortes = []; pintar(); ivCortes(); } else pintar(); }
 function ivSub() {
   const m = IV.modo, R = IV.rows;
   return m === 'exist' ? R.filter(r => r.ex !== 0) : m === 'sin' ? R.filter(r => r.ex > 0 && r.cu <= 0) : m === 'neg' ? R.filter(r => r.cu < 0 || r.ct < 0) : m === 'exneg' ? R.filter(r => r.ex < 0) : R;
@@ -1916,6 +1928,7 @@ function ivHtml() {
   let h = '<div class="card"><h2>Inventario por corte · costo promedio por instalación (Siesa)</h2><div class="bar">'
     + '<label>Corte <select onchange="ivAbrir(this.value)">' + ((IV.cortes || []).length ? IV.cortes.map(c => '<option value="' + esc(c.corte) + '"' + (c.corte === IV.corte ? ' selected' : '') + '>' + esc(ivFecha(c.corte)) + ' · ' + c.filas + ' líneas · ' + fm(c.valor) + '</option>').join('') : '<option value="">(sin cortes cargados)</option>') + '</select></label>'
     + '<button class="btn" ' + (IV.ocupado ? 'disabled' : '') + ' onclick="ivSiesaHoy()"><i class="ic-sync"></i> Traer inventario de hoy desde Siesa</button>'
+    + '<button class="btn" ' + (IV.ocupado ? 'disabled' : '') + ' onclick="ivPreciosHoy()" title="Precio vigente de cada lista en Siesa"><i class="ic-sync"></i> Actualizar listas de precios</button><span class="n">' + (IV.pr && IV.pr.act ? 'Precios al ' + esc(new Date(IV.pr.act).toLocaleString('es-CO')) : 'Sin precios cargados') + '</span>'
     + '<label>Subir Excel de Siesa · fecha del corte <input type="date" id="ivFecha" value="' + ivUltimoMesAnt() + '"></label><input type="file" accept=".xlsx,.xlsm,.xls" onchange="ivSubir(this)">'
     + (IV.corte ? '<button class="btn g" onclick="ivBorrar()">🗑 Borrar este corte</button>' : '') + '<span class="n">' + esc(IV.msg) + '</span></div>'
     + '<div class="inf">Mismas columnas del informe de Siesa: bodega, referencia, descripción, tipo de inventario, existencia y costo promedio (unitario y total) por instalación. <b>Cada mes</b> sube el Excel que sacas de Siesa con el corte al último día del mes y queda guardado para filtrarlo. «Traer inventario de hoy» lee la consulta <b>API_v2_Inventarios_InvFecha</b> de Siesa (campos f400_costo_prom_uni / f400_costo_prom_tot); la descripción y el tipo salen del portal. Las filas en amarillo tienen existencia y costo en cero.</div></div>';
@@ -1936,6 +1949,7 @@ function ivPaint() {
     { k: 'cu', t: 'Costo prom. unit. (ins)', v: r => r.cu, num: true, h: r => (r.ex > 0 && r.cu <= 0 ? '<span class="mal">$0,00</span>' : fm2(r.cu)) },
     { k: 'ct', t: 'Costo prom. tot. (ins)', v: r => r.ct, num: true, h: r => fm2(r.ct), sum: true, dec: true }
   ];
+  if (IV.pr) IV.pr.listas.forEach((l, i) => cols.push({ k: 'pl' + l.c, t: 'Lista ' + l.c + ' (' + l.n + ')', num: true, v: r => { const a = IV.pr.map[String(r.ref).trim()]; return a && a[i] != null ? a[i] : ''; }, h: r => { const a = IV.pr.map[String(r.ref).trim()]; return a && a[i] != null ? fm2(a[i]) : '—'; } }));
   xgInit('inv', cols, { rows: ivSub(), nombre: 'Inventario_corte_' + IV.corte, attr: r => (r.ex > 0 && r.cu <= 0 ? ' class="dif"' : '') });
   xgPaint('inv');
 }
