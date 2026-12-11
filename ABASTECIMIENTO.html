@@ -798,6 +798,7 @@ body:not(.sync-manual) [data-sync-manual]{display:none!important;}
     <div class="page on" id="pg-reabast"><div id="reabast-content"></div></div>
     <div class="page" id="pg-tesoreria"><div id="teso-mod"></div></div>
     <div class="page" id="pg-ctj"><div id="ctj-mod"></div></div>
+    <div class="page" id="pg-consumo"><div id="consumo-mod"></div></div>
     <div class="page" id="pg-compras"><div id="compras-mod"></div></div>
     <div class="page" id="pg-innov"><div id="innov-mod"></div></div>
     <div class="page" id="pg-onepage"><div id="onepage-mod"></div></div>
@@ -20877,7 +20878,121 @@ function ctjAdjuntar(id) {
 }
 function ctjRevisar(id, ok) { ctjSet(id, { revisada: ok, revisada_por: ok ? CU.nombre : null, revisada_en: ok ? new Date().toISOString() : null }); }
 
-const pgMap = { ctj: renderCtjMod, reabast: renderReabastMod, comext: renderComextMod, inv: renderInvAbast, tesoreria: renderTesoreriaMod, compras: renderComprasMod, innov: renderInnovMod, onepage: renderOnePageMod, autom: renderAutomMod, calidad: renderCalidadMod, fichas: renderFichasMod };
+
+/* ===== Control de consumo de referencias: meta mensual, facturado, inventario y entradas calculadas (foto diaria de Siesa) ===== */
+const CON = { refs: null, dia: null, ven: null, mes: '', sel: null, msg: '', cargando: false };
+const conFmt = n => n == null || isNaN(n) ? '—' : Number(n).toLocaleString('es-CO', { maximumFractionDigits: 0 });
+const conIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+function conRango(m) { const [y, mo] = m.split('-').map(Number), a = new Date(y, mo - 1, 1), b = new Date(y, mo, 0), pre = new Date(y, mo - 1, 1); pre.setDate(pre.getDate() - 10); return { ini: conIso(a), fin: conIso(b), pre: conIso(pre), nd: b.getDate() }; }
+async function conCargar() {
+  if (CON.cargando) return; CON.cargando = true;
+  try {
+    if (!CON.mes) CON.mes = ctjHoy().slice(0, 7);
+    const R = conRango(CON.mes);
+    const L = await Promise.all([sb.get('consumo_refs', 'select=*&activo=eq.true&order=orden.asc,referencia.asc', { fresh: true }), sb.get('consumo_refs_diario', 'select=fecha,referencia,existencia,por_bodega,actualizado&fecha=gte.' + R.pre + '&fecha=lte.' + R.fin + '&order=fecha.asc&limit=5000', { fresh: true }), sb.get('consumo_refs_ventas_dia', 'select=fecha,referencia,cant&fecha=gte.' + R.pre + '&fecha=lte.' + R.fin + '&limit=5000', { fresh: true })]);
+    CON.refs = L[0]; CON.dia = L[1]; CON.ven = L[2]; CON.msg = '';
+  } catch (e) { CON.refs = CON.refs || []; CON.dia = CON.dia || []; CON.ven = CON.ven || []; CON.msg = 'No se pudo leer: ' + e.message; }
+  CON.cargando = false;
+}
+async function renderConsumoMod() { conCss(); const el = cxD('consumo-mod'); if (!el) return; if (!CON.refs) { el.innerHTML = '<div style="padding:14px;color:#64748b">Cargando…</div>'; await conCargar(); } conPinta(); }
+function conCss() {
+  if (cxD('con-css')) return; const s = document.createElement('style'); s.id = 'con-css';
+  s.textContent = '#consumo-mod .kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}#consumo-mod .k{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;border-top:3px solid #f5c518}#consumo-mod .k b{display:block;font-size:20px;font-weight:800}#consumo-mod .k span{font-size:11.5px;color:#64748b}#consumo-mod .k.r{border-top-color:#dc2626}#consumo-mod .k.g{border-top-color:#16a34a}'
+    + '#xg_con{border:1px solid #e2e8f0;border-radius:12px;background:#fff;overflow:auto;max-height:60vh}#xg_con table{width:100%;border-collapse:collapse;font-size:12.5px}#xg_con th{background:#0f172a!important;color:#fff!important;position:sticky;top:0;padding:8px 10px;text-align:left;font-size:11.5px;white-space:nowrap}#xg_con td{padding:6px 10px;border-bottom:1px solid #f1f5f9}'
+    + '#consumo-mod .bd{display:inline-block;border-radius:99px;padding:2px 9px;font-size:11px;font-weight:700}#consumo-mod .bd.v{background:#dcfce7;color:#166534}#consumo-mod .bd.a{background:#fef3c7;color:#92400e}#consumo-mod .bd.r{background:#fee2e2;color:#991b1b}#consumo-mod .bd.g{background:#f1f5f9;color:#475569}'
+    + '#consumo-mod input.ce{width:78px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;text-align:right;font:inherit}#consumo-mod input.cn{width:130px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;font:inherit}'
+    + '#consumo-mod .dt{border-collapse:collapse;font-size:12px;background:#fff}#consumo-mod .dt th{background:#334155;color:#fff;padding:5px 10px;text-align:right;font-size:11px}#consumo-mod .dt th:first-child,#consumo-mod .dt td:first-child{text-align:left}#consumo-mod .dt td{padding:4px 10px;border-bottom:1px solid #e2e8f0;text-align:right}';
+  document.head.appendChild(s);
+}
+/* Cálculo por referencia: inventario del día (última foto), facturado del día (Siesa), entradas = inventario de hoy − inventario anterior + facturado entre una foto y otra */
+function conCalc() {
+  const R = conRango(CON.mes), hoy = ctjHoy(), tope = hoy < R.fin ? hoy : R.fin, esMesActual = hoy >= R.ini && hoy <= R.fin;
+  const diasT = esMesActual ? +hoy.slice(8) : R.nd, out = {};
+  (CON.refs || []).forEach(rf => {
+    const ref = rf.referencia, snaps = (CON.dia || []).filter(x => x.referencia === ref).sort((a, b) => a.fecha < b.fecha ? -1 : 1), ven = {};
+    (CON.ven || []).filter(x => x.referencia === ref).forEach(x => { ven[x.fecha] = (ven[x.fecha] || 0) + (Number(x.cant) || 0); });
+    const dias = []; let prev = null;
+    snaps.forEach(sn => {
+      const f = sn.fecha; let ent = null;
+      if (prev) { let fa = 0; Object.keys(ven).forEach(d => { if (d > prev.fecha && d <= f) fa += ven[d]; }); ent = Number(sn.existencia) - Number(prev.existencia) + fa; }
+      if (f >= R.ini && f <= R.fin) dias.push({ fecha: f, inv: Number(sn.existencia), fact: ven[f] || 0, ent, bod: sn.por_bodega || {}, act: sn.actualizado });
+      prev = sn;
+    });
+    const fechas = {}; dias.forEach(d => fechas[d.fecha] = d);
+    for (let d = new Date(R.ini + 'T12:00:00'); conIso(d) <= tope; d.setDate(d.getDate() + 1)) { const k = conIso(d); if (!fechas[k]) dias.push({ fecha: k, inv: null, fact: ven[k] || 0, ent: null, bod: {}, act: null }); }
+    dias.sort((a, b) => a.fecha < b.fecha ? -1 : 1);
+    const fact = dias.reduce((s, d) => s + d.fact, 0), conEnt = dias.filter(d => d.ent != null), ent = conEnt.length ? conEnt.reduce((s, d) => s + d.ent, 0) : null, ult = snaps.length ? snaps[snaps.length - 1] : null;
+    const inv = ult ? Number(ult.existencia) : null, meta = rf.meta_mensual == null ? null : Number(rf.meta_mensual), ritmo = diasT > 0 ? fact / diasT : 0, cob = inv != null && ritmo > 0 ? inv / ritmo : null;
+    let est = '', cls = 'g';
+    if (meta > 0 && esMesActual && fact === 0) { est = 'Sin ventas'; cls = 'r'; } else if (cob != null && cob < 15) { est = 'Inventario crítico'; cls = 'r'; } else if (cob != null && cob > 120) { est = 'Exceso de inventario'; cls = 'a'; } else if (meta > 0 && fact >= meta) { est = 'Meta cumplida'; cls = 'v'; } else if (meta > 0 && esMesActual && fact / meta < (diasT / R.nd) * 0.7) { est = 'Rezagada'; cls = 'a'; } else if (inv === 0) { est = 'Sin inventario'; cls = 'r'; }
+    out[ref] = { rf, ref, cat: rf.categoria || '', desc: rf.descripcion || '', meta, fact, cum: meta > 0 ? fact / meta : null, inv, invF: ult ? ult.fecha : null, invAct: ult ? ult.actualizado : null, ent, cob, est, cls, nota: rf.nota || '', dias, bod: ult ? (ult.por_bodega || {}) : {} };
+  });
+  return out;
+}
+function conCols(C) {
+  return [
+    { k: 'ref', t: 'Código oferta', v: r => r.ref, h: r => '<a href="javascript:void(0)" onclick="CON.sel=CON.sel===\'' + cxE(r.ref) + '\'?null:\'' + cxE(r.ref) + '\';conPinta()" style="font-weight:800;color:#2563eb">' + cxE(r.ref) + '</a>' },
+    { k: 'cat', t: 'Categoría', v: r => r.cat },
+    { k: 'desc', t: 'Descripción', v: r => r.desc, wrap: true },
+    { k: 'meta', t: 'Venta mensual (meta)', v: r => r.meta == null ? '' : r.meta, num: true, h: r => '<input class="ce" value="' + (r.meta == null ? '' : r.meta) + '" onchange="conMeta(\'' + cxE(r.ref) + '\',this.value)">' },
+    { k: 'fact', t: 'Facturado en el mes', v: r => r.fact, num: true, h: r => '<b>' + conFmt(r.fact) + '</b>' },
+    { k: 'cum', t: '% de la meta', v: r => r.cum == null ? '' : Math.round(r.cum * 100), num: true, h: r => r.cum == null ? '—' : Math.round(r.cum * 100) + '%' },
+    { k: 'inv', t: 'Inventario hoy', v: r => r.inv == null ? '' : r.inv, num: true, h: r => r.inv == null ? '—' : '<b>' + conFmt(r.inv) + '</b>' },
+    { k: 'ent', t: 'Entradas del mes (calculadas)', v: r => r.ent == null ? '' : r.ent, num: true, h: r => r.ent == null ? '<span style="color:#94a3b8">desde mañana</span>' : conFmt(r.ent) },
+    { k: 'cob', t: 'Cobertura (días)', v: r => r.cob == null ? '' : Math.round(r.cob), num: true, h: r => r.cob == null ? '—' : Math.round(r.cob) },
+    { k: 'est', t: 'Estado', v: r => r.est, h: r => r.est ? '<span class="bd ' + r.cls + '">' + cxE(r.est) + '</span>' : '' },
+    { k: 'nota', t: 'Nota', v: r => r.nota, h: r => '<input class="cn" value="' + cxE(r.nota) + '" placeholder="ej. baja rotación" onchange="conNota(\'' + cxE(r.ref) + '\',this.value)">' },
+    { k: 'q', t: '', v: () => '', h: r => '<a href="javascript:void(0)" title="Quitar del control" onclick="conQuitar(\'' + cxE(r.ref) + '\')" style="color:#94a3b8;text-decoration:none">✖</a>' }
+  ];
+}
+function conPinta() {
+  const el = cxD('consumo-mod'); if (!el) return; const C = conCalc(), L = Object.values(C), R = conRango(CON.mes), esMes = ctjHoy() >= R.ini && ctjHoy() <= R.fin;
+  const meses = []; for (let i = 0, d = new Date(); i < 12; i++, d.setMonth(d.getMonth() - 1)) meses.push(conIso(d).slice(0, 7)); if (!meses.includes(CON.mes)) meses.push(CON.mes);
+  const tm = L.reduce((s, r) => s + (r.meta || 0), 0), tf = L.filter(r => r.meta > 0).reduce((s, r) => s + r.fact, 0), crit = L.filter(r => r.cls === 'r').length, ult = L.map(r => r.invAct).filter(Boolean).sort().pop();
+  const sel = CON.sel && C[CON.sel];
+  let det = '';
+  if (sel) det = '<div class="card" style="padding:14px;margin:12px 0"><div style="display:flex;align-items:center;gap:10px;margin-bottom:8px"><b style="font-size:14px">Movimiento diario · ' + cxE(sel.ref) + ' ' + cxE(sel.desc) + ' · ' + ctjMesTxt(CON.mes) + '</b><button class="btn btn-g" style="margin-left:auto" onclick="CON.sel=null;conPinta()">Cerrar</button></div>'
+    + '<div style="overflow:auto;max-height:340px"><table class="dt"><tr><th>Fecha</th><th>Inventario al cierre</th><th>Salidas (facturado)</th><th>Entradas (calculadas)</th><th style="text-align:left">Inventario por bodega</th></tr>'
+    + sel.dias.slice().reverse().map(d => '<tr><td>' + ctjF(d.fecha) + '</td><td>' + (d.inv == null ? '—' : '<b>' + conFmt(d.inv) + '</b>') + '</td><td>' + conFmt(d.fact) + '</td><td>' + (d.ent == null ? '—' : (d.ent > 0 ? '<b style="color:#166534">+' + conFmt(d.ent) + '</b>' : conFmt(d.ent))) + '</td><td style="text-align:left;color:#475569">' + Object.keys(d.bod).sort().map(b => b + ' ' + conFmt(d.bod[b])).join(' · ') + '</td></tr>').join('')
+    + '</table></div><div style="font-size:11.5px;color:#64748b;margin-top:6px">Entradas = inventario del día − inventario de la foto anterior + lo facturado entre una foto y otra. Cuenta compras, importaciones, devoluciones y ajustes; las transferencias entre bodegas no cambian el total.</div></div>';
+  el.innerHTML = '<div style="padding:14px;max-width:1380px;margin:0 auto">'
+    + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px"><div><div style="font-weight:800;font-size:18px">📈 Control de consumo semanal</div><div style="font-size:12px;color:#64748b">Venta mensual (meta), facturado, inventario en Siesa y entradas de las referencias que se siguen.</div></div>'
+    + '<div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select class="inp" style="padding:7px 10px" onchange="conMes(this.value)">' + meses.sort().reverse().map(m => '<option value="' + m + '"' + (CON.mes === m ? ' selected' : '') + '>' + ctjMesTxt(m) + '</option>').join('') + '</select>'
+    + '<input id="con-nueva" class="inp" style="padding:7px 10px;width:130px" placeholder="Código a agregar"><button class="btn btn-g" onclick="conAgregar()">➕ Agregar</button><button class="btn btn-g" onclick="conActualizar()"><i class="ic-sync"></i> Actualizar inventario</button><button class="btn btn-p" onclick="conExcel()">⬇ Excel</button></div></div>'
+    + (CON.msg ? '<div class="alert" style="margin-bottom:10px">' + cxE(CON.msg) + '</div>' : '')
+    + '<div class="kp"><div class="k"><b>' + L.length + '</b><span>Referencias en control</span></div><div class="k"><b>' + conFmt(tf) + ' / ' + conFmt(tm) + '</b><span>Facturado vs. meta del mes</span></div><div class="k ' + (crit ? 'r' : 'g') + '"><b>' + crit + '</b><span>Con alerta (sin ventas, sin inventario o cobertura &lt; 15 días)</span></div><div class="k"><b>' + (ult ? new Date(ult).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—') + '</b><span>Última foto de inventario de Siesa</span></div></div>'
+    + '<div id="cxg_bar_con" style="margin-bottom:8px"></div><div id="xg_con"></div>' + det
+    + '<div style="font-size:11.5px;color:#64748b;margin-top:8px">El inventario suma todas las bodegas de Siesa y se actualiza solo cada 30 minutos en horario laboral. Lo facturado viene de las facturas de Siesa (se sincronizan cada pocas horas). Las entradas se calculan con la diferencia entre fotos diarias, por eso empiezan a aparecer desde el día siguiente al primer registro (11 dic 2026). Cobertura = inventario ÷ ventas diarias del mes.</div></div>';
+  cxgInit('con', conCols(C), { rows: L, limit: 300, nombre: 'Control_consumo_' + CON.mes });
+  cxD('cxg_bar_con').innerHTML = cxgBar('con'); cxgPaint('con');
+}
+async function conMes(m) { CON.mes = m; CON.sel = null; await conCargar(); conPinta(); }
+async function conMeta(ref, v) { const t = String(v).trim(), n = t === '' ? null : ctjNum(t); if (t !== '' && (isNaN(n) || n < 0)) return toast('La meta debe ser un número', 'er'); try { await sb.patch('consumo_refs', 'referencia=eq.' + encodeURIComponent(ref), { meta_mensual: n, actualizado: new Date().toISOString() }); const r = CON.refs.find(x => x.referencia === ref); if (r) r.meta_mensual = n; conPinta(); toast('Meta guardada', 'ok'); } catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); } }
+async function conNota(ref, v) { try { await sb.patch('consumo_refs', 'referencia=eq.' + encodeURIComponent(ref), { nota: v.trim() || null, actualizado: new Date().toISOString() }); const r = CON.refs.find(x => x.referencia === ref); if (r) r.nota = v.trim() || null; } catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); } }
+async function conQuitar(ref) { if (!confirm('¿Quitar la referencia ' + ref + ' del control? El historial guardado se conserva.')) return; try { await sb.patch('consumo_refs', 'referencia=eq.' + encodeURIComponent(ref), { activo: false }); CON.refs = CON.refs.filter(x => x.referencia !== ref); if (CON.sel === ref) CON.sel = null; conPinta(); } catch (e) { toast('No se pudo quitar: ' + e.message, 'er'); } }
+async function conAgregar() {
+  const i = cxD('con-nueva'), ref = (i.value || '').trim(); if (!/^[0-9A-Za-z._-]{1,30}$/.test(ref)) return toast('Escribe el código de la referencia', 'er');
+  try {
+    let d = ''; try { const x = await sb.get('inventario', 'select=descripcion,categoria&referencia=eq.' + encodeURIComponent(ref) + '&descripcion=neq.&order=actualizado.desc&limit=1'); if (x[0]) d = x[0].descripcion || ''; } catch (e) {}
+    const orden = Math.max(0, ...(CON.refs || []).map(r => r.orden || 0)) + 1;
+    await sb.upsert('consumo_refs', { referencia: ref, descripcion: d || null, orden, activo: true, actualizado: new Date().toISOString() }, 'referencia');
+    i.value = ''; await conActualizar();
+  } catch (e) { toast('No se pudo agregar: ' + e.message, 'er'); }
+}
+async function conActualizar() {
+  toast('Leyendo inventario de Siesa…', 'ok');
+  try { const r = await fetch(SB_URL + '/functions/v1/abastecimiento-consumo', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SB_KEY, Authorization: 'Bearer ' + SB_KEY }, body: '{}' }); const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || r.status); } catch (e) { toast('No se pudo leer Siesa: ' + e.message, 'er'); }
+  await conCargar(); conPinta(); toast('Inventario actualizado', 'ok');
+}
+function conExcel() {
+  const C = conCalc(), L = Object.values(C), A = [['Código oferta', 'Categoría', 'Descripción', 'Venta mensual (meta)', 'Facturado en el mes', '% de la meta', 'Inventario', 'Entradas del mes (calculadas)', 'Cobertura (días)', 'Estado', 'Nota']];
+  L.forEach(r => A.push([r.ref, r.cat, r.desc, r.meta, r.fact, r.cum == null ? '' : Math.round(r.cum * 100) / 100, r.inv, r.ent, r.cob == null ? '' : Math.round(r.cob), r.est, r.nota]));
+  const D = [['Código oferta', 'Descripción', 'Fecha', 'Inventario al cierre', 'Salidas (facturado)', 'Entradas (calculadas)', 'Inventario por bodega']];
+  L.forEach(r => r.dias.forEach(d => D.push([r.ref, r.desc, d.fecha, d.inv, d.fact, d.ent, Object.keys(d.bod).sort().map(b => b + ' ' + d.bod[b]).join(' · ')])));
+  const wb = XLSX.utils.book_new(), w1 = XLSX.utils.aoa_to_sheet(A), w2 = XLSX.utils.aoa_to_sheet(D); w1['!cols'] = [10, 18, 42, 14, 14, 10, 12, 16, 12, 20, 18].map(w => ({ wch: w })); w2['!cols'] = [10, 42, 12, 14, 14, 14, 50].map(w => ({ wch: w }));
+  XLSX.utils.book_append_sheet(wb, w1, 'Resumen'); XLSX.utils.book_append_sheet(wb, w2, 'Movimiento diario'); XLSX.writeFile(wb, 'Control_consumo_' + CON.mes + '.xlsx');
+}
+const pgMap = { consumo: renderConsumoMod, ctj: renderCtjMod, reabast: renderReabastMod, comext: renderComextMod, inv: renderInvAbast, tesoreria: renderTesoreriaMod, compras: renderComprasMod, innov: renderInnovMod, onepage: renderOnePageMod, autom: renderAutomMod, calidad: renderCalidadMod, fichas: renderFichasMod };
 // ================= ONE PAGE OPERACIONES =================
 const OP = { d: null, mes: null, cargando: false, pre: null };
 const OP_M = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -21168,7 +21283,7 @@ function opExcel() {
   const ws = XLSX.utils.aoa_to_sheet(A), wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'One Page'); ws['!cols'] = [{ wch: 42 }].concat(Array(14).fill({ wch: 11 })); XLSX.writeFile(wb, 'One_Page_Operaciones_2026.xlsx');
 }
 
-const ABAST_TABS = [['reabast', '🔁', 'Abastecimiento'], ['comext', '🌐', 'Comercio Exterior'], ['inv', '📦', 'Inventario'], ['tesoreria', '💸', 'Tesorería'], ['ctj', '💳', 'Compras tarjeta'], ['compras', '🛒', 'Módulo de compras'], ['innov', '💡', 'Innovación'], ['onepage', '📊', 'One Page'], ['autom', '🤖', 'Automatización'], ['calidad', '🧪', 'Calidad'], ['fichas', '📄', 'Fichas técnicas']];
+const ABAST_TABS = [['reabast', '🔁', 'Abastecimiento'], ['comext', '🌐', 'Comercio Exterior'], ['inv', '📦', 'Inventario'], ['tesoreria', '💸', 'Tesorería'], ['ctj', '💳', 'Compras tarjeta'], ['consumo', '📈', 'Control de consumo'], ['compras', '🛒', 'Módulo de compras'], ['innov', '💡', 'Innovación'], ['onepage', '📊', 'One Page'], ['autom', '🤖', 'Automatización'], ['calidad', '🧪', 'Calidad'], ['fichas', '📄', 'Fichas técnicas']];
 function buildNav() {
   const n = document.getElementById('nav'); if (!n) return;
   n.innerHTML = ABAST_TABS.map(t => ['calidad', 'fichas'].includes(t[0]) ? '<div class="nt" id="tab-' + t[0] + '" onclick="window.open(\'CALIDAD.html\',\'_blank\')" title="Se abre en CALIDAD.html">' + t[1] + ' ' + t[2] + ' ↗</div>' : '<div class="nt" id="tab-' + t[0] + '" onclick="goPage(\'' + t[0] + '\')">' + t[1] + ' ' + t[2] + '</div>').join('');
