@@ -216,7 +216,7 @@ let TS = 'cba';
 const RN = { d: null, cargando: false, msg: '', ver: 'mes' };
 const RN_URL = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/tesoreria-rotacion-nal?k=';
 const rnN = n => n == null ? '—' : String(n).replace('.', ',');
-const rnM = n => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
+const rnM = n => '$' + (Number(n) || 0).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const RN_MES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 async function rnCargar() { RN.cargando = true; try { const r = await fetch(RN_URL + encodeURIComponent(token())); const d = await r.json(); if (d.error) throw new Error(d.error); RN.d = d.vacio ? null : d; RN.msg = ''; } catch (e) { RN.msg = 'No se pudo leer: ' + e.message; } RN.cargando = false; }
 async function rnRecalcular() {
@@ -286,7 +286,7 @@ function rnAbrir(btn, tipo, key) {
   const tr = btn.closest('tr'); if (!tr) return; const sig = tr.nextElementSibling;
   if (sig && sig.classList.contains('rn-x')) { sig.remove(); btn.textContent = '▸'; return; }
   const D = (RN.d && RN.d.det) || []; let html = '';
-  if (tipo === 'mes') { const F = D.filter(d => d.f.slice(0, 7) === key), P = D.filter(d => d.c && d.c.slice(0, 7) === key); html = rnFactTabla(F, 'Facturas registradas en ' + key + ' (compras a crédito del mes)') + rnFactTabla(P, 'Facturas pagadas en ' + key + ' (de donde salen los días reales de pago del mes)'); }
+  if (tipo === 'mes') { const F = D.filter(d => d.f.slice(0, 7) === key), P = D.filter(d => d.c && d.c.slice(0, 7) === key); const fm = new Date(Date.UTC(+key.slice(0, 4), +key.slice(5), 0)).toISOString().slice(0, 10), cm = fm > RN.d.hasta ? RN.d.hasta : fm, Pe = D.concat(RN.d.prev || []).filter(d => d.f <= cm && (!d.c || d.c > cm)); html = rnFactTabla(Pe.slice().sort((a, b) => b.cr - a.cr), 'Saldo final de ' + key + ': facturas pendientes por pagar al ' + rnDd(cm) + ' (incluye las de meses anteriores)') + rnFactTabla(F, 'Facturas registradas en ' + key + ' (compras a crédito del mes)') + rnFactTabla(P, 'Facturas pagadas en ' + key + ' (de donde salen los días reales de pago del mes)'); }
   else if (tipo === 'prov') html = rnFactTabla(D.filter(d => d.nit === key), 'Facturas de este proveedor en el período');
   else { const d = D.find(x => String(x.rid) === String(key)); if (d) html = rnFuente(d); }
   const x = document.createElement('tr'); x.className = 'rn-x'; x.innerHTML = '<td colspan="' + tr.children.length + '" style="background:#f8fafc;padding:10px 14px;border-left:3px solid #f5c518">' + html + '</td>';
@@ -311,12 +311,12 @@ async function rnExcel() {
   const d = RN.d; if (!d || !d.det) return; const msg = t => { RN.msg = t; const e = document.querySelector('#cont .bar span'); if (e) e.textContent = t; };
   try {
     msg('⏳ Armando el Excel…'); if (typeof ExcelJS === 'undefined') await loadJs('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
-    const AZ = 'FF0F172A', $F = '#,##0', fill = a => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: a } }), dt = x => x ? new Date(x + 'T12:00:00Z') : null;
+    const AZ = 'FF0F172A', $F = '#,##0.00', fill = a => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: a } }), dt = x => x ? new Date(x + 'T12:00:00Z') : null;
     const hdr = row => { row.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }; }); row.height = 32; };
     const wb = new ExcelJS.Workbook(); wb.calcProperties = { fullCalcOnLoad: true }; wb.creator = 'ILUMAX';
     const wr = wb.addWorksheet('Resumen', { properties: { tabColor: { argb: 'FFF5C518' } }, views: [{ showGridLines: false }] });
     const wm = wb.addWorksheet('Por mes', { views: [{ state: 'frozen', ySplit: 1 }] }), wp = wb.addWorksheet('Por proveedor', { views: [{ state: 'frozen', xSplit: 2, ySplit: 1 }] });
-    const wf = wb.addWorksheet('Facturas', { properties: { tabColor: { argb: 'FF2563EB' } }, views: [{ state: 'frozen', xSplit: 3, ySplit: 1 }] }), wc = wb.addWorksheet('Cómo se calcula', { views: [{ showGridLines: false }] });
+    const wf = wb.addWorksheet('Facturas', { properties: { tabColor: { argb: 'FF2563EB' } }, views: [{ state: 'frozen', xSplit: 3, ySplit: 1 }] }), wsp = wb.addWorksheet('Saldo por proveedor', { properties: { tabColor: { argb: 'FFDC2626' } }, views: [{ state: 'frozen', xSplit: 2, ySplit: 2 }] }), wsf = wb.addWorksheet('Saldo por pagar (facturas)', { properties: { tabColor: { argb: 'FFDC2626' } }, views: [{ state: 'frozen', xSplit: 2, ySplit: 3 }] }), wc = wb.addWorksheet('Cómo se calcula', { views: [{ showGridLines: false }] });
     // ---- Facturas (detalle de Siesa)
     const F = d.det.slice().sort((a, b) => (a.f < b.f ? -1 : a.f > b.f ? 1 : 0)), n = F.length, L = n + 1;
     const cols = [['NIT', 12], ['Proveedor', 38], ['Factura (doc. cruce)', 13], ['CO', 6], ['Sucursal', 8], ['Cuenta', 11], ['Descripción cuenta', 26], ['Fecha factura', 12], ['Vencimiento', 12], ['Fecha de pago', 12], ['Valor factura', 15], ['Pagado', 15], ['Saldo', 14], ['Plazo (días)', 9], ['Días de pago', 9], ['Retraso (días)', 9], ['Mes factura', 10], ['Mes de pago', 10], ['Valor de las pagadas', 15], ['Días × valor', 16], ['Plazo × valor', 16], ['Retraso × valor', 16], ['Estado', 10], ['Notas en Siesa', 60], ['Periodo contable', 10], ['Registro Siesa (rowid)', 11]];
@@ -328,23 +328,51 @@ async function rnExcel() {
       ['H', 'I', 'J'].forEach(c => r.getCell(c).numFmt = 'dd/mm/yyyy'); ['K', 'L', 'M', 'S', 'T', 'U', 'V'].forEach(c => r.getCell(c).numFmt = $F); r.getCell('O').font = { bold: true };
       if (!x.c) r.getCell('W').font = { color: { argb: 'FFB45309' }, bold: true }; if (i % 2) r.eachCell({ includeEmpty: true }, c => { c.fill = fill('FFF8FAFC'); }); });
     const tf = wf.addRow(['TOTAL (filas visibles)', '', '', '', '', '', '', '', '', '', ...'KLM'.split('').map(c => ({ formula: `SUBTOTAL(109,${c}2:${c}${L})` })), { formula: `IFERROR(SUBTOTAL(109,U2:U${L})/SUBTOTAL(109,S2:S${L}),"")` }, { formula: `IFERROR(SUBTOTAL(109,T2:T${L})/SUBTOTAL(109,S2:S${L}),"")` }, { formula: `IFERROR(SUBTOTAL(109,V2:V${L})/SUBTOTAL(109,S2:S${L}),"")` }, '', '', ...'STUV'.split('').map(c => ({ formula: `SUBTOTAL(109,${c}2:${c}${L})` }))]);
-    tf.eachCell({ includeEmpty: true }, c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); ['K', 'L', 'M', 'S', 'T', 'U', 'V'].forEach(c => tf.getCell(c).numFmt = $F); ['N', 'O', 'P'].forEach(c => tf.getCell(c).numFmt = '0.0');
+    tf.eachCell({ includeEmpty: true }, c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); ['K', 'L', 'M', 'S', 'T', 'U', 'V'].forEach(c => tf.getCell(c).numFmt = $F); ['N', 'O', 'P'].forEach(c => tf.getCell(c).numFmt = '0.00');
     wf.autoFilter = { from: 'A1', to: 'Z' + L };
     const R = c => `Facturas!$${c}$2:$${c}$${L}`;
     // ---- Por mes
     const mc = [['Mes', 10], ['# Facturas', 10], ['Compras a crédito', 17], ['# Pagadas en el mes', 11], ['Valor pagado', 17], ['Días reales de pago', 11], ['Saldo inicial', 17], ['Saldo final', 17], ['Saldo promedio', 17], ['Rotación (veces)', 11], ['Días del mes', 8], ['Días de rotación', 11]];
     wm.columns = mc.map(c => ({ width: c[1] })); hdr(wm.addRow(mc.map(c => c[0])));
     d.porMes.forEach((m, i) => { const k = i + 2, nd = new Date(Date.UTC(+m.mes.slice(0, 4), +m.mes.slice(5), 0)).getUTCDate(); const r = wm.addRow([m.mes, { formula: `COUNTIF(${R('Q')},A${k})`, result: m.facturas }, { formula: `SUMIF(${R('Q')},A${k},${R('K')})`, result: m.compras }, { formula: `COUNTIF(${R('R')},A${k})`, result: m.pagadas }, { formula: `SUMIF(${R('R')},A${k},${R('S')})`, result: m.pagado }, { formula: `IFERROR(SUMIF(${R('R')},A${k},${R('T')})/E${k},"")`, result: m.diasPago }, m.saldoIni, m.saldoFin, { formula: `(G${k}+H${k})/2`, result: (m.saldoIni + m.saldoFin) / 2 }, { formula: `IFERROR(C${k}/I${k},"")`, result: m.veces }, nd, { formula: `IFERROR(K${k}/J${k},"")`, result: m.diasCont }]);
-      ['C', 'E', 'G', 'H', 'I'].forEach(c => r.getCell(c).numFmt = $F); ['F', 'L'].forEach(c => r.getCell(c).numFmt = '0.0'); r.getCell('J').numFmt = '0.00'; r.getCell('F').font = { bold: true }; });
+      ['C', 'E', 'G', 'H', 'I'].forEach(c => r.getCell(c).numFmt = $F); ['F', 'L'].forEach(c => r.getCell(c).numFmt = '0.00'); r.getCell('J').numFmt = '0.00'; r.getCell('F').font = { bold: true }; });
     const LM = d.porMes.length + 1, tm = wm.addRow(['TOTAL', { formula: `SUBTOTAL(109,B2:B${LM})` }, { formula: `SUBTOTAL(109,C2:C${LM})` }, { formula: `SUBTOTAL(109,D2:D${LM})` }, { formula: `SUBTOTAL(109,E2:E${LM})` }, { formula: `IFERROR(SUMPRODUCT(E2:E${LM},F2:F${LM})/E${LM + 1},"")` }]);
-    tm.eachCell(c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); ['C', 'E'].forEach(c => tm.getCell(c).numFmt = $F); tm.getCell('F').numFmt = '0.0'; wm.autoFilter = { from: 'A1', to: 'L' + LM };
+    tm.eachCell(c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); ['C', 'E'].forEach(c => tm.getCell(c).numFmt = $F); tm.getCell('F').numFmt = '0.00'; wm.autoFilter = { from: 'A1', to: 'L' + LM };
     // ---- Por proveedor
     const pc = [['NIT', 12], ['Proveedor', 40], ['# Facturas', 9], ['Compras a crédito', 17], ['# Pagadas', 9], ['Valor pagado', 17], ['Plazo que dan (días)', 11], ['Días reales de pago', 11], ['Retraso (días)', 10], ['# Abiertas', 9], ['Saldo abierto', 16], ['Saldo promedio', 16], ['Rotación (veces)', 10], ['Días de rotación', 10]];
     wp.columns = pc.map(c => ({ width: c[1] })); hdr(wp.addRow(pc.map(c => c[0])));
     d.prov.forEach((p, i) => { const k = i + 2, r = wp.addRow([p.nit, p.nombre, { formula: `COUNTIF(${R('A')},A${k})`, result: p.n }, { formula: `SUMIF(${R('A')},A${k},${R('K')})`, result: p.compras }, { formula: `COUNTIFS(${R('A')},A${k},${R('W')},"Pagada")`, result: p.nPag }, { formula: `SUMIF(${R('A')},A${k},${R('S')})`, result: p.pagado }, { formula: `IFERROR(SUMIF(${R('A')},A${k},${R('U')})/F${k},"")`, result: p.plazo }, { formula: `IFERROR(SUMIF(${R('A')},A${k},${R('T')})/F${k},"")`, result: p.diasPago }, { formula: `IFERROR(SUMIF(${R('A')},A${k},${R('V')})/F${k},"")`, result: p.retraso }, { formula: `C${k}-E${k}`, result: p.abiertas }, { formula: `SUMIF(${R('A')},A${k},${R('M')})`, result: p.saldoAbierto }, p.saldoProm, { formula: `IFERROR(D${k}/L${k},"")`, result: p.veces }, { formula: `IFERROR(${rnDias(d.desde, d.hasta) + 1}/M${k},"")`, result: p.diasCont }]);
-      ['D', 'F', 'K', 'L'].forEach(c => r.getCell(c).numFmt = $F); ['G', 'H', 'I', 'N'].forEach(c => r.getCell(c).numFmt = '0.0'); r.getCell('M').numFmt = '0.00'; r.getCell('H').font = { bold: true }; });
+      ['D', 'F', 'K', 'L'].forEach(c => r.getCell(c).numFmt = $F); ['G', 'H', 'I', 'N'].forEach(c => r.getCell(c).numFmt = '0.00'); r.getCell('M').numFmt = '0.00'; r.getCell('H').font = { bold: true }; });
     const LP = d.prov.length + 1, tp = wp.addRow(['TOTAL (filas visibles)', '', ...'CDEF'.split('').map(c => ({ formula: `SUBTOTAL(109,${c}2:${c}${LP})` })), { formula: `IFERROR(SUMPRODUCT(F2:F${LP},G2:G${LP})/SUM(F2:F${LP}),"")` }, { formula: `IFERROR(SUMPRODUCT(F2:F${LP},H2:H${LP})/SUM(F2:F${LP}),"")` }, '', { formula: `SUBTOTAL(109,J2:J${LP})` }, { formula: `SUBTOTAL(109,K2:K${LP})` }]);
-    tp.eachCell({ includeEmpty: true }, c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); ['D', 'F', 'K'].forEach(c => tp.getCell(c).numFmt = $F); ['G', 'H'].forEach(c => tp.getCell(c).numFmt = '0.0'); wp.autoFilter = { from: 'A1', to: 'N' + LP };
+    tp.eachCell({ includeEmpty: true }, c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); ['D', 'F', 'K'].forEach(c => tp.getCell(c).numFmt = $F); ['G', 'H'].forEach(c => tp.getCell(c).numFmt = '0.00'); wp.autoFilter = { from: 'A1', to: 'N' + LP };
+
+    // ---- Saldo por pagar: todas las facturas a crédito (las del período + las de antes que seguían abiertas). La fecha de corte se puede cambiar.
+    const cortes = [d.porMes.length ? rnCorteAnt(d.desde) : d.desde].concat(d.porMes.map(m => { const fm = new Date(Date.UTC(+m.mes.slice(0, 4), +m.mes.slice(5), 0)).toISOString().slice(0, 10); return fm > d.hasta ? d.hasta : fm; })), corte = cortes[cortes.length - 1];
+    const abiertaAl = (x, c) => x.f <= c && (!x.c || x.c > c);
+    const B = F.concat(d.prev || []).sort((a, b) => (abiertaAl(b, corte) - abiertaAl(a, corte)) || (b.cr - a.cr)), nb = B.length, LB = nb + 3;
+    const sc = [['NIT', 12], ['Proveedor', 38], ['Factura (doc. cruce)', 13], ['CO', 6], ['Cuenta', 11], ['Descripción cuenta', 24], ['Fecha factura', 12], ['Vencimiento', 12], ['Fecha de pago', 12], ['Valor factura', 16], ['Estado al corte', 12], ['Saldo al corte', 16], ['Días vencida al corte', 10], ['Notas en Siesa', 60], ['Registro Siesa (rowid)', 11]];
+    wsf.columns = sc.map(c => ({ width: c[1] }));
+    wsf.getCell('A1').value = 'Fecha de corte'; wsf.getCell('A1').font = { bold: true }; wsf.getCell('C1').value = dt(corte); wsf.getCell('C1').numFmt = 'dd/mm/yyyy'; wsf.getCell('C1').font = { bold: true, color: { argb: 'FFDC2626' } }; wsf.getCell('C1').fill = fill('FFFEF9C3');
+    wsf.getCell('D1').value = '← cámbiala (ej. 31/10/2026) y la hoja recalcula qué quedó por pagar a esa fecha'; wsf.getCell('D1').font = { italic: true, color: { argb: 'FF64748B' } };
+    wsf.getCell('J2').value = 'Saldo por pagar al corte:'; wsf.getCell('J2').font = { bold: true }; wsf.getCell('L2').value = { formula: `SUBTOTAL(109,L4:L${LB})`, result: B.filter(x => abiertaAl(x, corte)).reduce((s, x) => s + x.cr, 0) }; wsf.getCell('L2').numFmt = $F; wsf.getCell('L2').font = { bold: true, color: { argb: 'FFDC2626' } };
+    hdr(wsf.getRow(3)); sc.forEach((c, i) => { wsf.getRow(3).getCell(i + 1).value = c[0]; }); hdr(wsf.getRow(3));
+    B.forEach((x, i) => { const k = i + 4, ab = abiertaAl(x, corte), r = wsf.getRow(k); r.values = [x.nit, x.nombre, x.doc || '', x.co, x.cta, RN_PUC[x.cta.slice(0, 6)] || '', dt(x.f), dt(x.v), dt(x.c), x.cr,
+      { formula: `IF(AND(G${k}<=$C$1,OR(I${k}="",I${k}>$C$1)),"Pendiente",IF(G${k}>$C$1,"Posterior","Pagada"))`, result: ab ? 'Pendiente' : (x.f > corte ? 'Posterior' : 'Pagada') }, { formula: `IF(K${k}="Pendiente",J${k},0)`, result: ab ? x.cr : 0 }, { formula: `IF(AND(K${k}="Pendiente",ISNUMBER(H${k}),H${k}<$C$1),$C$1-H${k},"")`, result: ab && x.v && x.v < corte ? rnDias(x.v, corte) : '' }, x.nt || '', x.rid || ''];
+      ['G', 'H', 'I'].forEach(c => r.getCell(c).numFmt = 'dd/mm/yyyy'); ['J', 'L'].forEach(c => r.getCell(c).numFmt = $F); if (ab) { r.getCell('K').font = { bold: true, color: { argb: 'FFDC2626' } }; r.getCell('L').font = { bold: true }; } });
+    const tsf = wsf.getRow(LB + 1); tsf.values = ['TOTAL (filas visibles)', '', '', '', '', '', '', '', '', { formula: `SUBTOTAL(109,J4:J${LB})` }, '', { formula: `SUBTOTAL(109,L4:L${LB})` }]; tsf.eachCell({ includeEmpty: true }, c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); ['J', 'L'].forEach(c => tsf.getCell(c).numFmt = $F);
+    wsf.autoFilter = { from: 'A3', to: 'O' + LB };
+    // Saldo por proveedor al cierre de cada mes (fórmulas sobre la hoja anterior)
+    const S = c => `'Saldo por pagar (facturas)'!$${c}$4:$${c}$${LB}`, nits = [...new Map(B.map(x => [x.nit, x.nombre])).entries()].map(([nit, nombre]) => ({ nit, nombre, fin: B.filter(x => x.nit === nit && abiertaAl(x, corte)).reduce((s, x) => s + x.cr, 0) })).sort((a, b) => b.fin - a.fin);
+    wsp.columns = [{ width: 12 }, { width: 40 }].concat(cortes.map(() => ({ width: 16 })), [{ width: 11 }, { width: 16 }]);
+    wsp.getCell('A1').value = 'Saldo por pagar a cada proveedor al cierre de cada mes · el último es el saldo final'; wsp.getCell('A1').font = { bold: true };
+    const h2 = wsp.getRow(2); h2.values = ['NIT', 'Proveedor'].concat(cortes.map((c, i) => dt(c)), ['# facturas pendientes al corte final', 'Vencido al corte final']); hdr(h2); cortes.forEach((c, i) => { h2.getCell(i + 3).numFmt = i === 0 ? '"Inicial "dd/mm/yyyy' : '"Cierre "dd/mm/yyyy'; });
+    const cl = i => String.fromCharCode(67 + i), cF = cl(cortes.length - 1), cN = cl(cortes.length), cV = cl(cortes.length + 1);
+    nits.forEach((p, i) => { const k = i + 3, r = wsp.getRow(k); r.values = [p.nit, p.nombre].concat(cortes.map((c, j) => ({ formula: `SUMIFS(${S('J')},${S('A')},$A${k},${S('G')},"<="&${cl(j)}$2)-SUMIFS(${S('J')},${S('A')},$A${k},${S('G')},"<="&${cl(j)}$2,${S('I')},"<="&${cl(j)}$2)`, result: B.filter(x => x.nit === p.nit && abiertaAl(x, c)).reduce((s, x) => s + x.cr, 0) })),
+      [{ formula: `COUNTIFS(${S('A')},$A${k},${S('G')},"<="&${cF}$2)-COUNTIFS(${S('A')},$A${k},${S('G')},"<="&${cF}$2,${S('I')},"<="&${cF}$2)`, result: B.filter(x => x.nit === p.nit && abiertaAl(x, corte)).length }, { formula: `SUMIFS(${S('J')},${S('A')},$A${k},${S('G')},"<="&${cF}$2,${S('I')},"",${S('H')},"<"&${cF}$2)+SUMIFS(${S('J')},${S('A')},$A${k},${S('G')},"<="&${cF}$2,${S('I')},">"&${cF}$2,${S('H')},"<"&${cF}$2)`, result: B.filter(x => x.nit === p.nit && abiertaAl(x, corte) && x.v && x.v < corte).reduce((s, x) => s + x.cr, 0) }]);
+      cortes.forEach((c, j) => r.getCell(j + 3).numFmt = $F); r.getCell(cV).numFmt = $F; r.getCell(cF).font = { bold: true }; if (p.fin > 0) r.getCell(cF).fill = fill('FFFEE2E2'); });
+    const LS = nits.length + 2, ts = wsp.getRow(LS + 1); ts.values = ['TOTAL (filas visibles)', ''].concat(cortes.map((c, j) => ({ formula: `SUBTOTAL(109,${cl(j)}3:${cl(j)}${LS})` })), [{ formula: `SUBTOTAL(109,${cN}3:${cN}${LS})` }, { formula: `SUBTOTAL(109,${cV}3:${cV}${LS})` }]);
+    ts.eachCell({ includeEmpty: true }, c => { c.font = { bold: true }; c.fill = fill('FFFEF3C7'); }); cortes.forEach((c, j) => ts.getCell(j + 3).numFmt = $F); ts.getCell(cV).numFmt = $F;
+    wsp.autoFilter = { from: 'A2', to: cV + LS };
     // ---- Resumen
     const T = d.total, ex = d.excluidas, nd = rnDias(d.desde, d.hasta) + 1; wr.columns = [{ width: 46 }, { width: 22 }, { width: 70 }];
     wr.mergeCells('A1:C1'); const ti = wr.getCell('A1'); ti.value = 'ROTACIÓN DE PROVEEDORES NACIONALES · ILUMAX'; ti.font = { bold: true, size: 15, color: { argb: 'FFFFFFFF' } }; ti.fill = fill(AZ); wr.getRow(1).height = 28;
@@ -352,13 +380,13 @@ async function rnExcel() {
     const K = [['Compras a crédito', { formula: `SUM(${R('K')})`, result: T.compras }, $F, 'Suma del valor de las facturas a crédito del período (hoja Facturas)'],
       ['# Facturas', { formula: `COUNTA(${R('A')})`, result: T.n }, '0', ''],
       ['Saldo inicial por pagar', T.saldoIni, $F, 'Facturas a crédito sin pagar al cierre del día anterior al inicio'],
-      ['Saldo final por pagar', T.saldoFin, $F, 'Facturas a crédito sin pagar al cierre del período'],
+      ['Saldo final por pagar', T.saldoFin, $F, 'Facturas a crédito sin pagar al cierre del período · detalle por proveedor y por factura en las hojas "Saldo por proveedor" y "Saldo por pagar (facturas)"'],
       ['Saldo promedio por pagar', T.saldoProm, $F, 'Promedio del saldo inicial y de los saldos al cierre de cada mes'],
       ['ROTACIÓN (veces)', { formula: 'IFERROR(B4/B8,"")', result: T.veces }, '0.00', 'Compras a crédito ÷ saldo promedio por pagar'],
-      ['DÍAS DE ROTACIÓN', { formula: `IFERROR(${nd}/B9,"")`, result: T.diasCont }, '0.0', 'Días del período (' + nd + ') ÷ rotación'],
-      ['DÍAS REALES DE PAGO (ponderado)', { formula: `IFERROR(SUM(${R('T')})/SUM(${R('S')}),"")`, result: T.diasPago }, '0.0', 'Σ(días de pago × valor) ÷ Σ valor, solo facturas pagadas'],
-      ['Plazo que dan los proveedores (ponderado)', { formula: `IFERROR(SUM(${R('U')})/SUM(${R('S')}),"")`, result: T.plazo }, '0.0', 'Vencimiento − fecha de factura'],
-      ['Retraso promedio (ponderado)', { formula: `IFERROR(SUM(${R('V')})/SUM(${R('S')}),"")`, result: T.retraso }, '0.0', 'Fecha de pago − vencimiento (+ tarde, − antes)'],
+      ['DÍAS DE ROTACIÓN', { formula: `IFERROR(${nd}/B9,"")`, result: T.diasCont }, '0.00', 'Días del período (' + nd + ') ÷ rotación'],
+      ['DÍAS REALES DE PAGO (ponderado)', { formula: `IFERROR(SUM(${R('T')})/SUM(${R('S')}),"")`, result: T.diasPago }, '0.00', 'Σ(días de pago × valor) ÷ Σ valor, solo facturas pagadas'],
+      ['Plazo que dan los proveedores (ponderado)', { formula: `IFERROR(SUM(${R('U')})/SUM(${R('S')}),"")`, result: T.plazo }, '0.00', 'Vencimiento − fecha de factura'],
+      ['Retraso promedio (ponderado)', { formula: `IFERROR(SUM(${R('V')})/SUM(${R('S')}),"")`, result: T.retraso }, '0.00', 'Fecha de pago − vencimiento (+ tarde, − antes)'],
       ['Saldo abierto de facturas del período', { formula: `SUM(${R('M')})`, result: T.saldoAbierto }, $F, ''],
       ['Fuera del cálculo: facturas de contado', ex.contado + ' · ' + rnM(ex.contadoV), '@', 'Vencen el mismo día de la factura'],
       ['Fuera del cálculo: pagadas con anticipo', ex.anticipo + ' · ' + rnM(ex.anticipoV), '@', 'Canceladas antes o el mismo día de la factura'],
@@ -371,6 +399,7 @@ async function rnExcel() {
     msg('✅ Excel descargado (' + n + ' facturas, ' + d.prov.length + ' proveedores)');
   } catch (e) { msg('No se pudo armar el Excel: ' + e.message); }
 }
+function rnCorteAnt(x) { return new Date(Date.parse(x + 'T12:00:00Z') - 864e5).toISOString().slice(0, 10); }
 function rnComo() {
   const L = [['Fuente', 'Cuentas por pagar de Siesa (documentos con saldo abierto por tercero) de las cuentas 2335 —sin la 23354506, que es en dólares— y 22050505.'],
     ['Solo crédito', 'Se excluyen las facturas de contado (el vencimiento es el mismo día de la factura) y las pagadas con anticipo (canceladas antes o el mismo día de la factura).'],
