@@ -1763,18 +1763,54 @@ function xgExcel(id) {
 
 /* ===== Reintegro de deducciones de gastos colaboradores (legalizaciones/deducciones manuales con recibo en imagen) ===== */
 /* ===== Compras con tarjeta de crédito: Luis las registra en ABASTECIMIENTO.html, Contabilidad las revisa aquí (tabla compras_tarjeta, función contabilidad-tarjeta) ===== */
-const CTJ = { rows: null, est: 'pend', msg: '', cargando: false };
+const CTJ = { rows: null, est: 'pend', msg: '', cargando: false, form: null, fe: '', emp: null, prov: null };
 async function ctjApi(accion, extra) { const d = await api('contabilidad-tarjeta', {}, Object.assign({ accion, quien: (typeof reiQuien === 'function' ? reiQuien() : 'Contabilidad') }, extra || {})); if (d.error) throw new Error(d.error); return d; }
-async function ctjCargar() { try { const d = await ctjApi('listar'); CTJ.rows = d.filas || []; CTJ.msg = ''; } catch (e) { if (e.message === 'auth') return; CTJ.rows = CTJ.rows || []; CTJ.msg = 'No se pudo leer: ' + e.message; } }
+async function ctjCargar() { if (!CTJ.emp) { try { const c = await ctjApi('catalogos'); CTJ.emp = c.empleados || []; CTJ.prov = c.proveedores || []; } catch (e) { CTJ.emp = []; CTJ.prov = []; } } try { const d = await ctjApi('listar'); CTJ.rows = d.filas || []; CTJ.msg = ''; } catch (e) { if (e.message === 'auth') return; CTJ.rows = CTJ.rows || []; CTJ.msg = 'No se pudo leer: ' + e.message; } }
 const ctjF = f => { if (!f) return ''; const p = String(f).slice(0, 10).split('-'); return p[2] + '/' + p[1] + '/' + p[0]; };
 function ctjHtml() {
   if (!CTJ.rows && !CTJ.cargando) { CTJ.cargando = true; ctjCargar().then(() => { CTJ.cargando = false; if (S.vista === 'ctj') pintar(); }); }
   if (!CTJ.rows) return '<div class="card"><h2>💳 Compras con tarjeta de crédito</h2><div class="inf">Cargando…</div></div>';
   return '<div class="card"><h2>💳 Compras con tarjeta de crédito</h2><div class="n" style="padding:8px 14px">Abastecimiento (Luis) registra cada compra con la tarjeta. Aquí Contabilidad confirma si llegó la factura electrónica y marca la compra como revisada.</div>'
-    + '<div class="bar"><button class="btn g" onclick="ctjRecargar()">🔄 Actualizar</button>'
+    + '<div class="bar"><button class="btn" onclick="ctjNuevo(0)">➕ Nueva compra</button><button class="btn g" onclick="ctjRecargar()">🔄 Actualizar</button>'
     + [['pend', 'Por revisar'], ['sinfe', 'Falta factura electrónica'], ['rev', 'Revisadas'], ['todas', 'Todas']].map(t => '<button class="btn ' + (CTJ.est === t[0] ? '' : 'g') + '" onclick="CTJ.est=\'' + t[0] + '\';pintar()">' + t[1] + '</button>').join('')
     + '<span class="n" id="ctj-msg">' + esc(CTJ.msg) + '</span></div><div id="ctj-kpi" class="n" style="padding:0 14px 8px"></div></div>'
+    + ctjFormHtml()
     + '<div class="card">' + xgBar('ctj') + '<div class="tw" id="xg_ctj" style="max-height:70vh;overflow:auto"></div></div>';
+}
+const ctjHoy = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+function ctjFormHtml() {
+  if (CTJ.form === null) return '';
+  const ed = CTJ.form ? CTJ.rows.find(r => r.id === CTJ.form) : null, v = k => esc(ed ? ed[k] || '' : ''), lab = t => '<label style="font-size:11px;font-weight:700;color:#475569;display:block;margin-bottom:3px">' + t + '</label>', inp = 'width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;font-size:13px';
+  const feB = x => '<button type="button" class="btn ' + (CTJ.fe === x ? '' : 'g') + '" onclick="CTJ.fe=\'' + x + '\';this.parentNode.querySelectorAll(\'button\').forEach(b=>b.className=\'btn \'+(b.textContent===CTJ.fe?\'\':\'g\'))">' + x + '</button>';
+  return '<div class="card" style="border-left:4px solid ' + (ed ? '#2563eb' : '#f5c518') + ';padding:14px"><h2 style="border:0;padding:0 0 10px">' + (ed ? '✏️ Editar compra del ' + ctjF(ed.fecha) : '➕ Registrar compra con tarjeta') + '</h2>'
+    + '<div style="display:grid;grid-template-columns:140px minmax(170px,1.2fr) minmax(180px,1.6fr) 140px minmax(190px,1.3fr);gap:10px;align-items:end">'
+    + '<div>' + lab('Fecha de la compra') + '<input type="date" id="ctjf-f" value="' + (ed ? ed.fecha : ctjHoy()) + '" max="' + ctjHoy() + '" style="' + inp + '"></div>'
+    + '<div>' + lab('Proveedor') + '<input id="ctjf-p" list="ctjf-pl" value="' + v('proveedor') + '" placeholder="🔎 Buscar o escribir" autocomplete="off" style="' + inp + '"><datalist id="ctjf-pl">' + (CTJ.prov || []).map(x => '<option value="' + esc(x) + '">').join('') + '</datalist></div>'
+    + '<div>' + lab('Qué se compró') + '<input id="ctjf-c" value="' + v('concepto') + '" placeholder="Ej. muestras, envío, licencia…" style="' + inp + '"></div>'
+    + '<div>' + lab('Valor') + '<input id="ctjf-v" inputmode="decimal" value="' + (ed ? Math.round(Number(ed.valor) || 0).toLocaleString('es-CO') : '') + '" placeholder="$ 0" style="' + inp + '"></div>'
+    + '<div>' + lab('Empleado al que se le aplicó') + '<input id="ctjf-e" list="ctjf-el" value="' + v('empleado') + '" placeholder="🔎 Buscar empleado…" autocomplete="off" style="' + inp + '"><datalist id="ctjf-el">' + (CTJ.emp || []).map(x => '<option value="' + esc(x.nombre) + '">' + esc(x.area || '') + '</option>').join('') + '</datalist></div></div>'
+    + '<div style="display:flex;gap:16px;align-items:end;flex-wrap:wrap;margin-top:12px"><div>' + lab('¿Se solicitó la factura electrónica?') + '<div style="display:flex;gap:6px">' + feB('Sí') + feB('No') + '</div></div>'
+    + '<div>' + lab('Documento soporte (opcional: imagen o PDF)' + (ed && ed.soporte_url ? ' · ya tiene uno, si eliges otro lo reemplaza' : '')) + '<input type="file" id="ctjf-s" accept="image/*,.pdf"></div>'
+    + '<div style="margin-left:auto;display:flex;gap:8px"><button class="btn" id="ctjf-ok" onclick="ctjGuardarForm()">' + (ed ? 'Guardar cambios' : 'Guardar compra') + '</button><button class="btn g" onclick="CTJ.form=null;pintar()">Cancelar</button></div></div></div>';
+}
+function ctjNuevo(id) { CTJ.form = id; const r = id ? CTJ.rows.find(x => x.id === id) : null; CTJ.fe = r ? r.fe_solicitada || '' : ''; pintar(); scrollTo({ top: 0, behavior: 'smooth' }); }
+async function ctjGuardarForm() {
+  const g = id => ($(id).value || '').trim(), f = g('ctjf-f'), p = g('ctjf-p'), c = g('ctjf-c'), v = reiNum(g('ctjf-v')), en = g('ctjf-e'), emp = (CTJ.emp || []).find(x => x.nombre === en), arch = $('ctjf-s').files[0];
+  const err = !f ? 'Pon la fecha de la compra' : !p ? 'Falta el proveedor' : !c ? 'Cuenta qué se compró' : !(v > 0) ? 'El valor debe ser mayor a cero' : en && !emp ? 'Elige el empleado de la lista' : !CTJ.fe ? 'Indica si se solicitó la factura electrónica' : '';
+  const m = $('ctj-msg'); if (err) { if (m) m.textContent = '⚠ ' + err; alert(err); return; }
+  const b = $('ctjf-ok'); if (b) { b.disabled = true; b.textContent = '⏳ Guardando…'; }
+  try {
+    const d = await ctjApi('guardar', { id: CTJ.form || 0, datos: { fecha: f, proveedor: p, concepto: c, valor: v, fe_solicitada: CTJ.fe, empleado: emp ? emp.nombre : null, empleado_cedula: emp ? String(emp.cedula) : null } });
+    let fila = d.fila; if (arch && fila) { const up = await ctjApi('subir', Object.assign({ id: fila.id }, await reiPrep(arch))); fila = up.fila || fila; }
+    const k = CTJ.rows.findIndex(r => r.id === (fila && fila.id)); if (k >= 0) CTJ.rows[k] = fila; else if (fila) CTJ.rows.unshift(fila);
+    CTJ.msg = CTJ.form ? '✅ Compra actualizada' : '✅ Compra registrada'; CTJ.form = null; if (CTJ.est === 'rev') CTJ.est = 'todas';
+  } catch (e) { CTJ.msg = 'No se pudo guardar: ' + e.message; if (b) { b.disabled = false; b.textContent = 'Guardar'; } if (m) m.textContent = CTJ.msg; return; }
+  pintar();
+}
+async function ctjEliminar(id) {
+  const r = CTJ.rows.find(x => x.id === id); if (!r || !confirm('¿Eliminar la compra a ' + r.proveedor + ' por ' + fm(r.valor) + '?')) return;
+  try { await ctjApi('eliminar', { id }); CTJ.rows = CTJ.rows.filter(x => x.id !== id); CTJ.msg = 'Compra eliminada'; } catch (e) { CTJ.msg = 'No se pudo eliminar: ' + e.message; }
+  pintar();
 }
 const ctjFaltaFE = r => r.fe_solicitada === 'Sí' && !r.fe_recibida;
 function ctjCols() {
@@ -1789,7 +1825,8 @@ function ctjCols() {
     { k: 'fe_rec', t: 'FE recibida', v: r => r.fe_solicitada !== 'Sí' ? 'No aplica' : r.fe_recibida ? 'Sí' : 'No', h: r => r.fe_solicitada !== 'Sí' ? '<span style="color:#64748b">No aplica</span>' : '<label style="cursor:pointer;font-weight:700;color:' + (r.fe_recibida ? '#166534' : '#b91c1c') + '"><input type="checkbox" ' + (r.fe_recibida ? 'checked' : '') + ' onchange="ctjGuardar(' + r.id + ',{fe_recibida:this.checked})"> ' + (r.fe_recibida ? 'Recibida' : 'Pendiente') + '</label>' },
     { k: 'nota', t: 'Nota contabilidad', v: r => r.nota_contabilidad || '', h: r => '<input value="' + esc(r.nota_contabilidad || '') + '" placeholder="Escribe una nota…" style="min-width:180px;font-size:12px" onchange="ctjGuardar(' + r.id + ',{nota_contabilidad:this.value})">' },
     { k: 'rev', t: 'Revisada', v: r => r.revisada ? 'Sí' : 'No', h: r => '<label style="cursor:pointer;font-weight:700;color:' + (r.revisada ? '#166534' : '#92400e') + '"><input type="checkbox" ' + (r.revisada ? 'checked' : '') + ' onchange="ctjGuardar(' + r.id + ',{revisada:this.checked})"> ' + (r.revisada ? 'Revisada' : 'Por revisar') + '</label>' + (r.revisada && r.revisada_por ? '<div style="font-size:10px;color:#64748b">' + esc(r.revisada_por) + ' · ' + ctjF(r.revisada_en) + '</div>' : '') },
-    { k: 'creado', t: 'Registró', v: r => r.creado_por || '', h: r => esc(r.creado_por || '') + (r.creado_en ? '<div style="font-size:10px;color:#64748b">' + ctjF(r.creado_en) + '</div>' : '') }
+    { k: 'creado', t: 'Registró', v: r => r.creado_por || '', h: r => esc(r.creado_por || '') + (r.creado_en ? '<div style="font-size:10px;color:#64748b">' + ctjF(r.creado_en) + '</div>' : '') },
+    { k: 'acc', t: 'Acciones', v: r => '', h: r => '<button class="btn g" style="padding:3px 8px" title="Editar" onclick="ctjNuevo(' + r.id + ')">✏️</button> <button class="btn g" style="padding:3px 8px" title="Eliminar" onclick="ctjEliminar(' + r.id + ')">🗑</button>' }
   ];
 }
 function ctjPaint() {
