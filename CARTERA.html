@@ -211,11 +211,84 @@ function filaDocs(ds) {
 }
 let TS = 'cba';
 // Tesorería: conciliación bancaria, giros al exterior y diferencia en cambio (giros y dif. en cambio solo con el PIN de giros)
+// ===== Rotación de proveedores nacionales (Tesorería) — función tesoreria-rotacion-nal =====
+// Cuentas por pagar de Siesa: 2335 (menos 23354506, en dólares) y 22050505. Solo crédito: fuera contado (plazo 0) y lo pagado con anticipo.
+const RN = { d: null, cargando: false, msg: '', ver: 'mes' };
+const RN_URL = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/tesoreria-rotacion-nal?k=';
+const rnN = n => n == null ? '—' : String(n).replace('.', ',');
+const rnM = n => '$' + Math.round(Number(n) || 0).toLocaleString('es-CO');
+const RN_MES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+async function rnCargar() { RN.cargando = true; try { const r = await fetch(RN_URL + encodeURIComponent(token())); const d = await r.json(); if (d.error) throw new Error(d.error); RN.d = d.vacio ? null : d; RN.msg = ''; } catch (e) { RN.msg = 'No se pudo leer: ' + e.message; } RN.cargando = false; }
+async function rnRecalcular() {
+  const d1 = ($('rn-d1') || {}).value, d2 = ($('rn-d2') || {}).value; RN.msg = '⏳ Calculando con las cuentas por pagar de Siesa… puede tardar 1-2 minutos'; rnPintar();
+  try { const r = await fetch(RN_URL + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ desde: d1, hasta: d2 }) }); const d = await r.json(); if (d.error) throw new Error(d.error); RN.d = d; RN.msg = '✅ Recalculado'; }
+  catch (e) { RN.msg = 'No se pudo calcular: ' + e.message; }
+  rnPintar();
+}
+function rnVista() { if (!RN.d && !RN.cargando && !RN.msg) { $('cont').innerHTML = '<div class="card"><h2>🇨🇴 Rotación de proveedores nacionales</h2><div style="padding:14px">Cargando…</div></div>'; rnCargar().then(() => { if (TAB === 'tes' && TS === 'rnal') rnPintar(); }); return; } rnPintar(); }
+function rnPintar() {
+  const c = $('cont'); if (!c) return; const d = RN.d, T = d && d.total, kp = (t, v, s, col) => '<div style="background:#fff;border:1px solid #e2e8f0;border-top:3px solid ' + (col || '#f5c518') + ';border-radius:12px;padding:10px 14px;min-width:150px;flex:1"><div style="font-size:22px;font-weight:800">' + v + '</div><div style="font-size:12px;font-weight:700">' + t + '</div><div style="font-size:11px;color:#64748b">' + (s || '') + '</div></div>';
+  const ex = d && d.excluidas;
+  c.innerHTML = '<div class="card"><h2>🇨🇴 Rotación de proveedores nacionales</h2>'
+    + '<div style="padding:0 14px 8px;font-size:12px;color:#64748b">Cuentas por pagar de Siesa: <b>2335</b> (menos la <b>23354506</b>, en dólares) y <b>22050505</b>. Solo proveedores que dan crédito: se excluyen las facturas de contado (vencen el mismo día) y las pagadas con anticipo (canceladas antes o el mismo día de la factura).</div>'
+    + '<div class="bar" style="padding:0 14px 8px;gap:8px;flex-wrap:wrap"><label style="font-size:12px">Desde <input type="date" id="rn-d1" value="' + ((d && d.desde) || '2026-01-01') + '"></label><label style="font-size:12px">Hasta <input type="date" id="rn-d2" value="' + ((d && d.hasta) || '2026-11-30') + '"></label><button class="btn" onclick="rnRecalcular()"><i class="ic-sync"></i> Recalcular desde Siesa</button>'
+    + '<span style="font-size:12px;color:#64748b">' + esc(RN.msg || (d ? 'Calculado el ' + new Date(d.guardado || d.calculado).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }) + ' · período ' + d.desde + ' a ' + d.hasta : 'Aún no hay cálculo: pulsa Recalcular')) + '</span></div>'
+    + (T ? '<div style="display:flex;gap:10px;flex-wrap:wrap;padding:0 14px 10px">'
+      + kp('Rotación', rnN(T.veces) + ' veces', 'Compras a crédito ÷ saldo promedio por pagar')
+      + kp('Días de rotación', rnN(T.diasCont) + ' días', 'Días del período ÷ rotación', '#2563eb')
+      + kp('Días reales de pago', rnN(T.diasPago) + ' días', 'Fecha de pago − fecha de factura (ponderado por valor)', '#16a34a')
+      + kp('Plazo que dan', rnN(T.plazo) + ' días', 'Vencimiento − fecha de factura (ponderado)', '#64748b')
+      + kp('Retraso promedio', rnN(T.retraso) + ' días', T.retraso > 0 ? 'Se paga después de vencer' : 'Se paga antes de vencer', T.retraso > 0 ? '#dc2626' : '#16a34a')
+      + kp('Compras a crédito', rnM(T.compras), T.n + ' facturas · ' + (d.prov || []).length + ' proveedores')
+      + kp('Saldo promedio por pagar', rnM(T.saldoProm), 'Inicial ' + rnM(T.saldoIni) + ' · final ' + rnM(T.saldoFin), '#64748b')
+      + '</div><div style="padding:0 14px 10px;font-size:11.5px;color:#64748b">Fuera del cálculo en el período: ' + ex.contado + ' facturas de contado (' + rnM(ex.contadoV) + ') · ' + ex.anticipo + ' pagadas con anticipo (' + rnM(ex.anticipoV) + ') · ' + ex.dolares + ' documentos de la 23354506 (dólares).</div>'
+      + '<div class="bar" style="padding:0 14px 8px">' + [['mes', '📅 Por mes'], ['prov', '🏢 Por proveedor'], ['det', '🧾 Facturas'], ['como', 'ℹ️ Cómo se calcula']].map(t => '<div class="chip' + (RN.ver === t[0] ? ' on' : '') + '" onclick="RN.ver=\'' + t[0] + '\';rnPintar()">' + t[1] + '</div>').join('') + '</div>'
+      + (RN.ver === 'como' ? rnComo() : xgBar('rn' + RN.ver) + '<div class="tw" id="xg_rn' + RN.ver + '" style="max-height:62vh;overflow:auto"></div>') : '')
+    + '</div>';
+  if (!T || RN.ver === 'como') return;
+  const dd = (x) => x ? x.split('-').reverse().join('/') : '';
+  if (RN.ver === 'mes') xgInit('rnmes', [
+    { k: 'mes', t: 'Mes', v: r => r.mes, h: r => RN_MES[+r.mes.slice(5) - 1] + ' ' + r.mes.slice(0, 4) },
+    { k: 'fac', t: '# Facturas', v: r => r.facturas, num: true, sum: true }, { k: 'comp', t: 'Compras a crédito', v: r => r.compras, num: true, sum: true, h: r => rnM(r.compras) },
+    { k: 'si', t: 'Saldo inicial', v: r => r.saldoIni, num: true, h: r => rnM(r.saldoIni) }, { k: 'sf', t: 'Saldo final', v: r => r.saldoFin, num: true, h: r => rnM(r.saldoFin) },
+    { k: 'vc', t: 'Rotación (veces)', v: r => r.veces, num: true, h: r => rnN(r.veces) }, { k: 'dc', t: 'Días de rotación', v: r => r.diasCont, num: true, h: r => rnN(r.diasCont) },
+    { k: 'pg', t: '# Pagadas en el mes', v: r => r.pagadas, num: true, sum: true }, { k: 'pv', t: 'Valor pagado', v: r => r.pagado, num: true, sum: true, h: r => rnM(r.pagado) },
+    { k: 'dp', t: 'Días reales de pago', v: r => r.diasPago, num: true, h: r => rnN(r.diasPago) }
+  ], { rows: d.porMes, nombre: 'Rotacion_proveedores_nacionales_por_mes' });
+  if (RN.ver === 'prov') xgInit('rnprov', [
+    { k: 'nit', t: 'NIT', v: r => r.nit }, { k: 'nom', t: 'Proveedor', v: r => r.nombre },
+    { k: 'n', t: '# Facturas', v: r => r.n, num: true, sum: true }, { k: 'comp', t: 'Compras a crédito', v: r => r.compras, num: true, sum: true, h: r => rnM(r.compras) },
+    { k: 'pl', t: 'Plazo (días)', v: r => r.plazo, num: true, h: r => rnN(r.plazo) }, { k: 'dp', t: 'Días reales de pago', v: r => r.diasPago, num: true, h: r => rnN(r.diasPago) },
+    { k: 'rt', t: 'Retraso (días)', v: r => r.retraso, num: true, h: r => r.retraso == null ? '—' : '<b style="color:' + (r.retraso > 0 ? '#dc2626' : '#16a34a') + '">' + rnN(r.retraso) + '</b>' },
+    { k: 'vc', t: 'Rotación (veces)', v: r => r.veces, num: true, h: r => rnN(r.veces) }, { k: 'dc', t: 'Días de rotación', v: r => r.diasCont, num: true, h: r => rnN(r.diasCont) },
+    { k: 'sp', t: 'Saldo promedio', v: r => r.saldoProm, num: true, sum: true, h: r => rnM(r.saldoProm) },
+    { k: 'ab', t: '# Abiertas', v: r => r.abiertas, num: true, sum: true }, { k: 'sa', t: 'Saldo abierto', v: r => r.saldoAbierto, num: true, sum: true, h: r => rnM(r.saldoAbierto) }
+  ], { rows: d.prov, nombre: 'Rotacion_proveedores_nacionales_por_proveedor' });
+  if (RN.ver === 'det') xgInit('rndet', [
+    { k: 'nit', t: 'NIT', v: r => r.nit }, { k: 'nom', t: 'Proveedor', v: r => r.nombre }, { k: 'cta', t: 'Cuenta', v: r => r.cta },
+    { k: 'f', t: 'Fecha factura', v: r => r.f, date: true, h: r => dd(r.f) }, { k: 'v', t: 'Vencimiento', v: r => r.v, date: true, h: r => dd(r.v) }, { k: 'c', t: 'Fecha de pago', v: r => r.c || '', date: true, h: r => r.c ? dd(r.c) : '<span style="color:#ca8a04">Abierta</span>' },
+    { k: 'cr', t: 'Valor', v: r => r.cr, num: true, sum: true, h: r => rnM(r.cr) }, { k: 'sd', t: 'Saldo', v: r => r.sd, num: true, sum: true, h: r => rnM(r.sd) },
+    { k: 'pl', t: 'Plazo', v: r => r.pl, num: true }, { k: 'dp', t: 'Días de pago', v: r => r.dp == null ? '' : r.dp, num: true },
+    { k: 'rt', t: 'Retraso', v: r => r.c && r.v ? Math.round((Date.parse(r.c) - Date.parse(r.v)) / 864e5) : '', num: true },
+    { k: 'nt', t: 'Notas', v: r => r.nt || '', wrap: true }
+  ], { rows: d.det, limit: 800, nombre: 'Rotacion_proveedores_nacionales_facturas' });
+  xgPaint('rn' + RN.ver);
+}
+function rnComo() {
+  const L = [['Fuente', 'Cuentas por pagar de Siesa (documentos con saldo abierto por tercero) de las cuentas 2335 —sin la 23354506, que es en dólares— y 22050505.'],
+    ['Solo crédito', 'Se excluyen las facturas de contado (el vencimiento es el mismo día de la factura) y las pagadas con anticipo (canceladas antes o el mismo día de la factura).'],
+    ['Rotación (veces)', 'Compras a crédito del período ÷ saldo promedio por pagar. El saldo promedio es el promedio de los saldos al cierre del mes anterior al inicio y al cierre de cada mes.'],
+    ['Días de rotación', 'Días del período ÷ rotación. Es la medida contable de cuánto se tarda en pagar.'],
+    ['Días reales de pago', 'Para cada factura pagada: fecha de pago (cancelación en Siesa) − fecha de la factura. Promedio ponderado por el valor de cada factura.'],
+    ['Plazo que dan', 'Vencimiento − fecha de la factura, ponderado por valor.'],
+    ['Retraso', 'Fecha de pago − vencimiento. Positivo = se pagó después de vencer; negativo = antes.']];
+  return '<div style="padding:0 14px 14px"><table style="width:100%;border-collapse:collapse;font-size:12.5px">' + L.map(x => '<tr><td style="padding:7px 10px;border-bottom:1px solid #e2e8f0;font-weight:700;width:180px;vertical-align:top">' + x[0] + '</td><td style="padding:7px 10px;border-bottom:1px solid #e2e8f0">' + x[1] + '</td></tr>').join('') + '</table></div>';
+}
 function tesSub(k) { TS = k; try { localStorage.setItem('ca_vista', JSON.stringify({ TAB, TS, VEND, DOCF })); } catch (e) {} vista(); }
 function vista(soloTabla) {
   const c = $('cont'); if (!c) return;
-  const TT = TAB === 'tes' ? (((TS === 'gir' || TS === 'dc' || TS === 'rot') && GIR.ok) ? TS : 'cba') : TAB, tb = $('tesBar');
-  if (tb) tb.innerHTML = TAB === 'tes' ? '<div class="bar" style="margin:0 0 10px">' + [['cba', '🧾 Conciliación bancaria']].concat(GIR.ok ? [['gir', '🌏 Giros'], ['dc', '💱 Dif. en cambio'], ['rot', '⏱ Rotación de pagos']] : []).map(x => '<div class="chip' + (TT === x[0] ? ' on' : '') + '" onclick="tesSub(\'' + x[0] + '\')">' + x[1] + '</div>').join('') + '</div>' : '';
+  const TT = TAB === 'tes' ? (TS === 'rnal' ? 'rnal' : ((TS === 'gir' || TS === 'dc' || TS === 'rot') && GIR.ok) ? TS : 'cba') : TAB, tb = $('tesBar');
+  if (tb) tb.innerHTML = TAB === 'tes' ? '<div class="bar" style="margin:0 0 10px">' + [['cba', '🧾 Conciliación bancaria'], ['rnal', '🇨🇴 Rotación proveedores nacionales']].concat(GIR.ok ? [['gir', '🌏 Giros'], ['dc', '💱 Dif. en cambio'], ['rot', '⏱ Rotación de pagos']] : []).map(x => '<div class="chip' + (TT === x[0] ? ' on' : '') + '" onclick="tesSub(\'' + x[0] + '\')">' + x[1] + '</div>').join('') + '</div>' : '';
   if (TAB === 'cli') {
     const L = D.cls.filter(c => Math.abs(c.tot) > 0.5 && (!VEND || c.vend === VEND));
     c.innerHTML = '<div class="bar">' + vendSel() + '<button class="btn" onclick="excel()">⬇ Excel completo (3 hojas)</button></div><div class="card"><h2 id="xh_cli">Saldo por cliente · antigüedad por días vencidos</h2>' + xgBar('cli') + '<div class="tw" id="xg_cli"></div></div><div id="clidet"></div>';
@@ -259,6 +332,8 @@ function vista(soloTabla) {
     dcVista();
   } else if (TT === 'rot' && GIR.ok) {
     rotVista();
+  } else if (TT === 'rnal') {
+    rnVista();
   } else {
     if (REC) { recPintar(); return; }
     const L = D.recs, porDia = {}; L.forEach(r => porDia[r.fecha] = (porDia[r.fecha] || 0) + r.valor);
