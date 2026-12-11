@@ -4093,10 +4093,15 @@ function ingMapa(){
   const sig = (CE._blsBase||[]).length+'|'+(CE.bls||[]).length+'|'+(CBL.bls||[]).length+'|'+(typeof INF_ING!=='undefined'?Object.keys(INF_ING.conf||{}).length:0);
   if(ING_C && ING_C.sig===sig) return ING_C.m;
   const erp = new Set((REABAST.ordenesCompra||[]).map(o=>ceNum(o.numero_oc))), seg = {}, m = {}, ord = {};
-  const res = oc => { oc = ceNum(oc); return erp.has(oc) ? oc : oc.replace(/-\d+$/,''); };
-  (CE._blsBase||[]).concat(CE.bls||[]).forEach(x=>{ if(x.f!==9) return; const k = res(x.oc)+'|'+ceRefKey(x.r), kb = (x.bl||'')+'|'+ceNum(x.oc);
+  // Orden del ERP a la que corresponde una línea de Comercio Exterior. Si Comercio Exterior la registró en la orden madre (OI1887) pero la referencia está en una hija (OI1887-2), se asigna a la hija que sí la tiene.
+  const refsOc = {}; (REABAST.ordenesCompra||[]).forEach(o=>{ const n = ceNum(o.numero_oc), st = refsOc[n] || (refsOc[n] = new Set()); (REABAST.ocItems[o.id]||[]).forEach(it=>st.add(ceRefKey(it.referencia||it.sku||it.codigo||''))); });
+  const res = (oc, ref) => { oc = ceNum(oc); const rk = ref==null ? null : ceRefKey(ref);
+    if(rk!=null && !(refsOc[oc] && refsOc[oc].has(rk))){ const base = oc.replace(/-\d+$/,''), c = Object.keys(refsOc).filter(n=>(n===base || n.indexOf(base+'-')===0) && refsOc[n].has(rk)).sort((x,y)=>x.localeCompare(y,undefined,{numeric:true}));
+      if(c.length) return c.find(n=>n!==oc && !/completada|recibida|cancelada/.test(String(((REABAST.ordenesCompra||[]).find(o=>ceNum(o.numero_oc)===n)||{}).estado_general||''))) || c[0]; }
+    return erp.has(oc) ? oc : oc.replace(/-\d+$/,''); };
+  (CE._blsBase||[]).concat(CE.bls||[]).forEach(x=>{ if(x.f!==9) return; const k = res(x.oc, x.r)+'|'+ceRefKey(x.r), kb = (x.bl||'')+'|'+ceNum(x.oc);
     const g = seg[k] || (seg[k] = {}); g[kb] = Math.max(g[kb]||0, Number(x.c)||0); });
-  (CE._blsBase||[]).forEach(x=>{ if(x.f===-1) return; const k = res(x.oc)+'|'+ceRefKey(x.r), v = Number(x.co)||0; if(v>(ord[k]||0)) ord[k] = v; });
+  (CE._blsBase||[]).forEach(x=>{ if(x.f===-1) return; const k = res(x.oc, x.r)+'|'+ceRefKey(x.r), v = Number(x.co)||0; if(v>(ord[k]||0)) ord[k] = v; });
   Object.keys(seg).forEach(k=>{ m[k] = Object.values(seg[k]).reduce((a,v)=>a+v,0); });
   if(typeof INF_ING!=='undefined') Object.values(INF_ING.conf||{}).forEach(c=>{ const o = (REABAST.ordenesCompra||[]).find(x=>String(x.id)===String(c.oc_id)); if(!o) return;
     const k = ceNum(o.numero_oc)+'|'+ceRefKey(c.referencia), q = parseFloat(c.cantidad_ingresada)||0, cer = /^\[SALDO CERRADO\]/.test(String(c.nota||'')), qq = cer ? Math.max(q, parseFloat(c.cantidad_esperada)||0) : q; if(qq>(m[k]||0)) m[k] = qq; });
@@ -6607,12 +6612,13 @@ function ocHtmlInventarioRefs(refs){
   const filas = refs.slice(0,8).map(r=>{
     const inv = ocInvDeRef(r); const m = (REABAST.referenciasMaestro||{})[r]||{};
     const desc = (inv && inv.descripcion) || m.descripcion || m.nombre || '';
-    const enOC = []; (REABAST.ordenesCompra||[]).forEach(o=>{ if((o.estado_general!=='activa' && o.estado_general) || ocIngresada(o)) return; const n = Math.round((REABAST.ocItems[o.id]||[]).filter(it=>String(it.referencia||'').trim()===r).reduce((a,it)=>a+ocPendItem(o,it),0)); if(n>0){ const K = typeof segFechaClave==='function' ? segFechaClave(o) : null; enOC.push({num:o.numero_oc, n, k: K ? K.etq+' '+K.fecha.toLocaleDateString('es-CO',{day:'2-digit',month:'short'}) : ''}); } });
+    const enOC = [], ya = []; (REABAST.ordenesCompra||[]).forEach(o=>{ if((o.estado_general!=='activa' && o.estado_general) || ocIngresada(o)) return; const its = (REABAST.ocItems[o.id]||[]).filter(it=>String(it.referencia||'').trim()===r); if(!its.length) return; const ped = Math.round(its.reduce((a,it)=>a+(Number(it.cantidad)||0),0)), n = Math.round(its.reduce((a,it)=>a+ocPendItem(o,it),0)), ing = Math.max(0, ped-n); if(ing>0) ya.push({num:o.numero_oc, ing, ped}); if(n>0){ const K = typeof segFechaClave==='function' ? segFechaClave(o) : null; enOC.push({num:o.numero_oc, n, ped, ing, k: K ? K.etq+' '+K.fecha.toLocaleDateString('es-CO',{day:'2-digit',month:'short'}) : ''}); } });
     enOC.sort((a,b)=>ocComparar(a.num,b.num));
     return `<div data-r="${reabastEsc(r)}" onclick="ocAbrirRefDetalle(this.dataset.r)" title="Clic para ver el detalle de la referencia" style="cursor:pointer;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 4px;border-bottom:1px solid var(--b1);font-size:12px;border-radius:6px;" onmouseover="this.style.background='var(--s1)'" onmouseout="this.style.background=''">
       <span><strong style="font-family:monospace;">${reabastEsc(r)}</strong> <span class="arte-mu">${reabastEsc(desc)}</span> <span style="color:var(--bl);font-size:10.5px;">· ver detalle ›</span></span>
       <span>${cargado ? `📦 Inventario hoy: <strong style="color:${inv.existencia>0?'var(--gr)':'var(--rd)'};">${fn(inv.existencia)} und</strong>${inv.bodegas&&inv.bodegas.length?` <span class="arte-mu">(${reabastEsc([...new Set(inv.bodegas)].join(', '))})</span>`:''}` : '<span class="arte-mu">inventario sin cargar</span>'}
-      · 🚢 En camino (sin ingresar): <strong>${fn(enOC.reduce((a,x)=>a+x.n,0))} und</strong> <span class="arte-mu">${reabastEsc(enOC.slice(0,6).map(x=>x.num+' ('+fn(x.n)+(x.k?' · '+x.k:'')+')').join(' · '))}${enOC.length>6?' …':''}</span></span></div>`;
+      · 🚢 En camino (sin ingresar): <strong>${fn(enOC.reduce((a,x)=>a+x.n,0))} und</strong></span>
+      <div style="flex-basis:100%;font-size:11px;color:var(--tx2,#475569);padding-left:4px;">${enOC.length?enOC.map(x=>'<span style="display:inline-block;margin:2px 10px 2px 0;"><b>'+reabastEsc(x.num)+'</b> · pendiente '+fn(x.n)+(x.ing>0?' de '+fn(x.ped)+' (ya ingresó '+fn(x.ing)+')':'')+(x.k?' · '+reabastEsc(x.k):'')+'</span>').join(''):'<span class="arte-mu">Nada pendiente por ingresar en órdenes activas.</span>'}${ya.length?'<br><span style="color:#166534;">✅ Ya ingresado según Comercio Exterior: '+ya.map(x=>'<b>'+reabastEsc(x.num)+'</b> '+fn(x.ing)+' und').join(' · ')+'</span>':''}</div></div>`;
   }).join('');
   return `<div class="sc2" style="margin-bottom:10px;border-left:3px solid var(--bl);">
     <div style="font-weight:800;font-size:12px;margin-bottom:4px;">🔎 Referencia buscada · inventario actual</div>${filas}
