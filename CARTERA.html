@@ -694,7 +694,7 @@ function conSig() {
   if (CON.id && CON_NUMS[CON.id] && CON_NUMS[CON.id].tipo === tp) return CON_NUMS[CON.id].num;
   return Math.max(conMaxSiesa(tp), ...Object.keys(CON_NUMS).filter(k => k !== CON.id && CON_NUMS[k].tipo === tp).map(k => CON_NUMS[k].num)) + 1;
 }
-const conVista = () => conVista0() + retVista();
+const conVista = () => conVista0() + retVista() + '<div id="impBox">' + impVista() + '</div>';
 function conVista0() {
   return '<div class="card"><h2>🧮 Conciliación de pagos del cliente</h2><div style="padding:12px 14px"><div style="font-size:12px;color:#64748b;margin-bottom:8px">Sube el Excel o el PDF de pagos que envía el cliente (fecha, número de documento y monto). Se cruza con la cartera de Siesa y se calcula la diferencia: ICA y RTE IVA.</div>'
     + '<div class="bar"><input type="file" id="cfile" accept=".xlsx,.xls,.pdf" onchange="conFile(this)">'
@@ -2076,6 +2076,126 @@ async function conBorrar(id) { if (!confirm('¿Eliminar esta conciliación guard
 cargar();
 /* ===== Rejilla tipo Excel: ordenar y filtrar desde el encabezado, elegir columnas ===== */
 const XG = {};
+/* ===== Revisión de impuestos faltantes: ICA Bogotá / ICA Yumbo / RTE IVA según los listados de clientes ===== */
+// Se sube el Excel de cartera (hoja con «Nro. docto. cruce») + las hojas con los listados de clientes (ICA Bogotá, ICA Yumbo, RETE IVA; cada una trae su base mínima en un texto «Base …: 1.414.098»).
+// Por cada factura de un cliente de los listados: valor bruto (cartera de Siesa) → IVA 19 %, RTE IVA = % del IVA, ICA = ‰ del bruto. Se compara con el saldo para saber qué ya está contabilizado.
+let IMP = { inv: [], rows: [], nombre: '', LB: null, LY: null, LR: null, ciu: {}, avisos: [], P: { icaB: null, icaY: null, rt: null } };
+const impNit = s => String(s == null ? '' : s).replace(/\D/g, '');
+const impNorm = s => String(s == null ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase();
+const impIso = d => d instanceof Date ? new Date(d.getTime() + 12 * 3600e3).toISOString().slice(0, 10) : String(d || '').slice(0, 10);
+const impP = () => { const P = IMP.P; return { icaB: P.icaB != null ? P.icaB : RET.ica, icaY: P.icaY != null ? P.icaY : CON.ica2, rt: P.rt != null ? P.rt : RET.rt }; };
+function impVista() {
+  const P = impP();
+  return '<div class="card" style="margin-top:12px"><h2>🔎 Impuestos sin contabilizar · ICA Bogotá, ICA Yumbo y RTE IVA</h2><div style="padding:12px 14px"><div style="font-size:12px;color:#64748b;margin-bottom:8px">Sube el Excel de cartera con las hojas de listados de clientes (<b>ICA Bogotá</b>, <b>ICA Yumbo</b> y <b>RETE IVA</b>, cada una con su base mínima). Solo se revisan las facturas de los clientes que están en cada listado: se calcula el impuesto sobre el valor bruto de Siesa y se compara con el saldo de la factura para saber cuáles <b>no lo tienen contabilizado</b>. Para los clientes que están en ICA Bogotá y en ICA Yumbo a la vez, la zona sale de la ciudad de la sucursal.</div>'
+    + '<div class="bar"><button class="btn" onclick="$(\'impfile\').click()">🔎 Revisar impuestos faltantes</button><input type="file" id="impfile" accept=".xlsx,.xls" style="display:none" onchange="impFile(this)">'
+    + '<label style="font-size:12px;white-space:nowrap">ICA Bogotá ‰ <input type="number" step="0.01" value="' + P.icaB + '" style="flex:none;min-width:0;width:70px" onchange="IMP.P.icaB=+this.value||0;impCalc()"></label>'
+    + '<label style="font-size:12px;white-space:nowrap">ICA Yumbo ‰ <input type="number" step="0.01" value="' + P.icaY + '" style="flex:none;min-width:0;width:70px" onchange="IMP.P.icaY=+this.value||0;impCalc()"></label>'
+    + '<label style="font-size:12px;white-space:nowrap">RTE IVA % del IVA <input type="number" step="0.5" value="' + P.rt + '" style="flex:none;min-width:0;width:60px" onchange="IMP.P.rt=+this.value||0;impCalc()"></label></div>'
+    + '<div id="impRes" style="margin-top:10px"></div></div></div>';
+}
+function impLista(rowsOf, n) {
+  if (!n) return null; const r = rowsOf(n), nits = new Set(); let txt = '';
+  r.forEach(x => x.forEach(c => { if (typeof c === 'string' && /\bBASE\b/.test(impNorm(c))) txt = c; }));
+  r.forEach(x => { const c = x[0]; if (c != null && /^\s*[\d.\-\s]{5,}\s*$/.test(String(c))) nits.add(impNit(c)); });
+  let base = 0; if (txt) { const m = txt.split(':').slice(1).join(':'), n2 = m.match(/\d[\d.,]*/); base = /NO TIENE|TODA|SIN BASE/.test(impNorm(m)) || !n2 ? 0 : Number(n2[0].replace(/[.,]/g, '')); }
+  return { hoja: n.trim(), nits, base, txt: txt.trim() };
+}
+async function impApi(b) { try { const r = await fetch('https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-ciudades?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } }
+async function impFile(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return; const box = $('impRes'); box.innerHTML = '<div class="err">Leyendo ' + esc(f.name) + '…</div>';
+  try {
+    if (typeof XLSX === 'undefined') throw new Error('No cargó la librería de Excel. Revisa la conexión.');
+    if (!D || !D.docsL) throw new Error('La cartera de Siesa aún no ha cargado. Espera un momento y vuelve a intentar.');
+    const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true }), names = wb.SheetNames, rowsOf = n => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: null }), low = c => impNorm(c).trim();
+    let sc = null, h = -1, R0 = null;
+    for (const n of names) { const r = rowsOf(n), i = r.findIndex(x => x.some(c => /^NRO\.? ?DOCTO\.? ?CRUCE/.test(low(c)))); if (i >= 0) { sc = n; h = i; R0 = r; break; } }
+    if (!sc) throw new Error('No encontré la hoja de cartera (la que tiene la columna «Nro. docto. cruce»).');
+    const sh = re => names.find(n => n !== sc && re.test(impNorm(n)));
+    IMP.LB = impLista(rowsOf, sh(/BOGOT/)); IMP.LY = impLista(rowsOf, sh(/YUMBO|JUMBO/)); IMP.LR = impLista(rowsOf, sh(/RETE.?IVA|RTE.?IVA|RTIVA|RETEIVA/));
+    IMP.avisos = []; if (!IMP.LB) IMP.avisos.push('No encontré la hoja de clientes ICA Bogotá: no se revisa ese impuesto.'); if (!IMP.LY) IMP.avisos.push('No encontré la hoja de clientes ICA Yumbo: no se revisa ese impuesto.'); if (!IMP.LR) IMP.avisos.push('No encontré la hoja de clientes RETE IVA: no se revisa ese impuesto.');
+    if (!IMP.LB && !IMP.LY && !IMP.LR) throw new Error('No encontré ninguna hoja de listados (nombres con «ICA Bogotá», «ICA Yumbo» o «RETE IVA»).');
+    const H = R0[h].map(low), ci = re => H.findIndex(c => re.test(c)), cDoc = ci(/^NRO\.? ?DOCTO\.? ?CRUCE/), cNit = ci(/^CLIENTE$/), cSuc = ci(/^SUCURSAL$/), cRs = ci(/^RAZON SOCIAL SUCURSAL/), cTot = ci(/^TOTAL COP$/), cFec = ci(/^FECHA DOCTO/), cVen = ci(/^FECHA VCTO/);
+    if (cNit < 0 || cTot < 0) throw new Error('En la hoja «' + sc + '» faltan las columnas «Cliente» o «Total COP».');
+    const inv = {}; R0.slice(h + 1).forEach(r => { const k = conKey(r[cDoc]); if (!k) return; const v = inv[k] || (inv[k] = { key: k, nit: impNit(r[cNit]), suc: cSuc >= 0 ? String(r[cSuc] == null ? '' : r[cSuc]).trim() : '', rs: cRs >= 0 ? String(r[cRs] || '').trim() : '', fecha: cFec >= 0 ? impIso(r[cFec]) : '', vcto: cVen >= 0 ? impIso(r[cVen]) : '', saldo: 0 }); v.saldo += Number(r[cTot]) || 0; });
+    IMP.inv = Object.values(inv); IMP.nombre = f.name; IMP.ciu = {}; IMP.errCiu = '';
+    const ambos = IMP.LB && IMP.LY ? [...IMP.LB.nits].filter(n => IMP.LY.nits.has(n)) : [];
+    if (ambos.length) { const j = await impApi({ nits: ambos }); if (j.ok) j.filas.forEach(x => { IMP.ciu[x[0] + '|' + x[1]] = x[2]; }); else IMP.errCiu = j.error || 'No se pudo leer las ciudades'; }
+    impCalc();
+  } catch (e) { box.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }
+}
+// Qué se descontó en la factura: se prueba el saldo contra bruto + IVA − [RTE IVA] − [ICA ×0/1/2] (ICA de Bogotá o de Yumbo)
+function impObs(S, gross, rt, icaB, icaY, tol) {
+  const d = gross - S;
+  for (const r of rt > 0 ? [0, rt] : [0]) for (const [n, i, z] of [[0, 0, ''], [1, icaB, 'B'], [1, icaY, 'Y'], [2, 2 * icaB, 'B'], [2, 2 * icaY, 'Y']]) if (Math.abs(d - (r + i)) <= tol) return { rt: r > 0, n, z };
+  return null;
+}
+function impCalc() {
+  const P = impP(), box = $('impRes'); if (!box || !IMP.inv.length) return; const idx = {}; D.docsL.forEach(d => { (idx[d.tipo + '-' + d.consec] = idx[d.tipo + '-' + d.consec] || []).push(d); });
+  const LB = IMP.LB, LY = IMP.LY, LR = IMP.LR, rows = [];
+  IMP.inv.forEach(v => {
+    const inB = !!(LB && LB.nits.has(v.nit)), inY = !!(LY && LY.nits.has(v.nit)), inR = !!(LR && LR.nits.has(v.nit)); if (!inB && !inY && !inR) return;
+    const ds = idx[v.key] || [], bd = ds.find(d => d.bruto != null), B = bd ? bd.bruto : null, T = ds.reduce((s, d) => s + (d.db != null ? d.db : 0), 0), cli = (ds[0] && ds[0].cli) || v.rs || '';
+    const r = { num: v.key, nit: v.nit, cli, suc: v.suc, fecha: v.fecha, vcto: v.vcto, bruto: B, iva: null, saldo: Math.round(v.saldo), listas: [inB ? 'ICA Bogotá' : '', inY ? 'ICA Yumbo' : '', inR ? 'RTE IVA' : ''].filter(Boolean).join(' · '), zona: '', ciudad: '', rtEsp: 0, icaEsp: 0, rtPend: 0, icaPend: 0, icaZona: '', obs: '', est: '', nota: '' };
+    if (B == null) { r.est = 'Sin valor bruto'; r.nota = 'La factura no está en la cartera de Siesa sincronizada'; rows.push(r); return; }
+    if (B <= 0) { r.est = 'No evaluable'; r.nota = 'Valor bruto en cero o negativo (nota crédito / saldo a favor)'; rows.push(r); return; }
+    const iva = Math.round(B * 0.19), gross = B + iva, rt = Math.round(iva * P.rt / 100), icaB = Math.round(B * P.icaB / 1000), icaY = Math.round(B * P.icaY / 1000), tol = Math.max(5, Math.round(B * 0.0002));
+    r.iva = iva;
+    let zona = null; if (inB && inY) { const c = IMP.ciu[v.nit + '|' + v.suc]; r.ciudad = c || ''; zona = /YUMBO/.test(impNorm(c)) ? 'Y' : /BOGOT/.test(impNorm(c)) ? 'B' : c ? 'X' : '?'; } else if (inB) zona = 'B'; else if (inY) zona = 'Y';
+    r.zona = zona === 'B' ? 'Bogotá' : zona === 'Y' ? 'Yumbo' : zona === 'X' ? 'Otra ciudad' : zona === '?' ? 'Sin ciudad' : '';
+    const baseOk = zona === 'B' ? B >= LB.base : zona === 'Y' ? B >= LY.base : false, expICA = (zona === 'B' || zona === 'Y') && baseOk ? zona : null, expRT = inR && B >= LR.base;
+    r.rtEsp = expRT ? rt : 0; r.icaEsp = expICA === 'B' ? icaB : expICA === 'Y' ? icaY : 0;
+    const o = impObs(v.saldo, gross, rt, icaB, icaY, tol);
+    if (!o) { r.est = 'Saldo no cuadra'; r.nota = 'El saldo no coincide con bruto + IVA menos las retenciones (¿abono parcial u otro ajuste?). Revisar a mano'; rows.push(r); return; }
+    r.obs = [o.rt ? 'RTE IVA' : '', o.n ? 'ICA ' + (o.z === 'B' ? 'Bogotá' : 'Yumbo') + (o.n > 1 ? ' ×' + o.n : '') : ''].filter(Boolean).join(' + ') || 'Ninguno'; r.icaZona = o.z;
+    const pr = [];
+    if (expRT && !o.rt) { r.rtPend = rt; pr.push('Falta RTE IVA'); }
+    if (expICA && o.n === 0) { r.icaPend = expICA === 'B' ? icaB : icaY; pr.push('Falta ICA ' + (expICA === 'B' ? 'Bogotá' : 'Yumbo')); }
+    if (zona === '?' && o.n === 0 && B >= Math.min(LB.base, LY.base)) pr.push('Definir zona del ICA');
+    if (o.n > 1) pr.push('ICA duplicado');
+    if (o.n === 1 && expICA && o.z !== expICA) pr.push('ICA con tarifa de otra zona');
+    r.est = pr.join(' + ') || 'OK';
+    if (!pr.length && o.n >= 1 && !expICA && (inB || inY) && zona !== '?') { r.est = 'OK (ICA contabilizado sin llegar a la base)'; }
+    rows.push(r);
+  });
+  IMP.rows = rows;
+  const sm = (f, k) => rows.reduce((s, r) => s + (f(r) ? r[k] : 0), 0), nF = f => rows.filter(f).length;
+  const kp = (t, v, s, c) => '<div class="kpi" style="min-width:150px"><div style="font-size:11px;color:#64748b">' + t + '</div><div style="font-size:20px;font-weight:800;color:' + (c || '#0f172a') + '">' + v + '</div><div style="font-size:11px;color:#64748b">' + s + '</div></div>';
+  const pB = r => r.icaPend > 0 && r.icaZona !== 'Y' && /Bogot/.test(r.est), pY = r => r.icaPend > 0 && /Yumbo/.test(r.est.replace(/otra zona/, '')) && !/Bogot/.test(r.est.split(' + ').filter(x => /Falta ICA/.test(x)).join(''));
+  const faltaB = rows.filter(r => r.icaPend > 0 && /Falta ICA Bogot/.test(r.est)), faltaY = rows.filter(r => r.icaPend > 0 && /Falta ICA Yumbo/.test(r.est)), faltaR = rows.filter(r => r.rtPend > 0);
+  const sum = L => L.reduce((s, r) => s + r.icaPend + r.rtPend * 0, 0);
+  const nZona = nF(r => /Definir zona/.test(r.est)), nSin = nF(r => r.est === 'Sin valor bruto'), nNo = nF(r => r.est === 'Saldo no cuadra'), nDup = nF(r => /duplicado/.test(r.est));
+  const listas = [LB && 'ICA Bogotá: ' + LB.nits.size + ' clientes, base ' + fm(LB.base), LY && 'ICA Yumbo: ' + LY.nits.size + ' clientes, ' + (LY.base ? 'base ' + fm(LY.base) : 'sin base (todo el valor)'), LR && 'RTE IVA: ' + LR.nits.size + ' clientes, base ' + fm(LR.base)].filter(Boolean).join(' · ');
+  box.innerHTML = '<div style="font-size:12px;color:#64748b;margin-bottom:8px">Archivo <b>' + esc(IMP.nombre) + '</b> · ' + rows.length + ' facturas de clientes de los listados · ' + esc(listas) + '</div>'
+    + (IMP.avisos.length ? '<div class="err">' + IMP.avisos.map(esc).join('<br>') + '</div>' : '') + (IMP.errCiu ? '<div class="err">No pude leer las ciudades de las sucursales (' + esc(IMP.errCiu) + '): los clientes que están en ICA Bogotá y Yumbo quedan como «Definir zona».</div>' : '')
+    + '<div class="kpis" style="margin-bottom:10px">' + kp('Falta ICA Bogotá', fm(sum(faltaB)), faltaB.length + ' facturas', faltaB.length ? '#b91c1c' : '#15803d') + kp('Falta ICA Yumbo', fm(sum(faltaY)), faltaY.length + ' facturas', faltaY.length ? '#b91c1c' : '#15803d') + kp('Falta RTE IVA', fm(faltaR.reduce((s, r) => s + r.rtPend, 0)), faltaR.length + ' facturas', faltaR.length ? '#b91c1c' : '#15803d')
+    + kp('Definir zona ICA', nZona, 'clientes en Bogotá y Yumbo sin ciudad de sucursal', nZona ? '#b45309' : '#64748b') + kp('ICA duplicado', nDup, 'descontado 2 veces', nDup ? '#b45309' : '#64748b') + kp('No evaluables', nSin + nNo, nSin + ' sin bruto · ' + nNo + ' saldo no cuadra', '#64748b') + '</div>'
+    + '<div class="bar"><b style="font-size:12px">Para el plano AR (cada Excel va a «Retenciones» de arriba):</b><button class="btn" onclick="impExcel(\'icaB\')">⬇ ICA Bogotá faltante</button><button class="btn" onclick="impExcel(\'icaY\')">⬇ ICA Yumbo faltante</button><button class="btn" onclick="impExcel(\'rt\')">⬇ RTE IVA faltante</button></div>'
+    + xgBar('imp') + '<div class="tw" id="xg_imp" style="max-height:62vh;overflow:auto"></div>'
+    + '<div style="font-size:11px;color:#64748b;margin-top:6px">Cómo se calcula: IVA = 19 % del valor bruto (Siesa); RTE IVA = ' + P.rt + ' % del IVA; ICA Bogotá = ' + P.icaB + ' ‰ y ICA Yumbo = ' + P.icaY + ' ‰ del bruto. RTE IVA e ICA Bogotá solo se exigen si el bruto llega a la base de su listado (ICA Yumbo, sobre todo el valor). Una retención se considera contabilizada cuando el saldo de la factura es bruto + IVA menos esa retención (con tolerancia de unos pesos).</div>';
+  xgInit('imp', [
+    { k: 'cli', t: 'Cliente', wrap: 1, v: r => r.cli }, { k: 'nit', t: 'NIT', v: r => r.nit }, { k: 'num', t: 'Factura', v: r => r.num }, { k: 'suc', t: 'Suc.', v: r => r.suc },
+    { k: 'zona', t: 'Zona ICA', v: r => r.zona + (r.ciudad ? ' (' + r.ciudad + ')' : '') }, { k: 'fecha', t: 'Fecha', date: 1, v: r => r.fecha, h: r => r.fecha ? r.fecha.split('-').reverse().join('/') : '' },
+    { k: 'bruto', t: 'Valor bruto', num: 1, sum: 1, v: r => r.bruto == null ? 0 : Math.round(r.bruto), h: r => r.bruto == null ? '–' : fm(r.bruto) }, { k: 'saldo', t: 'Saldo cartera', num: 1, sum: 1, v: r => r.saldo, h: r => fm(r.saldo) },
+    { k: 'obs', t: 'Ya contabilizado', v: r => r.obs },
+    { k: 'rtEsp', t: 'RTE IVA que aplica', num: 1, sum: 1, v: r => r.rtEsp, h: r => r.rtEsp ? fm(r.rtEsp) : '' }, { k: 'rtPend', t: 'RTE IVA por contabilizar', num: 1, sum: 1, v: r => r.rtPend, h: r => r.rtPend ? '<b style="color:#b91c1c">' + fm(r.rtPend) + '</b>' : '' },
+    { k: 'icaEsp', t: 'ICA que aplica', num: 1, sum: 1, v: r => r.icaEsp, h: r => r.icaEsp ? fm(r.icaEsp) : '' }, { k: 'icaPend', t: 'ICA por contabilizar', num: 1, sum: 1, v: r => r.icaPend, h: r => r.icaPend ? '<b style="color:#b91c1c">' + fm(r.icaPend) + '</b>' : '' },
+    { k: 'est', t: 'Estado', wrap: 1, v: r => r.est, h: r => (r.est === 'OK' || /^OK/.test(r.est) ? '<span style="color:#15803d">✅ ' : /^(Sin valor|Saldo no|No eval)/.test(r.est) ? '<span style="color:#64748b">⚪ ' : '<span style="color:#b91c1c;font-weight:700">⚠️ ') + esc(r.est) + '</span>' },
+    { k: 'listas', t: 'Listados', v: r => r.listas }, { k: 'nota', t: 'Nota', wrap: 1, v: r => r.nota }
+  ], { rows, limit: 1500, nombre: 'Impuestos_faltantes_' + IMP.nombre.replace(/\.[^.]+$/, '') });
+  if (!XG.imp.f.est && !XG.imp.sort) XG.imp.sort = { k: 'est', dir: 1 };
+  xgPaint('imp');
+}
+// Excel listo para cargar en «Retenciones (ICA / RTE IVA) · plano AR»: Numero, VALOR BRUTO e IVA
+function impExcel(tipo) {
+  if (typeof XLSX === 'undefined') { alert('No cargó la librería de Excel.'); return; }
+  const f = { icaB: r => r.icaPend > 0 && /Falta ICA Bogot/.test(r.est), icaY: r => r.icaPend > 0 && /Falta ICA Yumbo/.test(r.est), rt: r => r.rtPend > 0 }[tipo], L = IMP.rows.filter(f);
+  if (!L.length) { alert('No hay facturas con ese impuesto por contabilizar.'); return; }
+  const val = r => tipo === 'rt' ? r.rtPend : r.icaPend, nm = { icaB: 'ICA_Bogota', icaY: 'ICA_Yumbo', rt: 'RTE_IVA' }[tipo];
+  const ws = XLSX.utils.json_to_sheet(L.map(r => ({ 'Numero': r.num, 'Cliente': r.cli, 'NIT': r.nit, 'Sucursal': r.suc, 'Fecha': r.fecha, 'VALOR BRUTO': Math.round(r.bruto), 'IVA': r.iva, 'Saldo cartera': r.saldo, 'Valor a contabilizar': val(r) })));
+  ws['!cols'] = [12, 38, 12, 8, 11, 14, 12, 14, 16].map(w => ({ wch: w })); const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, nm);
+  XLSX.writeFile(wb, 'Falta_' + nm + '_' + (D.hoy || new Date().toISOString().slice(0, 10)) + '.xlsx');
+}
+
 function xgInit(id, cols, opt) { const g = XG[id] || (XG[id] = { sort: null, f: {}, hide: new Set(), rows: [], limit: 600 }); g.cols = cols; Object.assign(g, opt || {}); return g; }
 const xgV = (c, r) => { const v = c.v(r); return v == null ? '' : v; };
 function xgView(id) {
