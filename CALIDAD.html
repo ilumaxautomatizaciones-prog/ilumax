@@ -7681,15 +7681,17 @@ function artepasosComentar(ocId, ix, n, ev){
   const it = (REABAST.ocItems[ocId]||[])[ix]; if(!it) return;
   const p = ARTEPASOS_DEF.find(x=>x.n===n), E = reabastEsc, lista = ((artepasosDe(ocId,it)._c||{})[n]||[]);
   document.getElementById('mo-det-t').textContent = '💬 Paso '+n+': '+p.t+' · ref '+(it.referencia||'');
-  document.getElementById('mo-det-b').innerHTML = (lista.length ? lista.map(c=>`<div style="border:1px solid var(--b2);border-radius:8px;padding:6px 9px;margin-bottom:6px;background:var(--s1);"><div class="arte-mu" style="font-size:10px;font-weight:700;">${E(c.q||'')} · ${new Date(c.t).toLocaleString('es-CO',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</div><div style="font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;">${E(c.x||'')}</div></div>`).join('') : '<div class="arte-mu" style="margin-bottom:8px;">Aún no hay comentarios en este paso.</div>')
-    + '<textarea id="ap-com-t" class="inp" rows="3" placeholder="Escribe un comentario…" style="width:100%;"></textarea>';
+  document.getElementById('mo-det-b').innerHTML = (lista.length ? lista.map(c=>`<div style="border:1px solid var(--b2);border-radius:8px;padding:6px 9px;margin-bottom:6px;background:var(--s1);"><div class="arte-mu" style="font-size:10px;font-weight:700;">${E(c.q||'')} · ${new Date(c.t).toLocaleString('es-CO',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}${c.e?' · editado':''}${c.g?' · a todas las refs':''}</div><div style="font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;">${E(c.x||'')}</div>${artepasosMio(c)?`<div style="margin-top:4px;display:flex;gap:6px;"><button class="btn btn-g btn-xs" style="font-size:10.5px;" onclick="artepasosComEditar('${ocId}',${ix},${n},'${E(c.t)}',-1)">✏️ Editar</button><button class="btn btn-g btn-xs" style="font-size:10.5px;" onclick="artepasosComBorrar('${ocId}',${ix},${n},'${E(c.t)}',-1)">🗑 Borrar</button></div>`:''}</div>`).join('') : '<div class="arte-mu" style="margin-bottom:8px;">Aún no hay comentarios en este paso.</div>')
+    + '<textarea id="ap-com-t" class="inp" rows="3" placeholder="Escribe un comentario…" style="width:100%;"></textarea>'
+    + ((REABAST.ocItems[ocId]||[]).length>1 ? `<label style="display:flex;gap:6px;align-items:center;margin-top:6px;font-size:12px;font-weight:700;cursor:pointer;"><input type="checkbox" id="ap-com-todas" style="width:16px;height:16px;"> Aplicar este comentario a las ${(REABAST.ocItems[ocId]||[]).length} referencias de la orden (paso ${n})</label>` : '');
   document.getElementById('mo-det-f').innerHTML = `<button class="btn btn-g" onclick="closeMo('mo-det')">Cerrar</button><button class="btn btn-p" onclick="artepasosComentarGuardar('${ocId}',${ix},${n})">Guardar comentario</button>`;
   openMo('mo-det');
 }
 async function artepasosComentarGuardar(ocId, ix, n){
   const it = (REABAST.ocItems[ocId]||[])[ix]; const ta = document.getElementById('ap-com-t'); const x = ta ? ta.value.trim() : ''; if(!it || !x) return;
-  const k = refchkKey(it), q = (CU && CU.nombre) || '', t = new Date().toISOString();
-  const aplicar = d => { d[ocId] = d[ocId]||{}; d[ocId][k] = d[ocId][k]||{}; const c = d[ocId][k]._c = d[ocId][k]._c||{}; (c[n] = c[n]||[]).push({t, q, x}); };
+  const k = refchkKey(it), q = (CU && CU.nombre) || '', u = (CU && CU.email) || '', t = new Date().toISOString(), tc = document.getElementById('ap-com-todas'), todas = !!(tc && tc.checked), g = todas ? 'g'+Date.now() : '';
+  if(todas && !confirm('Se agregará este comentario a las '+(REABAST.ocItems[ocId]||[]).length+' referencias de la orden '+ocId+' (paso '+n+'). ¿Continuar?')) return;
+  const aplicar = d => { (todas ? (REABAST.ocItems[ocId]||[]).map(refchkKey) : [k]).forEach(kk=>{ d[ocId] = d[ocId]||{}; d[ocId][kk] = d[ocId][kk]||{}; const c = d[ocId][kk]._c = d[ocId][kk]._c||{}; (c[n] = c[n]||[]).push(todas ? {t, q, u, x, g} : {t, q, u, x}); }); };
   aplicar(ARTEPASOS.datos);
   try{
     let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_arte_pasos'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
@@ -7697,6 +7699,39 @@ async function artepasosComentarGuardar(ocId, ix, n){
     await sb.upsert('configuracion', {clave:'oc_arte_pasos', valor:JSON.stringify(remoto), tipo:'json'}, 'clave');
   }catch(e){ if(typeof toast==='function') toast('No se pudo guardar el comentario: '+e.message,'er'); return; }
   artepasosComentar(ocId, ix, n); reabastPintar();
+}
+// ── Editar / borrar comentarios: solo quien lo escribió (por correo; los antiguos, por nombre). Si se escribió «a todas las referencias» se puede cambiar o borrar en todas ──
+function artepasosMio(c){ try{ if(c.u) return c.u===((CU&&CU.email)||''); return !!c.q && c.q===((CU&&CU.nombre)||''); }catch(e){ return false; } }
+async function artepasosGuardarDatos(aplicar){
+  aplicar(ARTEPASOS.datos);
+  try{
+    let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_arte_pasos'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
+    aplicar(remoto); ARTEPASOS.datos = remoto;
+    await sb.upsert('configuracion', {clave:'oc_arte_pasos', valor:JSON.stringify(remoto), tipo:'json'}, 'clave'); return true;
+  }catch(e){ if(typeof toast==='function') toast('No se pudo guardar: '+e.message,'er'); return false; }
+}
+function artepasosComBuscar(ocId, ix, n, t){ const it = (REABAST.ocItems[ocId]||[])[ix]; if(!it) return null; return ((artepasosDe(ocId,it)._c||{})[n]||[]).find(c=>c.t===t) || null; }
+function artepasosComVolver(ocId, ix, n, panelN){ if(panelN>=0) artepasosComPanel(ocId, panelN); else artepasosComentar(ocId, ix, n); reabastPintar(); }
+function artepasosComEditar(ocId, ix, n, t, panelN){
+  const c = artepasosComBuscar(ocId, ix, n, t); if(!c || !artepasosMio(c)){ if(typeof toast==='function') toast('Solo quien escribió el comentario puede editarlo','er'); return; }
+  const E = reabastEsc, it = REABAST.ocItems[ocId][ix];
+  document.getElementById('mo-det-t').textContent = '✏️ Editar comentario · ref '+(it.referencia||'')+' · paso '+n;
+  document.getElementById('mo-det-b').innerHTML = `<textarea id="ap-com-e" class="inp" rows="4" style="width:100%;">${E(c.x||'')}</textarea>` + (c.g ? `<label style="display:flex;gap:6px;align-items:center;margin-top:6px;font-size:12px;font-weight:700;cursor:pointer;"><input type="checkbox" id="ap-com-etodas" checked style="width:16px;height:16px;"> Cambiarlo también en las demás referencias de la orden donde lo puse</label>` : '');
+  document.getElementById('mo-det-f').innerHTML = `<button class="btn btn-g" onclick="artepasosComVolver('${ocId}',${ix},${n},${panelN})">Cancelar</button><button class="btn btn-p" onclick="artepasosComEditarGuardar('${ocId}',${ix},${n},'${E(t)}',${panelN})">Guardar cambio</button>`;
+  openMo('mo-det');
+}
+async function artepasosComEditarGuardar(ocId, ix, n, t, panelN){
+  const c = artepasosComBuscar(ocId, ix, n, t), ta = document.getElementById('ap-com-e'), x = ta ? ta.value.trim() : ''; if(!c || !artepasosMio(c) || !x) return;
+  const gt = document.getElementById('ap-com-etodas'), g = gt && gt.checked ? c.g : '', k = refchkKey(REABAST.ocItems[ocId][ix]), ahora = new Date().toISOString();
+  const aplicar = d => { const o = d[ocId]; if(!o) return; (REABAST.ocItems[ocId]||[]).forEach(it=>{ const kk = refchkKey(it), arr = ((o[kk]||{})._c||{})[n]||[]; arr.forEach(y=>{ if(!artepasosMio(y)) return; if((kk===k && y.t===t) || (g && y.g===g)){ y.x = x; y.e = ahora; } }); }); };
+  if(await artepasosGuardarDatos(aplicar)) artepasosComVolver(ocId, ix, n, panelN);
+}
+async function artepasosComBorrar(ocId, ix, n, t, panelN){
+  const c = artepasosComBuscar(ocId, ix, n, t); if(!c || !artepasosMio(c)){ if(typeof toast==='function') toast('Solo quien escribió el comentario puede borrarlo','er'); return; }
+  if(!confirm('¿Borrar este comentario?')) return;
+  const g = c.g && confirm('Este comentario se puso en varias referencias de la orden.\n\nAceptar = borrarlo también en las demás referencias.\nCancelar = borrarlo solo en esta.') ? c.g : '', k = refchkKey(REABAST.ocItems[ocId][ix]);
+  const aplicar = d => { const o = d[ocId]; if(!o) return; (REABAST.ocItems[ocId]||[]).forEach(it=>{ const kk = refchkKey(it), cc = (o[kk]||{})._c; if(!cc || !cc[n]) return; cc[n] = cc[n].filter(y=>!(artepasosMio(y) && ((kk===k && y.t===t) || (g && y.g===g)))); }); };
+  if(await artepasosGuardarDatos(aplicar)) artepasosComVolver(ocId, ix, n, panelN);
 }
 // ── Panel de comentarios del arte de una OC: lista todos (o los de un paso) con ref + comentario y casilla «Revisado» (se guarda en el comentario: r={t,q}) ──
 function artepasosComRows(ocId, n){
@@ -7713,12 +7748,12 @@ function artepasosComPanel(ocId, n, ev){
   document.getElementById('mo-det-b').innerHTML = `<div style="font-size:12px;margin-bottom:8px;"><b>${rows.length}</b> novedad${rows.length===1?'':'s'} · <b style="color:${pend?'#b45309':'#15803d'};">${pend?pend+' por revisar':'todos revisados ✓'}</b></div>`
     + (rows.length ? rows.map(r=>`<div style="border:1.5px solid ${r.x.r?'#86efac':'#f59e0b'};background:${r.x.r?'#f0fdf4':'#fffbeb'};${r.x.r?'box-shadow:inset 0 -3px 0 #2563eb;':''}border-radius:8px;padding:7px 10px;margin-bottom:7px;white-space:normal;">
       <div style="font-size:12px;font-weight:800;">Ref ${E(r.it.referencia||'')} <span class="arte-mu" style="font-weight:600;">· paso ${r.p.n}: ${E(r.p.t)}</span></div>
-      <div class="arte-mu" style="font-size:10px;margin:2px 0;">${E(r.x.q||'')} · ${fh(r.x.t)}</div>
+      <div class="arte-mu" style="font-size:10px;margin:2px 0;">${E(r.x.q||'')} · ${fh(r.x.t)}${r.x.e?' · editado':''}${r.x.g?' · a todas las refs':''}</div>
       <div style="font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;">${E(r.x.x||'')}</div>
       <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap;">
         <label style="font-size:11.5px;font-weight:700;cursor:pointer;display:flex;gap:5px;align-items:center;"><input type="checkbox" ${r.x.r?'checked':''} style="width:16px;height:16px;accent-color:#16a34a;" onchange="artepasosRevisar('${ocId}',${r.ix},${r.p.n},'${E(r.x.t)}',this.checked,${n||0})"> Revisado</label>
         ${r.x.r?`<span class="arte-mu" style="font-size:10px;">por ${E(r.x.r.q||'')} · ${fh(r.x.r.t)}</span>`:''}
-        <button class="btn btn-g btn-xs" style="margin-left:auto;font-size:10.5px;" onclick="artepasosComentar('${ocId}',${r.ix},${r.p.n},event)">💬 Comentar</button></div></div>`).join('') : '<div class="arte-mu">No hay comentarios.</div>');
+        <button class="btn btn-g btn-xs" style="margin-left:auto;font-size:10.5px;" onclick="artepasosComentar('${ocId}',${r.ix},${r.p.n},event)">💬 Comentar</button>${artepasosMio(r.x)?`<button class="btn btn-g btn-xs" style="font-size:10.5px;" onclick="artepasosComEditar('${ocId}',${r.ix},${r.p.n},'${E(r.x.t)}',${n||0})">✏️ Editar</button><button class="btn btn-g btn-xs" style="font-size:10.5px;" onclick="artepasosComBorrar('${ocId}',${r.ix},${r.p.n},'${E(r.x.t)}',${n||0})">🗑 Borrar</button>`:''}</div></div>`).join('') : '<div class="arte-mu">No hay comentarios.</div>');
   document.getElementById('mo-det-f').innerHTML = `<button class="btn btn-g" onclick="closeMo('mo-det')">Cerrar</button>${pend?`<button class="btn btn-gr" onclick="artepasosRevisar('${ocId}',-1,0,'',true,${n||0})">✔ Marcar todos como revisados (${pend})</button>`:''}`;
   openMo('mo-det');
 }
