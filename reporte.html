@@ -427,7 +427,7 @@ function pintarMix() {
 }
 // ───────── Margen por canal y ejecutivo (estimado) ─────────
 const API_MAR = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/reporte-ventas-margen';
-const MAR = { d: null, mes: '', ab: {} };
+const MAR = { d: null, mes: '', ab: {}, det: null, detCan: '', detCarga: false };
 async function cargarMar(mes) {
   const el = document.getElementById('mar'); el.innerHTML = '<div class="err">Cargando margen…</div>';
   try {
@@ -436,20 +436,64 @@ async function cargarMar(mes) {
     MAR.d = d; MAR.mes = d.mes; pintarMar();
   } catch (e) { el.innerHTML = '<div class="err"><b>No se pudo cargar el margen.</b><br>' + esc(e.message) + '</div>'; }
 }
-function setMar(k, v) { if (k === 'mes') { MAR.d = null; MAR.mes = v; cargarMar(v); return; } MAR.ab[v] = !MAR.ab[v]; pintarMar(); }
+function setMar(k, v) { if (k === 'mes') { MAR.d = null; MAR.det = null; MAR.detCan = ''; MAR.mes = v; cargarMar(v); return; } MAR.ab[v] = !MAR.ab[v]; pintarMar(); }
+async function verMarDet(can) {
+  if (MAR.detCan === can && MAR.det) { MAR.det = null; MAR.detCan = ''; pintarMar(); return; }
+  MAR.detCan = can; MAR.det = null; MAR.detCarga = true; pintarMar();
+  try {
+    const r = await fetch(API_MAR + '?k=' + encodeURIComponent(token()) + '&mes=' + MAR.mes + '&det=' + encodeURIComponent(can), { cache: 'no-store' }), d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || 'Error');
+    MAR.det = d;
+  } catch (e) { MAR.det = { error: e.message }; }
+  MAR.detCarga = false; pintarMar();
+}
+// Agrupa las líneas por referencia: cantidad, venta, costo unitario usado, costo total y margen
+function marPorRef(L) {
+  const m = {};
+  L.forEach(x => { const a = m[x[4]] || (m[x[4]] = { ref: x[4], des: x[5], cant: 0, venta: 0, costo: 0, vcc: 0, cu: x[8] }); a.cant += x[6]; a.venta += x[7]; if (x[8] != null) { a.costo += x[6] * x[8]; a.vcc += x[7]; } });
+  return Object.values(m).sort((a, b) => b.venta - a.venta);
+}
+async function marExcel() {
+  const D = MAR.det; if (!D || !D.lineas) return;
+  try {
+    await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+    const wb = new ExcelJS.Workbook(), NUM = '#,##0.00', hd = ws => { ws.getRow(1).font = { bold: true }; ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } }; ws.views = [{ state: 'frozen', ySplit: 1 }]; };
+    const wl = wb.addWorksheet('Líneas (venta y costo)'); wl.addRow(['Fecha', 'Documento', 'Cliente', 'Ejecutivo', 'Referencia', 'Descripción', 'Cantidad', 'Venta (sin IVA)', 'Costo unitario usado', 'Costo total', 'Utilidad', 'Margen %']); hd(wl);
+    D.lineas.forEach((x, i) => { const r = i + 2; wl.addRow([x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[8] == null ? null : { formula: 'G' + r + '*I' + r }, x[8] == null ? null : { formula: 'H' + r + '-J' + r }, x[8] == null ? null : { formula: 'IF(H' + r + '=0,0,K' + r + '/H' + r + ')' }]); });
+    const n = D.lineas.length + 1; ['G', 'H', 'I', 'J', 'K'].forEach(c => { wl.getColumn(c).numFmt = NUM; }); wl.getColumn('L').numFmt = '0.00%';
+    [12, 12, 34, 30, 12, 38, 12, 16, 16, 16, 16, 10].forEach((w, i) => { wl.getColumn(i + 1).width = w; });
+    const tr = wl.addRow(['TOTAL', '', '', '', '', '', { formula: 'SUM(G2:G' + n + ')' }, { formula: 'SUM(H2:H' + n + ')' }, '', { formula: 'SUM(J2:J' + n + ')' }, { formula: 'SUM(K2:K' + n + ')' }, { formula: 'IFERROR(SUMIFS(K2:K' + n + ',J2:J' + n + ',">0")/SUMIFS(H2:H' + n + ',J2:J' + n + ',">0"),0)' }]); tr.font = { bold: true };
+    const wr = wb.addWorksheet('Por referencia'); wr.addRow(['Referencia', 'Descripción', 'Cantidad', 'Venta (sin IVA)', 'Costo unitario usado', 'Costo total', 'Utilidad', 'Margen %']); hd(wr);
+    marPorRef(D.lineas).forEach((a, i) => { const r = i + 2, f = "'Líneas (venta y costo)'!"; wr.addRow([a.ref, a.des, { formula: 'SUMIFS(' + f + 'G:G,' + f + 'E:E,A' + r + ')' }, { formula: 'SUMIFS(' + f + 'H:H,' + f + 'E:E,A' + r + ')' }, a.cu, { formula: 'SUMIFS(' + f + 'J:J,' + f + 'E:E,A' + r + ')' }, { formula: 'D' + r + '-F' + r }, { formula: 'IF(D' + r + '=0,0,G' + r + '/D' + r + ')' }]); });
+    ['C', 'D', 'E', 'F', 'G'].forEach(c => { wr.getColumn(c).numFmt = NUM; }); wr.getColumn('H').numFmt = '0.00%'; [12, 40, 12, 16, 16, 16, 16, 10].forEach((w, i) => { wr.getColumn(i + 1).width = w; });
+    const wn = wb.addWorksheet('Cómo se calcula'); [['Margen estimado — ' + D.nombre + ' — ' + mesLbl(D.mes)], [''], ['Venta: valor sin IVA de cada línea facturada en Siesa (ventas_lineas_siesa). No incluye notas crédito.'], ['Costo unitario: costo promedio actual de la referencia en el inventario, ponderado por existencia entre bodegas.'], ['Costo total = Cantidad × Costo unitario. Utilidad = Venta − Costo. Margen % = Utilidad ÷ Venta.'], ['Es una estimación: el costo es el de hoy, no el de la fecha de cada factura. Líneas sin costo en el inventario no suman al costo ni al margen.'], ['Las ventas de Juan Sebastián López se muestran a nombre de Johanna Cubillos.']].forEach(r => wn.addRow(r)); wn.getColumn(1).width = 130; wn.getRow(1).font = { bold: true, size: 13 };
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'Margen_' + D.nombre.replace(/\s+/g, '_') + '_' + D.mes + '.xlsx'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  } catch (e) { alert('No se pudo generar el Excel: ' + e.message); }
+}
 function pintarMar() {
   const el = document.getElementById('mar'), d = MAR.d; if (!d) return;
   const pc = x => x == null ? '—' : x.toFixed(2).replace('.', ',') + ' %', hoy = new Date(), meses = [];
   for (let i = 0; i < 12; i++) { const x = new Date(hoy.getFullYear(), hoy.getMonth() - i, 1); meses.push(x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0')); }
   if (!meses.includes(d.mes)) meses.push(d.mes);
   const col = m => m == null ? '' : m >= 50 ? 'up' : m < 35 ? 'dn' : '';
-  const fila = (n, x, sub, ab, id) => '<tr' + (sub ? ' style="background:#f8fafc"' : ' style="cursor:pointer" onclick="setMar(\'ab\',this.dataset.c)" data-c="' + esc(id) + '"') + '><td style="font-weight:' + (sub ? 500 : 700) + ';padding-left:' + (sub ? 28 : 10) + 'px">' + (sub ? '' : (ab ? '▾ ' : '▸ ')) + esc(n) + '</td><td>' + $(x.venta) + '</td><td>' + $(x.costo) + '</td><td>' + $(x.utilidad) + '</td><td class="' + col(x.margen) + '" style="font-weight:800">' + pc(x.margen) + '</td></tr>';
+  const fila = (n, x, sub, ab, id) => '<tr' + (sub ? ' style="background:#f8fafc"' : ' style="cursor:pointer" onclick="setMar(\'ab\',this.dataset.c)" data-c="' + esc(id) + '"') + '><td style="font-weight:' + (sub ? 500 : 700) + ';padding-left:' + (sub ? 28 : 10) + 'px">' + (sub ? '' : (ab ? '▾ ' : '▸ ')) + esc(n) + '</td><td>' + $(x.venta) + '</td><td>' + $(x.costo) + '</td><td>' + $(x.utilidad) + '</td><td class="' + col(x.margen) + '" style="font-weight:800">' + pc(x.margen) + '</td><td>' + (sub ? '' : '<button class="btn" style="padding:3px 9px;font-size:11px' + (MAR.detCan === id ? '' : ';background:#e2e8f0') + '" onclick="event.stopPropagation();verMarDet(this.dataset.c)" data-c="' + esc(id) + '">' + (MAR.detCan === id ? 'Ocultar' : '🔎 Detalle') + '</button>') + '</td></tr>';
   let h = '<div class="bar"><b>Mes:</b> <select onchange="setMar(\'mes\',this.value)" style="padding:4px 8px;border-radius:8px;border:1px solid #cbd5e1">' + meses.map(m => '<option value="' + m + '"' + (m === d.mes ? ' selected' : '') + '>' + mesLbl(m) + '</option>').join('') + '</select></div>';
   h += '<div class="kpis"><div class="kpi"><div class="l">Margen total</div><div class="v">' + pc(d.total.margen) + '</div><div class="s">' + mesLbl(d.mes) + '</div></div><div class="kpi"><div class="l">Venta (líneas facturadas)</div><div class="v">' + $(d.total.venta) + '</div></div><div class="kpi"><div class="l">Utilidad estimada</div><div class="v">' + $(d.total.utilidad) + '</div></div></div>';
-  h += '<div class="card"><h2>💹 Margen por canal — ' + mesLbl(d.mes) + '</h2><div class="hint">👆 Toca un canal para ver su margen por ejecutivo</div><div class="tw"><table><thead><tr><th>Canal / Ejecutivo</th><th>Venta</th><th>Costo</th><th>Utilidad</th><th>Margen</th></tr></thead><tbody>'
+  h += '<div class="card"><h2>💹 Margen por canal — ' + mesLbl(d.mes) + '</h2><div class="hint">👆 Toca un canal para ver su margen por ejecutivo</div><div class="tw"><table><thead><tr><th>Canal / Ejecutivo</th><th>Venta</th><th>Costo</th><th>Utilidad</th><th>Margen</th><th></th></tr></thead><tbody>'
     + d.canales.map(c => fila(c.nombre, c, false, !!MAR.ab[c.canal], c.canal) + (MAR.ab[c.canal] ? c.ejecutivos.map(e => fila(e.nombre, e, true)).join('') : '')).join('')
-    + '<tr class="tot"><td>TOTAL</td><td>' + $(d.total.venta) + '</td><td>' + $(d.total.costo) + '</td><td>' + $(d.total.utilidad) + '</td><td>' + pc(d.total.margen) + '</td></tr></tbody></table></div>'
+    + '<tr class="tot"><td>TOTAL</td><td>' + $(d.total.venta) + '</td><td>' + $(d.total.costo) + '</td><td>' + $(d.total.utilidad) + '</td><td>' + pc(d.total.margen) + '</td><td></td></tr></tbody></table></div>'
     + '<div style="padding:8px 14px;font-size:11px;color:#64748b">Margen = 1 − costo ÷ venta. <b>Es una estimación:</b> usa el costo promedio actual del inventario de cada referencia contra la venta de las líneas facturadas (sin IVA y sin notas crédito), no el costo de la fecha de cada factura.' + (d.total.sinCosto > 0 ? ' Referencias sin costo en inventario (' + $(d.total.sinCosto) + ') no entran al margen.' : '') + '</div></div>';
+  if (MAR.detCan) {
+    const D = MAR.det, nm = (d.canales.find(c => c.canal === MAR.detCan) || {}).nombre || MAR.detCan;
+    if (MAR.detCarga || !D) h += '<div class="card"><h2>🔎 Detalle de ' + esc(nm) + '</h2><div class="err">Cargando líneas…</div></div>';
+    else if (D.error) h += '<div class="card"><h2>🔎 Detalle de ' + esc(nm) + '</h2><div class="err">' + esc(D.error) + '</div></div>';
+    else {
+      const R = marPorRef(D.lineas), tv = R.reduce((a, x) => a + x.venta, 0), tc = R.reduce((a, x) => a + x.costo, 0), tvc = R.reduce((a, x) => a + x.vcc, 0), docs = new Set(D.lineas.map(x => x[1])).size;
+      h += '<div class="card"><h2>🔎 Detalle de ' + esc(nm) + ' — ' + mesLbl(D.mes) + '</h2><div style="padding:8px 14px;font-size:12px;color:#475569">' + D.lineas.length.toLocaleString('es-CO') + ' líneas · ' + docs + ' facturas · ' + R.length + ' referencias. <button class="btn" style="margin-left:8px" onclick="marExcel()">⬇️ Excel con todas las líneas</button></div><div class="tw"><table><thead><tr><th>Ref.</th><th>Descripción</th><th>Cantidad</th><th>Venta</th><th>Costo unit. usado</th><th>Costo total</th><th>Margen</th></tr></thead><tbody>'
+        + R.slice(0, 300).map(a => '<tr><td style="font-weight:600">' + esc(a.ref) + '</td><td style="text-align:left">' + esc(a.des) + '</td><td>' + Math.round(a.cant).toLocaleString('es-CO') + '</td><td>' + $(a.venta) + '</td><td>' + (a.cu == null ? '<span class="dn">sin costo</span>' : '$ ' + a.cu.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + '</td><td>' + $(a.costo) + '</td><td class="' + col(a.vcc > 0 ? (1 - a.costo / a.vcc) * 100 : null) + '">' + (a.vcc > 0 ? pc((1 - a.costo / a.vcc) * 100) : '—') + '</td></tr>').join('')
+        + '<tr class="tot"><td>TOTAL</td><td></td><td>' + Math.round(R.reduce((a, x) => a + x.cant, 0)).toLocaleString('es-CO') + '</td><td>' + $(tv) + '</td><td></td><td>' + $(tc) + '</td><td>' + pc(tvc > 0 ? (1 - tc / tvc) * 100 : null) + '</td></tr></tbody></table></div><div style="padding:8px 14px;font-size:11px;color:#64748b">Venta = suma de las líneas facturadas (sin IVA). Costo total = cantidad × costo unitario usado. ' + (R.length > 300 ? 'Se muestran las 300 referencias de mayor venta; el Excel trae todo. ' : '') + 'En el Excel cada línea trae fecha, factura, cliente y ejecutivo, con el costo y el margen como fórmulas para poder revisarlas.</div></div>';
+    }
+  }
   el.innerHTML = h;
 }
 // ───────── Semana (día por día) ─────────
