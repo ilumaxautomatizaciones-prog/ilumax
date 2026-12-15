@@ -2159,6 +2159,7 @@ function impObs(S, gross, rt, icaB, icaY, tol) {
 }
 function impCalc() {
   const P = impP(), box = $('impRes'); if (!box || !IMP.inv.length) return; const idx = {}; D.docsL.forEach(d => { (idx[d.tipo + '-' + d.consec] = idx[d.tipo + '-' + d.consec] || []).push(d); });
+  if (!IMP.sinBase) { IMP.sinBase = new Set(); IMP.inv.forEach(v => { const d0 = (idx[v.key] || [])[0]; if (/SODIMAC/.test(impNorm((d0 && d0.cli) || v.rs))) IMP.sinBase.add(v.nit); }); }   // Sodimac: el ICA Bogotá se hace sobre todo valor (sin base)
   const LB = IMP.LB, LY = IMP.LY, LR = IMP.LR, rows = [];
   IMP.inv.forEach(v => {
     const inB = !!(LB && LB.nits.has(v.nit)), inY = !!(LY && LY.nits.has(v.nit)), inR = !!(LR && LR.nits.has(v.nit)); if (!inB && !inY && !inR) return;
@@ -2170,7 +2171,7 @@ function impCalc() {
     r.iva = iva; r.v = { rt, icaB, icaY }; r.d = ds[0] || null;
     let zona = null; if (inB && inY) { const c = IMP.ciu[v.nit + '|' + v.suc]; r.ciudad = c || ''; zona = /YUMBO/.test(impNorm(c)) ? 'Y' : /BOGOT/.test(impNorm(c)) ? 'B' : c ? 'X' : '?'; } else if (inB) zona = 'B'; else if (inY) zona = 'Y';
     r.zona = zona === 'B' ? 'Bogotá' : zona === 'Y' ? 'Yumbo' : zona === 'X' ? 'Otra ciudad' : zona === '?' ? 'Sin ciudad' : '';
-    const baseOk = zona === 'B' ? B >= LB.base : zona === 'Y' ? B >= LY.base : false, expICA = (zona === 'B' || zona === 'Y') && baseOk ? zona : null, expRT = inR && B >= LR.base;
+    const sinB = IMP.sinBase.has(v.nit), baseOk = zona === 'B' ? (sinB || B >= LB.base) : zona === 'Y' ? (sinB || B >= LY.base) : false, expICA = (zona === 'B' || zona === 'Y') && baseOk ? zona : null, expRT = inR && B >= LR.base;
     r.rtEsp = expRT ? rt : 0; r.icaEsp = expICA === 'B' ? icaB : expICA === 'Y' ? icaY : 0;
     const o = impObs(v.saldo, gross, rt, icaB, icaY, tol);
     if (!o) { r.est = 'Saldo no cuadra'; r.nota = 'El saldo no coincide con bruto + IVA menos las retenciones (¿abono parcial u otro ajuste?). Revisar a mano'; rows.push(r); return; }
@@ -2178,7 +2179,8 @@ function impCalc() {
     const pr = [];
     if (expRT && !o.rt) { r.rtPend = rt; pr.push('Falta RTE IVA'); }
     if (expICA && o.n === 0) { r.icaPend = expICA === 'B' ? icaB : icaY; pr.push('Falta ICA ' + (expICA === 'B' ? 'Bogotá' : 'Yumbo')); }
-    if (zona === '?' && o.n === 0 && B >= Math.min(LB.base, LY.base)) pr.push('Definir zona del ICA');
+    if (sinB && (zona === 'B' || zona === 'Y')) r.nota = (r.nota ? r.nota + ' · ' : '') + 'Cliente sin base: el ICA se hace sobre todo valor';
+    if (zona === '?' && o.n === 0 && (sinB || B >= Math.min(LB.base, LY.base))) pr.push('Definir zona del ICA');
     if (o.n > 1) pr.push('ICA duplicado');
     if (o.n === 1 && expICA && o.z !== expICA) pr.push('ICA con tarifa de otra zona');
     r.est = pr.join(' + ') || 'OK';
@@ -2187,7 +2189,7 @@ function impCalc() {
     rows.push(r);
   });
   const sp = IMP.selRest || {}; (IMP.rows || []).forEach(r => { sp[r.num] = [r.sel ? 1 : 0, r.apl]; }); IMP.selRest = null;   // conserva lo marcado (guardado o de antes)
-  rows.forEach((r, i) => { r.i = i; r.sel = !!r.apl; const m = sp[r.num]; if (m && r.v) { r.apl = m[1] || ''; r.sel = !!m[0] && !!r.apl; } });
+  rows.forEach((r, i) => { r.i = i; r.sel = !!r.apl; const m = sp[r.num]; if (m && r.v && m[1]) { r.apl = m[1]; r.sel = !!m[0]; } });
   IMP.rows = rows;
   const sm = (f, k) => rows.reduce((s, r) => s + (f(r) ? r[k] : 0), 0), nF = f => rows.filter(f).length;
   const kp = (t, v, s, c) => '<div class="kpi" style="min-width:150px"><div style="font-size:11px;color:#64748b">' + t + '</div><div style="font-size:20px;font-weight:800;color:' + (c || '#0f172a') + '">' + v + '</div><div style="font-size:11px;color:#64748b">' + s + '</div></div>';
@@ -2201,7 +2203,7 @@ function impCalc() {
     + '<div class="kpis" style="margin-bottom:10px">' + kp('Falta ICA Bogotá', fm(sum(faltaB)), faltaB.length + ' facturas', faltaB.length ? '#b91c1c' : '#15803d') + kp('Falta ICA Yumbo', fm(sum(faltaY)), faltaY.length + ' facturas', faltaY.length ? '#b91c1c' : '#15803d') + kp('Falta RTE IVA', fm(faltaR.reduce((s, r) => s + r.rtPend, 0)), faltaR.length + ' facturas', faltaR.length ? '#b91c1c' : '#15803d')
     + kp('Definir zona ICA', nZona, 'clientes en Bogotá y Yumbo sin ciudad de sucursal', nZona ? '#b45309' : '#64748b') + kp('ICA duplicado', nDup, 'descontado 2 veces', nDup ? '#b45309' : '#64748b') + kp('No evaluables', nSin + nNo, nSin + ' sin bruto · ' + nNo + ' saldo no cuadra', '#64748b') + '</div>'
     + '<div class="bar" style="margin-top:6px"><b style="font-size:12px">Notas de ajuste a Siesa:</b><label style="font-size:12px">Tipo <input maxlength="3" value="' + IMP.pl.tipo + '" style="flex:none;min-width:0;width:55px;text-transform:uppercase" onchange="impPl(\'tipo\',this.value)"></label><label style="font-size:12px">Fecha <input type="date" value="' + (IMP.pl.fecha || D.hoy || '') + '" style="flex:none;min-width:0" onchange="impPl(\'fecha\',this.value)"></label><label style="font-size:12px" title="Tercero del encabezado de la nota y de la línea del impuesto (el «genérico»)">Tercero genérico <input value="' + IMP.pl.gen + '" style="flex:none;min-width:0;width:120px" onchange="impPl(\'gen\',this.value)"></label><label style="font-size:12px" title="Vacío = el siguiente consecutivo libre; 0 = lo asigna Siesa">Consecutivo <input type="number" placeholder="siguiente" value="' + (IMP.pl.cons || '') + '" style="flex:none;min-width:0;width:90px" onchange="impPl(\'cons\',this.value)"></label>'
-    + '<button class="btn g" onclick="impMarcar(\'faltan\')">✔ Marcar visibles con faltante</button><button class="btn g" onclick="impMarcar(\'todas\')">☑ Marcar todas las visibles</button><button class="btn g" onclick="impMarcar(\'ninguna\')">☐ Desmarcar visibles</button><button class="btn" onclick="impClientes()">👥 Escoger clientes</button></div><div id="impSum" style="font-size:12px;margin:4px 0 8px;color:#0f172a"></div>'
+    + '<button class="btn g" onclick="impMarcar(\'faltan\')">✔ Marcar visibles con faltante</button><button class="btn g" onclick="impMarcar(\'todas\')">☑ Marcar todas las visibles</button><button class="btn g" onclick="impMarcar(\'ninguna\')">☐ Desmarcar visibles</button><button class="btn" onclick="impClientes()">👥 Escoger clientes</button><button class="btn g" onclick="impSinBase()" title="Clientes a los que el ICA se les hace sobre todo valor, sin base (p. ej. Sodimac)">🏷 Clientes sin base de ICA</button></div><div id="impSum" style="font-size:12px;margin:4px 0 8px;color:#0f172a"></div>'
     + '<div class="bar"><b style="font-size:12px">Solo el Excel (para cargar en «Retenciones» de arriba):</b><button class="btn" onclick="impExcel(\'icaB\')">⬇ ICA Bogotá faltante</button><button class="btn" onclick="impExcel(\'icaY\')">⬇ ICA Yumbo faltante</button><button class="btn" onclick="impExcel(\'rt\')">⬇ RTE IVA faltante</button></div>'
     + xgBar('imp') + '<div class="tw" id="xg_imp" style="max-height:62vh;overflow:auto"></div>'
     + '<div style="font-size:11px;color:#64748b;margin-top:6px">Cómo se calcula: IVA = 19 % del valor bruto (Siesa); RTE IVA = ' + P.rt + ' % del IVA; ICA Bogotá = ' + P.icaB + ' ‰ y ICA Yumbo = ' + P.icaY + ' ‰ del bruto. RTE IVA e ICA Bogotá solo se exigen si el bruto llega a la base de su listado (ICA Yumbo, sobre todo el valor). Una retención se considera contabilizada cuando el saldo de la factura es bruto + IVA menos esa retención (con tolerancia de unos pesos).</div>';
@@ -2229,7 +2231,7 @@ function impSelH(r) { return '<label style="white-space:nowrap"><input type="che
 // Estado de la pantalla: porcentajes, datos de la nota (tipo, fecha, tercero, consecutivo) y la rejilla (filtros, orden, columnas ocultas, búsqueda)
 function impEstado() {
   const g = XG.imp, f = {}; if (g) Object.keys(g.f).forEach(k => { const x = g.f[k]; f[k] = { sel: x.sel ? [...x.sel] : null, min: x.min, max: x.max }; });
-  return { hecho: IMP.hecho || {}, P: IMP.P, pl: { tipo: IMP.pl.tipo, fecha: IMP.pl.fecha, cons: IMP.pl.cons, gen: IMP.pl.gen }, g: g ? { f, sort: g.sort, hide: [...g.hide], q: g.q || '' } : null };
+  return { sinBase: IMP.sinBase ? [...IMP.sinBase] : null, hecho: IMP.hecho || {}, P: IMP.P, pl: { tipo: IMP.pl.tipo, fecha: IMP.pl.fecha, cons: IMP.pl.cons, gen: IMP.pl.gen }, g: g ? { f, sort: g.sort, hide: [...g.hide], q: g.q || '' } : null };
 }
 function impAplicarGrilla(e) {
   const g = XG.imp; if (!g || !e) return; g.f = {}; Object.keys(e.f || {}).forEach(k => { const x = e.f[k]; g.f[k] = { sel: x.sel ? new Set(x.sel) : undefined, min: x.min, max: x.max }; if (!xgOn(g.f[k])) delete g.f[k]; });
@@ -2249,7 +2251,7 @@ async function impRestaurar() {
   if (IMP._rest || !$('impRes')) return; IMP._rest = 1;
   const j = await impApi({ accion: 'leer_rev' }); if (!j || !j.ok || !j.rev || !j.rev.inv || !j.rev.inv.length || (IMP.rows && IMP.rows.length)) return;
   const f = j.rev.fecha ? new Date(j.rev.fecha).toLocaleString('es-CO') : '';
-  const e = j.rev.est; if (e) { IMP.hecho = e.hecho || {}; if (e.P) IMP.P = e.P; if (e.pl) Object.assign(IMP.pl, e.pl); IMP.estRest = e; }
+  const e = j.rev.est; if (e) { IMP.hecho = e.hecho || {}; if (e.sinBase) IMP.sinBase = new Set(e.sinBase); if (e.P) IMP.P = e.P; if (e.pl) Object.assign(IMP.pl, e.pl); IMP.estRest = e; }
   IMP.selRest = j.rev.sel || {}; IMP.fromExcel = true; await impAuto(j.rev.inv, j.rev.nombre);
   const b = $('impRes'); if (b) b.insertAdjacentHTML('afterbegin', '<div id="impGuard" style="font-size:11px;color:#15803d;margin-bottom:6px">💾 Revisión guardada' + (j.rev.por ? ' por ' + esc(j.rev.por) : '') + (f ? ' el ' + esc(f) : '') + '. Sube otro Excel para reemplazarla.</div>');
 }
@@ -2262,6 +2264,24 @@ function impSelRow(i, on) { const r = IMP.rows[i]; if (!r) return; r.sel = !!on;
 function impAplRow(i, v) { const r = IMP.rows[i]; if (!r) return; r.apl = v; r.sel = v !== ''; const c = $('impc_' + i); if (c) c.checked = r.sel; impResumen(); }
 function impMarcar(m) { xgView('imp').forEach(r => { if (!r.v) return; if (m === 'ninguna') r.sel = false; else if (m === 'todas') { r.sel = true; if (!r.apl) r.apl = 'rt'; } else if (r.apl && /Falta/.test(r.est)) r.sel = true; }); xgPaint('imp'); impResumen(); }
 function impPl(k, v) { if (k === 'gen') { v = String(v || '').replace(/\D/g, ''); try { localStorage.setItem('imp_gen', v); } catch (e) { } } IMP.pl[k] = k === 'tipo' ? String(v || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'NA' : v; impGuardarRev(); }
+// Clientes a los que el ICA se les hace sobre TODO valor (sin base mínima), p. ej. Sodimac
+function impSinBase() {
+  if (!IMP.rows || !IMP.rows.length) { alert('Primero sube el Excel de cartera.'); return; }
+  const por = {}; IMP.rows.forEach(r => { if (!/ICA/.test(r.listas)) return; const c = por[r.nit] || (por[r.nit] = { nit: r.nit, cli: r.cli, n: 0 }); c.n++; });
+  IMP.cs = Object.values(por).sort((a, b) => String(a.cli).localeCompare(String(b.cli), 'es'));
+  const w = $('xwrap'); if (w) w.remove(); const d = document.createElement('div'); d.id = 'xwrap';
+  d.innerHTML = '<div class="ov on"><div class="mo" style="max-width:760px"><div class="mh"><span>🏷 Clientes con ICA sobre todo valor (sin base)</span><button class="btn g" onclick="extCerrar()">✕</button></div><div style="padding:14px;font-size:13px">'
+    + '<div style="font-size:12px;color:#475569;margin-bottom:8px">Marca los clientes a los que el ICA se les calcula sobre cualquier valor, aunque la factura sea menor a la base del listado. Esas facturas pasan a «Falta ICA» si no lo tienen contabilizado.</div>'
+    + '<div class="bar"><input id="impcq" placeholder="🔎 Buscar cliente o NIT…" oninput="impClFiltrar(this.value)"></div>'
+    + '<div class="tw" style="max-height:52vh;overflow:auto"><table><thead><tr><th>Sin base</th><th>Cliente</th><th>NIT</th><th>Facturas</th></tr></thead><tbody>'
+    + IMP.cs.map((c, i) => '<tr class="impclr" data-q="' + esc(nz(c.cli + ' ' + c.nit)) + '"><td><input type="checkbox" id="impsb' + i + '"' + (IMP.sinBase.has(c.nit) ? ' checked' : '') + '></td><td>' + esc(c.cli) + '</td><td>' + esc(c.nit) + '</td><td style="text-align:right">' + c.n + '</td></tr>').join('') + '</tbody></table></div></div>'
+    + '<div class="mf"><button class="btn g" onclick="extCerrar()">Cancelar</button><button class="btn" onclick="impSinBaseOk()">Aplicar y recalcular</button></div></div></div>';
+  document.body.appendChild(d);
+}
+function impSinBaseOk() {
+  const on = new Set(IMP.sinBase); IMP.cs.forEach((c, i) => { const k = $('impsb' + i); if (k) { if (k.checked) on.add(c.nit); else on.delete(c.nit); } });
+  IMP.sinBase = on; extCerrar(); impCalc();
+}
 // Escoger clientes: lista de clientes con facturas por contabilizar; se marcan los que van y se aplican a la tabla
 function impClientes() {
   if (!IMP.rows || !IMP.rows.length) { alert('Primero sube el Excel de cartera con «Revisar impuestos faltantes»; luego aquí escoges los clientes.'); return; }
