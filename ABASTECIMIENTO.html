@@ -9439,7 +9439,27 @@ const HXE = { rows: [], cols: [], sort: null, f: {}, hide: new Set(), limit: 800
 const embIso = d => { if(!d) return ''; const x = d instanceof Date ? d : new Date(d); return isNaN(x) ? '' : x.toISOString().slice(0,10); };
 const embFd = s => s ? new Date(s+'T12:00:00').toLocaleDateString('es-CO',{day:'2-digit',month:'short',year:'2-digit'}) : '—';
 const embMesTxt = m => m==='sin' ? 'Sin fecha' : INF_MESES[+m.slice(5,7)-1]+' '+m.slice(0,4);
+// Anticipo y saldo de cada orden (de la Programación de pagos): %, valor US$, fecha de pago y si ya se pagó
+const EMBPP = { t:0, m:null, cargando:false };
+function embPagosMapa(){
+  if(!PP.ajustes){ if(!EMBPP.cargando){ EMBPP.cargando = true; ppCargarAjustes().then(()=>{ EMBPP.cargando = false; EMBPP.t = 0; try{ comprasPintar(); }catch(e){} }).catch(()=>{ EMBPP.cargando = false; }); } return null; }
+  if(EMBPP.m && Date.now()-EMBPP.t < 20000) return EMBPP.m;
+  const m = {}; try{ ppConstruir().forEach(p=>{ (m[p.ocId] = m[p.ocId]||[]).push(p); }); }catch(e){ return EMBPP.m; }
+  EMBPP.m = m; EMBPP.t = Date.now(); return m;
+}
+function embPagoDe(o, mapa){
+  const L = (mapa && mapa[o.id]) || [], vacio = {usd:0, fecha:'', pag:'', pagUsd:0};
+  let pct = 0, sinAnt = false; try{ const c = tesoCalcularAnticipo(o); pct = c.pct>1 ? c.pct : c.pct*100; sinAnt = segSinAnticipo(o, comprasEtapa(o,'anticipo_pagado')); }catch(e){}
+  if(sinAnt) pct = 0; pct = Math.round(pct*100)/100;
+  const res = tipo => { const E = L.filter(p=>p.tipo===tipo); if(!E.length) return {...vacio};
+    const pg = E.filter(p=>p.estado==='pagado'), pe = E.filter(p=>p.estado!=='pagado'), r2 = n => Math.round(n*100)/100;
+    const fs = (pe.length ? pe : pg).map(p=>p.fecha).filter(Boolean).map(d=>embIso(d)).sort();
+    return {usd:r2(E.reduce((a,p)=>a+(Number(p.usd)||0),0)), fecha: pe.length ? (fs[0]||'') : (fs[fs.length-1]||''), pag: pe.length ? (pg.length ? 'Parcial' : 'No') : 'Sí', pagUsd:r2(pg.reduce((a,p)=>a+(Number(p.usd)||0),0))}; };
+  const a = res('anticipo'), sa = res('saldo'); if(sinAnt && !a.usd) a.pag = 'No aplica';
+  return {pctA:pct, pctS:Math.round((100-pct)*100)/100, a, s:sa, ok:!!mapa};
+}
 function embDatos(){
+  const mapaPP = embPagosMapa();
   const hoy = embIso(new Date(Date.now()-5*3600e3)), res = [];
   (REABAST.ordenesCompra||[]).forEach(o=>{
     if((o.estado_general||'activa')!=='activa') return;
@@ -9456,7 +9476,7 @@ function embDatos(){
     let etapa = ''; try{ etapa = ceEtapaActualTxt(o); }catch(e){}
     const c = infCbmOc(o), val = infValorOc(o);
     const estado = zarpo ? 'Zarpó' : (etd && etd < hoy ? 'Atrasada' : fase===5 ? 'En proceso de embarque' : 'Por embarcar');
-    res.push({o, oc:o.numero_oc, prov:o.proveedor||'', mes: etd ? etd.slice(0,7) : 'sin', etd, fp, estado, etapa, planta: L && L.fecha ? embIso(L.fecha) : '', bl:(r&&r.bl)||'', nItems:c.n, cbm:Math.round(c.cbm*10)/10, sinCbm:c.sin, usd:Math.round(val.usd), cop:Math.round(val.cop), estimada: !zarpo && (EMBR.base==='fp' ? false : !(r && r.etd && !v)), etdCE});
+    res.push({o, oc:o.numero_oc, prov:o.proveedor||'', mes: etd ? etd.slice(0,7) : 'sin', etd, fp, estado, etapa, planta: L && L.fecha ? embIso(L.fecha) : '', bl:(r&&r.bl)||'', nItems:c.n, cbm:Math.round(c.cbm*10)/10, sinCbm:c.sin, usd:Math.round(val.usd), cop:Math.round(val.cop), estimada: !zarpo && (EMBR.base==='fp' ? false : !(r && r.etd && !v)), etdCE, pp: embPagoDe(o, mapaPP)});
   });
   return res.sort((a,b)=> (a.etd||'9999').localeCompare(b.etd||'9999') || ocComparar(a.oc,b.oc));
 }
@@ -9476,7 +9496,15 @@ const EMB_COLS = [
   { k:'it', t:'Ítems', num:1, sum:1, v:r=>r.nItems },
   { k:'cbm', t:'CBM', num:1, sum:1, v:r=>r.cbm, h:r=>r.cbm.toLocaleString('es-CO')+(r.sinCbm?' <span title="'+r.sinCbm+' ref. sin CBM unitario" style="color:#d97706">*</span>':'') },
   { k:'usd', t:'FOB US$', num:1, sum:1, v:r=>r.usd, h:r=>r.usd.toLocaleString('en-US') },
-  { k:'cop', t:'Valor COP', num:1, sum:1, v:r=>r.cop, h:r=>r.cop.toLocaleString('es-CO') }];
+  { k:'cop', t:'Valor COP', num:1, sum:1, v:r=>r.cop, h:r=>r.cop.toLocaleString('es-CO') },
+  { k:'apct', t:'% anticipo', num:1, v:r=>r.pp.pctA, h:r=>r.pp.pctA+'%' },
+  { k:'ausd', t:'Anticipo US$', num:1, sum:1, v:r=>r.pp.a.usd, h:r=>r.pp.a.usd ? r.pp.a.usd.toLocaleString('en-US') : '—' },
+  { k:'afe', t:'Fecha pago anticipo', date:1, v:r=>r.pp.a.fecha, h:r=>embFd(r.pp.a.fecha) },
+  { k:'apag', t:'¿Anticipo pagado?', v:r=>r.pp.ok ? r.pp.a.pag : 'Cargando…', h:r=>{ const x = r.pp.ok ? r.pp.a.pag : ''; return x==='Sí' ? '<b style="color:#15803d">✅ Sí</b>' : x==='No' ? '<span style="color:#b91c1c;font-weight:700">⏳ No</span>' : x==='Parcial' ? '<span style="color:#b45309;font-weight:700">Parcial</span>' : x || '—'; } },
+  { k:'spct', t:'% saldo', num:1, v:r=>r.pp.pctS, h:r=>r.pp.pctS+'%' },
+  { k:'susd', t:'Saldo US$', num:1, sum:1, v:r=>r.pp.s.usd, h:r=>r.pp.s.usd ? r.pp.s.usd.toLocaleString('en-US') : '—' },
+  { k:'sfe', t:'Fecha pago saldo', date:1, v:r=>r.pp.s.fecha, h:r=>embFd(r.pp.s.fecha) },
+  { k:'spag', t:'¿Saldo pagado?', v:r=>r.pp.ok ? r.pp.s.pag : 'Cargando…', h:r=>{ const x = r.pp.ok ? r.pp.s.pag : ''; return x==='Sí' ? '<b style="color:#15803d">✅ Sí</b>' : x==='No' ? '<span style="color:#b91c1c;font-weight:700">⏳ No</span>' : x==='Parcial' ? '<span style="color:#b45309;font-weight:700">Parcial</span>' : x || '—'; } }];
 function embHtml(){
   const D = embDatos(), E = reabastEsc, base = D.filter(x=>(EMBR.est==='todas' || (EMBR.est==='zarpo' ? x.estado==='Zarpó' : x.estado!=='Zarpó')) && (!EMBR.prov || x.prov===EMBR.prov)), F = embFiltrar(D);
   const meses = [...new Set(base.map(x=>x.mes))].sort(), provs = [...new Set(D.map(x=>x.prov))].sort();
@@ -9509,10 +9537,10 @@ async function embExcel(){
   const hdr = ws => { const r = ws.getRow(1); r.font = {name:'Arial',size:10,bold:true,color:{argb:'FFFFFFFF'}}; r.fill = HD; r.alignment = {vertical:'middle',wrapText:true}; r.height = 28; ws.views = [{state:'frozen',ySplit:1}]; };
   const fin = ws => ws.eachRow((r,i)=>{ if(i>1) r.eachCell(c=>{ if(!c.font) c.font = F; }); });
   const wr = wb.addWorksheet('Resumen'), wo = wb.addWorksheet('Órdenes por embarcar'), wd = wb.addWorksheet('Detalle por ítem');
-  wo.addRow(['Mes (AAAA-MM)','OC','Proveedor','Estado','Etapa actual','Fin producción',embTitFecha(),'Llegada a planta','BL','Ítems','CBM','FOB US$','Valor COP']); hdr(wo);
+  wo.addRow(['Mes (AAAA-MM)','OC','Proveedor','Estado','Etapa actual','Fin producción',embTitFecha(),'Llegada a planta','BL','Ítems','CBM','FOB US$','Valor COP','% anticipo','Anticipo US$','Fecha pago anticipo','¿Anticipo pagado?','% saldo','Saldo US$','Fecha pago saldo','¿Saldo pagado?']); hdr(wo);
   const dt = s => s ? new Date(s+'T12:00:00') : null;
-  D.forEach(x=>wo.addRow([x.mes==='sin'?'Sin fecha':x.mes, x.oc, x.prov, x.estado, x.etapa, dt(x.fp), dt(x.etd), dt(x.planta), x.bl, x.nItems, x.cbm, x.usd, x.cop]));
-  [12,12,30,20,26,14,16,14,16,8,10,14,16].forEach((w,i)=>wo.getColumn(i+1).width = w); [6,7,8].forEach(c=>wo.getColumn(c).numFmt = 'dd/mm/yyyy'); wo.getColumn(11).numFmt = '#,##0.0'; wo.getColumn(12).numFmt = '#,##0'; wo.getColumn(13).numFmt = '#,##0'; wo.autoFilter = {from:'A1',to:'M1'}; fin(wo);
+  D.forEach(x=>wo.addRow([x.mes==='sin'?'Sin fecha':x.mes, x.oc, x.prov, x.estado, x.etapa, dt(x.fp), dt(x.etd), dt(x.planta), x.bl, x.nItems, x.cbm, x.usd, x.cop, x.pp.pctA/100, x.pp.a.usd||null, dt(x.pp.a.fecha), x.pp.a.pag, x.pp.pctS/100, x.pp.s.usd||null, dt(x.pp.s.fecha), x.pp.s.pag]));
+  [12,12,30,20,26,14,16,14,16,8,10,14,16,10,14,16,14,10,14,16,14].forEach((w,i)=>wo.getColumn(i+1).width = w); [6,7,8,16,20].forEach(c=>wo.getColumn(c).numFmt = 'dd/mm/yyyy'); [14,18].forEach(c=>wo.getColumn(c).numFmt = '0%'); [15,19].forEach(c=>wo.getColumn(c).numFmt = '#,##0.00'); wo.getColumn(11).numFmt = '#,##0.0'; wo.getColumn(12).numFmt = '#,##0'; wo.getColumn(13).numFmt = '#,##0'; wo.autoFilter = {from:'A1',to:'U1'}; fin(wo);
   const n = D.length + 1; wd.addRow(['Mes (AAAA-MM)','OC','Proveedor','Referencia','Descripción','Cant. pendiente','CBM unitario','CBM total','FOB unit. US$','FOB total US$']); hdr(wd);
   D.forEach(x=>invPendItems(x.o).forEach(({it,pend})=>{ const M = (REABAST.referenciasMaestro||{})[String(it.referencia||'').trim()]||{}, r = wd.rowCount+1; wd.addRow([x.mes==='sin'?'Sin fecha':x.mes, x.oc, x.prov, String(it.referencia||''), it.descripcion||M.descripcion_en||'', pend, cbmRefInfo(it.referencia).cbm||null, {formula:`IF(G${r}="",0,F${r}*G${r})`}, Number(it.precio_fob_usd)||Number(M.fob_usd)||0, {formula:`F${r}*I${r}`}]); }));
   [12,12,30,16,44,14,12,12,12,14].forEach((w,i)=>wd.getColumn(i+1).width = w); wd.getColumn(6).numFmt = '#,##0'; wd.getColumn(7).numFmt = '0.0000'; wd.getColumn(8).numFmt = '#,##0.0'; wd.getColumn(9).numFmt = '#,##0.00'; wd.getColumn(10).numFmt = '#,##0'; wd.autoFilter = {from:'A1',to:'J1'}; fin(wd);
