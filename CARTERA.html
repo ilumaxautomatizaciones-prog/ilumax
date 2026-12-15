@@ -2215,8 +2215,10 @@ function impCalc() {
     { k: 'icaEsp', t: 'ICA que aplica', num: 1, sum: 1, v: r => r.icaEsp, h: r => r.icaEsp ? fm(r.icaEsp) : '' }, { k: 'icaPend', t: 'ICA por contabilizar', num: 1, sum: 1, v: r => r.icaPend, h: r => r.icaPend ? '<b style="color:#b91c1c">' + fm(r.icaPend) + '</b>' : '' },
     { k: 'val', t: 'Valor a contabilizar', num: 1, totf: V => fm(V.reduce((a, r) => a + (r.sel ? impVal(r) : 0), 0)), v: r => r.sel ? impVal(r) : 0, h: r => r.sel && impVal(r) ? '<b>' + fm(impVal(r)) + '</b>' : '' },
     { k: 'est', t: 'Estado', wrap: 1, v: r => r.est, h: r => (r.est === 'OK' || /^OK/.test(r.est) ? '<span style="color:#15803d">✅ ' : /^(Sin valor|Saldo no|No eval)/.test(r.est) ? '<span style="color:#64748b">⚪ ' : '<span style="color:#b91c1c;font-weight:700">⚠️ ') + esc(r.est) + '</span>' },
+    { k: 'hecho', t: 'En nota de ajuste', wrap: 1, v: r => ((IMP.hecho || {})[r.num] || []).map(x => x.nom + ' ' + x.nota + ' (' + String(x.fecha || '').split('-').reverse().join('/') + ')').join(' · ') },
     { k: 'listas', t: 'Listados', v: r => r.listas }, { k: 'nota', t: 'Nota', wrap: 1, v: r => r.nota }
-  ], { rows, limit: 1500, nombre: 'Impuestos_faltantes_' + IMP.nombre.replace(/\.[^.]+$/, '') });
+  ], { rows, limit: 1500, nombre: 'Impuestos_faltantes_' + IMP.nombre.replace(/\.[^.]+$/, ''), after: () => impGuardarRev() });
+  if (IMP.estRest) { impAplicarGrilla(IMP.estRest.g); IMP.estRest = null; }
   if (!XG.imp.f.est && !XG.imp.sort) XG.imp.sort = { k: 'est', dir: 1 };
   xgPaint('imp'); impResumen();
 }
@@ -2224,13 +2226,22 @@ function impCalc() {
 const IMP_APL = [['', 'Ninguno'], ['rt', 'RTE IVA'], ['icaB', 'ICA Bogotá'], ['icaY', 'ICA Yumbo'], ['rt+icaB', 'RTE IVA + ICA Bogotá'], ['rt+icaY', 'RTE IVA + ICA Yumbo']];
 const impVal = r => !r.v || !r.apl ? 0 : r.apl.split('+').reduce((a, k) => a + (r.v[k === 'rt' ? 'rt' : k] || 0), 0);
 function impSelH(r) { return '<label style="white-space:nowrap"><input type="checkbox" id="impc_' + r.i + '"' + (r.sel ? ' checked' : '') + ' onchange="impSelRow(' + r.i + ',this.checked)"> </label><select style="font-size:11px;max-width:150px" onchange="impAplRow(' + r.i + ',this.value)">' + IMP_APL.map(o => '<option value="' + o[0] + '"' + (o[0] === r.apl ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select>'; }
+// Estado de la pantalla: porcentajes, datos de la nota (tipo, fecha, tercero, consecutivo) y la rejilla (filtros, orden, columnas ocultas, búsqueda)
+function impEstado() {
+  const g = XG.imp, f = {}; if (g) Object.keys(g.f).forEach(k => { const x = g.f[k]; f[k] = { sel: x.sel ? [...x.sel] : null, min: x.min, max: x.max }; });
+  return { hecho: IMP.hecho || {}, P: IMP.P, pl: { tipo: IMP.pl.tipo, fecha: IMP.pl.fecha, cons: IMP.pl.cons, gen: IMP.pl.gen }, g: g ? { f, sort: g.sort, hide: [...g.hide], q: g.q || '' } : null };
+}
+function impAplicarGrilla(e) {
+  const g = XG.imp; if (!g || !e) return; g.f = {}; Object.keys(e.f || {}).forEach(k => { const x = e.f[k]; g.f[k] = { sel: x.sel ? new Set(x.sel) : undefined, min: x.min, max: x.max }; if (!xgOn(g.f[k])) delete g.f[k]; });
+  g.sort = e.sort || null; g.hide = new Set(e.hide || []); g.q = e.q || ''; const i = $('xgq_imp'); if (i) i.value = g.q; xgPaint('imp');
+}
 // La revisión (facturas del Excel + lo marcado) queda guardada en la base: al volver a entrar aparece igual, como las retenciones
 let IMP_T = null;
 function impGuardarRev() {
   if (!IMP.fromExcel || !IMP.inv || !IMP.inv.length) return; clearTimeout(IMP_T);
   IMP_T = setTimeout(async () => {
     const sel = {}; (IMP.rows || []).forEach(r => { if (r.v && (r.sel || r.apl)) sel[r.num] = [r.sel ? 1 : 0, r.apl || '']; });
-    const j = await impApi({ accion: 'guardar_rev', rev: { nombre: IMP.nombre, inv: IMP.inv, sel } }); const m = $('impGuard'); if (m) m.textContent = j && j.ok ? '💾 Revisión guardada' : '⚠ No se pudo guardar la revisión';
+    const j = await impApi({ accion: 'guardar_rev', rev: { nombre: IMP.nombre, inv: IMP.inv, sel, est: impEstado() } }); const m = $('impGuard'); if (m) m.textContent = j && j.ok ? '💾 Revisión guardada' : '⚠ No se pudo guardar la revisión';
   }, 1200);
 }
 async function impRestaurar() {
@@ -2238,6 +2249,7 @@ async function impRestaurar() {
   if (IMP._rest || !$('impRes')) return; IMP._rest = 1;
   const j = await impApi({ accion: 'leer_rev' }); if (!j || !j.ok || !j.rev || !j.rev.inv || !j.rev.inv.length || (IMP.rows && IMP.rows.length)) return;
   const f = j.rev.fecha ? new Date(j.rev.fecha).toLocaleString('es-CO') : '';
+  const e = j.rev.est; if (e) { IMP.hecho = e.hecho || {}; if (e.P) IMP.P = e.P; if (e.pl) Object.assign(IMP.pl, e.pl); IMP.estRest = e; }
   IMP.selRest = j.rev.sel || {}; IMP.fromExcel = true; await impAuto(j.rev.inv, j.rev.nombre);
   const b = $('impRes'); if (b) b.insertAdjacentHTML('afterbegin', '<div id="impGuard" style="font-size:11px;color:#15803d;margin-bottom:6px">💾 Revisión guardada' + (j.rev.por ? ' por ' + esc(j.rev.por) : '') + (f ? ' el ' + esc(f) : '') + '. Sube otro Excel para reemplazarla.</div>');
 }
@@ -2249,7 +2261,7 @@ function impResumen() {
 function impSelRow(i, on) { const r = IMP.rows[i]; if (!r) return; r.sel = !!on; if (on && !r.apl) { r.apl = 'rt'; xgPaint('imp'); } impResumen(); if (XG.imp) { const f = XG.imp.f.sel; if (f) xgPaint('imp'); } }
 function impAplRow(i, v) { const r = IMP.rows[i]; if (!r) return; r.apl = v; r.sel = v !== ''; const c = $('impc_' + i); if (c) c.checked = r.sel; impResumen(); }
 function impMarcar(m) { xgView('imp').forEach(r => { if (!r.v) return; if (m === 'ninguna') r.sel = false; else if (m === 'todas') { r.sel = true; if (!r.apl) r.apl = 'rt'; } else if (r.apl && /Falta/.test(r.est)) r.sel = true; }); xgPaint('imp'); impResumen(); }
-function impPl(k, v) { if (k === 'gen') { v = String(v || '').replace(/\D/g, ''); try { localStorage.setItem('imp_gen', v); } catch (e) { } } IMP.pl[k] = k === 'tipo' ? String(v || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'NA' : v; }
+function impPl(k, v) { if (k === 'gen') { v = String(v || '').replace(/\D/g, ''); try { localStorage.setItem('imp_gen', v); } catch (e) { } } IMP.pl[k] = k === 'tipo' ? String(v || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3) || 'NA' : v; impGuardarRev(); }
 // Escoger clientes: lista de clientes con facturas por contabilizar; se marcan los que van y se aplican a la tabla
 function impClientes() {
   if (!IMP.rows || !IMP.rows.length) { alert('Primero sube el Excel de cartera con «Revisar impuestos faltantes»; luego aquí escoges los clientes.'); return; }
@@ -2285,6 +2297,8 @@ async function impGenerar(solo) {
   if (!docs.length) { alert(solo ? 'Ninguna de las facturas marcadas lleva ese impuesto (revisa el menú de la columna «Contabilizar»).' : 'Ninguna de las facturas marcadas tiene valor de impuesto para contabilizar.'); return; }
   const auto0 = String(IMP.pl.cons).trim() === '0'; let cons = auto0 ? 0 : IMP.pl.cons ? +IMP.pl.cons : conMaxSiesa(tp) + 1;
   if (!confirm('Se generarán ' + docs.length + ' nota(s) ' + tp + ' con fecha ' + fecha + ' y tercero genérico ' + gen + ':\n\n' + docs.map(d => '• ' + d.nom + ' (cuenta ' + d.cta + '): ' + d.its.length + ' facturas de ' + new Set(d.its.map(r => r.nit)).size + ' cliente(s) · ' + fm(d.its.reduce((a, r) => a + r.v[d.k], 0))).join('\n') + '\n\n¿Continuar?')) return;
+  const yaN = S.filter(r => ((IMP.hecho || {})[r.num] || []).some(x => docs.some(d => d.k === x.k)));
+  if (yaN.length && !confirm(yaN.length + ' factura(s) ya van en una nota de ajuste generada antes (ver la columna «En nota de ajuste»):\n' + yaN.slice(0, 6).map(r => r.num + ' → ' + IMP.hecho[r.num].map(x => x.nom + ' ' + x.nota).join(', ')).join('\n') + '\n\n¿Generar de todos modos?')) return;
   const res = [];
   for (const d of docs) {
     const notas = 'AJUSTE ' + d.nom + ' ' + fecha, lines = []; let n = 2; lines.push(plCab(n++, tp, cons, fecha, gen, notas, true));
@@ -2294,9 +2308,11 @@ async function impGenerar(solo) {
     lines.push(plSeq(n) + '99990001001'); const chk = plCheck(lines.join('\r\n')), txt = ['000000100000001001'].concat(lines).join('\r\n') + '\r\n';
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/plain;charset=iso-8859-1' })); a.download = 'Plano_' + tp + '_AJUSTE_' + d.nom.replace(/ /g, '_') + '.txt'; document.body.appendChild(a); a.click(); a.remove();
     res.push(tp + '-' + (auto0 ? 'consecutivo lo asigna Siesa' : cons) + ' · ' + d.nom + ': ' + d.its.length + ' facturas · ' + fm(tot) + (chk !== 0 ? ' ⚠ descuadrado ' + fm(chk) : ''));
-    try { await conApi({ accion: 'guardar', id: '', fila: { archivo: 'RET · ' + IMP.nombre, cliente: 'GENÉRICO · ' + d.nom, nit: gen, n: d.its.length, total_pagado: tot, total_cartera: d.its.reduce((a, r) => a + r.saldo, 0), ica: d.k === 'rt' ? 0 : tot, rte: d.k === 'rt' ? tot : 0, plano: tp + '-' + (auto0 ? 'auto' : cons) + ' (generado)', datos: { ret: 1, tipo: tp, cons: auto0 ? 0 : cons, fecha, facturas: d.its.map(r => r.num), rows: d.its.map(r => ({ num: r.num, bruto: Math.round(r.bruto || 0), iva: Math.round(r.iva || 0), rte: d.k === 'rt' ? r.v.rt : 0, ica: d.k === 'rt' ? 0 : r.v[d.k], tot: r.v[d.k], cartera: Math.round(r.saldo) })) } } }); } catch (e) { }
+    try { await conApi({ accion: 'guardar', id: '', fila: { archivo: 'RET · ' + IMP.nombre, cliente: 'GENÉRICO · ' + d.nom + ' · ' + new Set(d.its.map(r => r.nit)).size + ' cliente(s)', nit: gen, n: d.its.length, total_pagado: tot, total_cartera: d.its.reduce((a, r) => a + r.saldo, 0), ica: d.k === 'rt' ? 0 : tot, rte: d.k === 'rt' ? tot : 0, plano: tp + '-' + (auto0 ? 'auto' : cons) + ' (generado)', datos: { ret: 1, tipo: tp, cons: auto0 ? 0 : cons, fecha, facturas: d.its.map(r => r.num), rows: d.its.map(r => ({ num: r.num, nit: r.nit, cli: String(r.cli || '').slice(0, 80), bruto: Math.round(r.bruto || 0), iva: Math.round(r.iva || 0), rte: d.k === 'rt' ? r.v.rt : 0, ica: d.k === 'rt' ? 0 : r.v[d.k], tot: r.v[d.k], cartera: Math.round(r.saldo) })) } } }); } catch (e) { }
+    IMP.hecho = IMP.hecho || {}; d.its.forEach(r => { (IMP.hecho[r.num] = IMP.hecho[r.num] || []).push({ k: d.k, nom: d.nom, nota: tp + '-' + (auto0 ? 'auto' : cons), fecha }); });   // trazabilidad: qué factura quedó en qué nota
     if (!auto0) cons++;
   }
+  xgPaint('imp'); impGuardarRev();
   conLista(); alert('Nota(s) generada(s) con estado 0 (elaboración), fecha ' + fecha + ':\n' + res.join('\n') + '\n\nRevísalas y apruébalas en Siesa.');
 }
 // Excel listo para cargar en «Retenciones (ICA / RTE IVA) · plano AR»: Numero, VALOR BRUTO e IVA
