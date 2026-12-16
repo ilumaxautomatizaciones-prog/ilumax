@@ -409,8 +409,9 @@ function leerExcel(inp) {
   const rd = new FileReader();
   rd.onload = e => {
     try {
-      const wb = XLSX.read(e.target.result, { type: 'array' }), ws = wb.Sheets[wb.SheetNames[0]], M = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
-      ARCH = { nombre: f.name, M, h: 0, col: -1 };
+      const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true }), ws = wb.Sheets[wb.SheetNames[0]], M = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+      ARCH = { nombre: f.name, M, h: 0, col: -1, todas: null };
+      try { const t = opoParse(wb); if (t.items.length) { ARCH.todas = t.items; ARCH.hojas = t.hojas; } } catch (er) { }
       let h = M.findIndex(r => r.some(c => /factura|documento|\bdoc\b|n[uú]mero|nro/i.test(String(c)))); if (h < 0 || h > 15) h = 0; ARCH.h = h;
       const enc = (M[h] || []).map(c => String(c)); let col = enc.findIndex(c => /factura/i.test(c));
       if (col < 0) col = enc.findIndex(c => /documento|\bdoc\b/i.test(c));
@@ -425,7 +426,7 @@ function leerExcel(inp) {
         const top = Object.keys(cnt).sort((x, y) => cnt[y] - cnt[x])[0]; if (top && $('dfecha')) $('dfecha').value = top;
       }
       resumenExcel();
-    } catch (err) { $('dres').innerHTML = '<div class="err">No pude leer el archivo.</div>'; }
+    } catch (err) { console.warn(err); $('dres').innerHTML = '<div class="err">No pude leer el archivo.</div>'; }
   };
   rd.readAsArrayBuffer(f);
 }
@@ -435,12 +436,24 @@ const itemsExcel = () => { const G = ARCH.guias, seen = new Set(), res = []; if 
   return res; };
 const numsExcel = () => [...new Set(ARCH.M.slice(ARCH.h + 1).map(r => { const v = r[ARCH.col]; return typeof v === 'number' ? String(Math.round(v)) : String(v == null ? '' : v).replace(/\D/g, ''); }).filter(x => x && x.length >= 3 && x.length <= 9))];
 function resumenExcel() {
+  if (ARCH.todas) { $('dres').innerHTML = '<div class="bar"><span style="font-size:12px;font-weight:700">' + fm(ARCH.todas.length) + ' facturas con fecha de despacho en ' + ARCH.hojas + ' hoja(s) de «' + esc(ARCH.nombre) + '»</span><button class="btn" onclick="subirDespacho()">Marcar como despachadas</button></div><div class="hint">Se leen todas las hojas del archivo y cada factura se marca con la fecha de despacho de su propia fila (no con la fecha de arriba). Las facturas se buscan en todo el año de Siesa, no solo en el plan de hoy.</div>'; return; }
   const enc = (ARCH.M[ARCH.h] || []).map((c, i) => String(c).trim() || 'Columna ' + (i + 1));
   const n = ARCH.col >= 0 ? (ARCH.guias ? itemsExcel().length : numsExcel().length) : 0;
   $('dres').innerHTML = '<div class="bar"><label style="font-size:11px;color:#64748b">Columna de factura</label><select onchange="ARCH.col=+this.value;resumenExcel()">' + enc.map((c, i) => '<option value="' + i + '"' + (i === ARCH.col ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select><span style="font-size:12px;font-weight:700">' + fm(n) + ' facturas en «' + esc(ARCH.nombre) + '»' + (ARCH.guias ? ' · formato transportadora (guías)' : '') + '</span><button class="btn" ' + (n ? '' : 'disabled') + ' onclick="subirDespacho()">Marcar como despachadas</button></div>';
 }
 async function subirDespacho() {
   CARGA = true;
+  if (ARCH && ARCH.todas) {
+    const L = ARCH.todas; let m = 0, nu = 0, ya = 0, no = 0; const sin = [], bt = document.querySelector('#dres .btn'); if (bt) { bt.disabled = true; bt.textContent = '⏳ Guardando…'; }
+    for (let i = 0; i < L.length; i += 400) {
+      const j = await api3({ accion: 'cargar', items: L.slice(i, i + 400), archivo: ARCH.nombre });
+      if (!j.ok) { $('dres').innerHTML = '<div class="err">' + esc(j.error || 'No se pudo guardar') + ' (se alcanzaron a cargar ' + fm(m) + ')</div>'; return; }
+      m += j.marcadas; nu += j.nuevas; ya += j.yaMarcadas; no += j.totalNo; sin.push(...j.noEncontradas);
+    }
+    OP.d = null; await cargar($('dfecha').value || D.fecha);
+    const r = $('dres'); if (r) r.innerHTML = '<div class="ok">✔ ' + fm(m) + ' facturas marcadas con su fecha de despacho (' + fm(nu) + ' nuevas, ' + fm(ya) + ' ya estaban).</div>' + (no ? '<div class="err">' + fm(no) + ' números del archivo no están en las facturas de Siesa: ' + esc(sin.slice(0, 30).join(', ')) + '</div>' : '');
+    return;
+  }
   const items = ARCH.guias ? itemsExcel() : [], nums = numsExcel(); if (!items.length && !nums.length) return; const b = document.querySelector('#dres .btn'); if (b) { b.disabled = true; b.textContent = '⏳ Guardando…'; }
   const j = await api({ accion: 'despachar', fecha: $('dfecha').value, numeros: nums, items, archivo: ARCH.nombre });
   if (!j.ok) { $('dres').innerHTML = '<div class="err">' + esc(j.error || 'No se pudo guardar') + '</div>'; return; }
@@ -464,29 +477,31 @@ async function opoCargar() {
   if (TAB === 'opo') pintar();
 }
 const opoIso = d => new Date(d.getTime() + 12 * 3600e3).toISOString().slice(0, 10);
+function opoParse(wb) {
+  const seen = new Map(); let hojas = 0;
+  wb.SheetNames.forEach(nm => {
+    const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let n = 0;
+    M.forEach(r => {
+      let fecha = '', guia = '', docs = [];
+      r.forEach(c => {
+        if (Object.prototype.toString.call(c) === '[object Date]') { if (!fecha && !isNaN(c)) fecha = opoIso(c); return; }
+        const t = String(c == null ? '' : c).trim(); if (!t) return;
+        const m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (m && !fecha) { fecha = m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2); return; }
+        if (!guia && /^'?\d{10,14}$/.test(t)) { guia = t.replace(/\D/g, ''); return; }
+        if (t.length <= 40) for (const x of t.matchAll(/\b(VE|VZ|VM)\s*0*(\d{4,6})\b/gi)) docs.push(x[1].toUpperCase() + x[2]);
+      });
+      if (fecha && docs.length) { n++; docs.forEach(doc => { if (!seen.has(doc)) seen.set(doc, { doc, fecha, guia }); }); }
+    });
+    if (n) hojas++;
+  });
+  return { items: [...seen.values()], hojas };
+}
 function opoLeer(inp) {
   const f = inp.files && inp.files[0]; if (!f) return;
   const rd = new FileReader();
   rd.onload = e => {
-    try {
-      const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true }), seen = new Map(); let hojas = 0;
-      wb.SheetNames.forEach(nm => {
-        const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let n = 0;
-        M.forEach(r => {
-          let fecha = '', guia = '', docs = [];
-          r.forEach(c => {
-            if (Object.prototype.toString.call(c) === '[object Date]') { if (!fecha && !isNaN(c)) fecha = opoIso(c); return; }
-            const t = String(c == null ? '' : c).trim(); if (!t) return;
-            const m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (m && !fecha) { fecha = m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2); return; }
-            if (!guia && /^'?\d{10,14}$/.test(t)) { guia = t.replace(/\D/g, ''); return; }
-            if (t.length <= 40) for (const x of t.matchAll(/\b(VE|VZ|VM)\s*0*(\d{4,6})\b/gi)) docs.push(x[1].toUpperCase() + x[2]);
-          });
-          if (fecha && docs.length) { n++; docs.forEach(doc => { if (!seen.has(doc)) seen.set(doc, { doc, fecha, guia }); }); }
-        });
-        if (n) hojas++;
-      });
-      OP.items = [...seen.values()]; OP.arch = f.name; OP.hojas = hojas; OP.res = '';
-    } catch (err) { OP.items = null; OP.res = '<div class="err">No pude leer el archivo.</div>'; }
+    try { const r = opoParse(XLSX.read(e.target.result, { type: 'array', cellDates: true })); OP.items = r.items; OP.arch = f.name; OP.hojas = r.hojas; OP.res = ''; }
+    catch (err) { OP.items = null; OP.res = '<div class="err">No pude leer el archivo.</div>'; }
     pintar();
   };
   rd.readAsArrayBuffer(f);
