@@ -24024,8 +24024,12 @@ async function ftmSubir(inp) {
   const f = inp.files && inp.files[0]; if (!f) return; const msg = t => { FTM.msg = t; const m = document.getElementById('ftm-msg'); if (m) m.innerHTML = t; };
   try {
     if (typeof XLSX === 'undefined') throw new Error('SheetJS no está cargado'); msg('Leyendo el Excel…');
-    const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' }); const sn = wb.SheetNames.find(n => /matriz/i.test(n)) || wb.SheetNames[0];
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: '' });
+    const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+    // Busca la hoja y la fila de encabezados (ORDEN + CÓDIGO) aunque haya filas de título arriba o la matriz no sea la primera hoja
+    const hdrDe = rr => { for (let i = 0; i < Math.min(rr.length, 25); i++) { const hh = rr[i].map(h => String(h).replace(/\s+/g, ' ').trim().toUpperCase()); if (hh.some(h => /^ORDEN/.test(h)) && hh.some(h => /^C[ÓO]DIGO/.test(h))) return i; } return -1; };
+    const orden = wb.SheetNames.slice().sort((x, y) => (/matriz/i.test(y) ? 1 : 0) - (/matriz/i.test(x) ? 1 : 0)); let sn = '', rows = [], h0 = -1;
+    for (const nm of orden) { const rr = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }), k = hdrDe(rr); if (k >= 0) { sn = nm; rows = rr.slice(k); h0 = k; break; } }
+    if (h0 < 0) throw new Error('No encontré una hoja con las columnas ORDEN y CÓDIGO (hojas: ' + wb.SheetNames.join(', ') + ')');
     const H = rows[0].map(h => String(h).replace(/\s+/g, ' ').trim().toUpperCase()), cm = {};
     FTM_CAMPOS.concat(FTM_EXTRA).forEach(c => { if (!c.mx) return; let i = H.findIndex(h => new RegExp(c.mx).test(h)); if (i < 0) i = H.findIndex(h => h === ftmHdr(c)); if (i >= 0) cm[c.k] = i; });
     const iO = H.findIndex(h => /^ORDEN/.test(h)), iC = H.findIndex(h => /^C[ÓO]DIGO/.test(h)), iI = H.findIndex(h => /^[ÍI]TEM/.test(h)); if (iO < 0 || iC < 0) throw new Error('No encontré las columnas ORDEN y CÓDIGO en la hoja ' + sn);
@@ -24035,7 +24039,7 @@ async function ftmSubir(inp) {
       const id = o + '-' + c, d = {}; Object.keys(cm).forEach(k => { let v = r[cm[k]]; if (v == null) return; v = String(v).replace(/\s+/g, ' ').trim(); if (v === '' || /^#(N\/A|REF|VALUE|NAME|DIV)/i.test(v)) return; d[k] = v; });
       d._seq = Number(iI >= 0 ? r[iI] : 0) || (n + 1); const old = ex.get(id); const m = Object.assign({}, old ? old.datos : {}, d); if (!old && !up.has(id)) nuevos++; up.set(id, { id, orden: o, codigo: c, datos: m, actualizado: new Date().toISOString(), actualizado_por: (CU && CU.nombre) || '' });
     });
-    const arr = [...up.values()]; if (!arr.length) throw new Error('No encontré filas con ORDEN y CÓDIGO');
+    const arr = [...up.values()]; if (!arr.length) throw new Error('No encontré filas con ORDEN y CÓDIGO con valor en la hoja «' + sn + '» (' + (rows.length - 1) + ' filas leídas debajo del encabezado; si ORDEN o CÓDIGO son fórmulas, abre el archivo en Excel, guárdalo y vuelve a cargarlo)');
     for (let i = 0; i < arr.length; i += 150) {
       msg('Guardando ' + Math.min(i + 150, arr.length) + ' de ' + arr.length + '…');
       const r = await fetch(SB_REABAST_URL + '/rest/v1/ficha_matriz?on_conflict=id', { method: 'POST', headers: Object.assign({}, sbReabast.headers, { Prefer: 'resolution=merge-duplicates,return=minimal' }), body: JSON.stringify(arr.slice(i, i + 150)) });
