@@ -235,8 +235,9 @@ function pintar() {
     + '<div class="bar pad"><button class="btn" onclick="guardarCortes()">Guardar cortes</button></div><div class="hint">Las facturas de la serie con número mayor al corte no entran hoy: quedan como «Fuera de corte» y pasan solas al plan de mañana. Deja el campo vacío para quitar el corte.</div></div>';
   const carga = '<div class="card"><h2>📥 Relación de despacho (Excel)</h2><div class="cb"><div class="bar" style="margin-top:0"><input type="file" id="dfile" accept=".xlsx,.xls,.csv" onchange="leerExcel(this)"><span class="fechab"><label style="font-size:11px;color:#64748b">Despachado el</label><input type="date" id="dfecha" value="' + D.fecha + '"></span></div><div id="dres"></div></div>'
     + '<div class="hint">Sube el archivo al final del día. Todas las facturas que traiga se marcan como despachadas en esa fecha; las que no aparezcan quedan pendientes y pasan al día siguiente.</div></div>';
-  const tabs = '<div class="tabs"><button class="tab' + (TAB === 'plan' ? ' on' : '') + '" onclick="TAB=\'plan\';pintar()">Plan del día</button><button class="tab' + (TAB === 'hist' ? ' on' : '') + '" onclick="TAB=\'hist\';pintar()">Histórico por día</button><button class="tab' + (TAB === 'dev' ? ' on' : '') + '" onclick="devTab()">↩️ Devoluciones</button>' + (D.admin ? '<button class="tab" onclick="accesos()">🔐 Accesos</button>' : '') + '</div>';
+  const tabs = '<div class="tabs"><button class="tab' + (TAB === 'plan' ? ' on' : '') + '" onclick="TAB=\'plan\';pintar()">Plan del día</button><button class="tab' + (TAB === 'hist' ? ' on' : '') + '" onclick="TAB=\'hist\';pintar()">Histórico por día</button><button class="tab' + (TAB === 'opo' ? ' on' : '') + '" onclick="opoTab()">⏱ Oportunidad</button><button class="tab' + (TAB === 'dev' ? ' on' : '') + '" onclick="devTab()">↩️ Devoluciones</button>' + (D.admin ? '<button class="tab" onclick="accesos()">🔐 Accesos</button>' : '') + '</div>';
   const nav = '<div class="bar"><span class="fechab"><button class="btn g" onclick="irFecha(sumaDias(FECHA,-1))">◀</button><input type="date" value="' + D.fecha + '" onchange="irFecha(this.value)"><button class="btn g" onclick="irFecha(sumaDias(FECHA,1))">▶</button><button class="btn g" onclick="irFecha(D.hoy)">Hoy</button><button class="btn g" onclick="cargar(FECHA)"><i class="ic-sync"></i> Actualizar</button></span><button class="btn g sm" style="margin-left:auto" title="Subir el Excel de la transportadora o la relación de despacho" onclick="CARGA=!CARGA;pintar()">📥 Relación de despacho</button></div>';
+  if (TAB === 'opo') { $('app').innerHTML = tabs + opoPintar(); opoMontar(); return; }
   if (TAB === 'dev') { $('app').innerHTML = tabs + devPintar(); if (DV.l) xgPaint('dev'); return; }
   let cuerpo;
   if (TAB === 'plan') cuerpo = '<div class="card"><h2>Facturas del plan · ' + fechaL(D.fecha) + '</h2>' + xgBar('plan', '<select class="sel" onchange="xgEst(\'plan\',this.value)">' + [['', 'Ver: todas'], ['plan', 'A despachar hoy (plan)'], ['arr', 'Arrastre de días anteriores'], ['pend', 'Solo pendientes (sin despachar)'], ['desp', 'Solo despachadas'], ['fuera', 'Solo fuera de corte']].map(o => '<option value="' + o[0] + '"' + ((XG.plan && XG.plan.estv || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><button class="btn" onclick="excelCompleto()">📊 Excel completo (día + mes)</button><button class="btn g" onclick="itemsVista()">📦 Ítems de esta vista</button>') + '<div class="bar pad"><button class="btn" onclick="marcarVisibles()">✔ Marcar visibles como despachadas</button><span style="font-size:11.5px;color:#64748b">Solo las pendientes que se ven con tus filtros.</span></div><div class="tw" id="xg_plan"></div></div>';
@@ -444,6 +445,139 @@ async function subirDespacho() {
   const msg = '<div class="ok">✔ ' + fm(j.marcadas) + ' facturas marcadas como despachadas (' + fm(j.nuevas) + ' nuevas, ' + fm(j.yaMarcadas) + ' ya estaban).</div>'
     + (j.totalNo ? '<div class="err">' + fm(j.totalNo) + ' números del archivo no se encontraron en las facturas de Siesa: ' + esc(j.noEncontradas.slice(0, 40).join(', ')) + (j.totalNo > 40 ? '…' : '') + '</div>' : '');
   await cargar($('dfecha').value || D.fecha); const r = $('dres'); if (r) r.innerHTML = msg;
+}
+
+
+/* ===== Oportunidad de despacho: histórico por día, corte por hora, novedades y carga del Excel del año ===== */
+const API3 = API.replace('logistica-datos', 'logistica-historico');
+let OP = { d: null, mes: '', cargando: false, msg: '', items: null, arch: '', hojas: 0, res: '' };
+async function api3(b) {
+  try { const r = await fetch(API3 + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json().catch(() => ({ error: 'Respuesta no válida' })); } catch (e) { return { error: 'Sin conexión' }; }
+}
+async function opoTab() { TAB = 'opo'; pintar(); if (!OP.d) await opoCargar(); }
+async function opoCargar() {
+  OP.cargando = true; if (TAB === 'opo') pintar();
+  const j = await api3({ accion: 'historico', desde: D.hoy.slice(0, 4) + '-01-01', hasta: D.hoy });
+  OP.cargando = false; if (j.ok) { OP.d = j; OP.msg = ''; } else OP.msg = j.error || 'No se pudo cargar';
+  if (TAB === 'opo') pintar();
+}
+const opoIso = d => new Date(d.getTime() + 12 * 3600e3).toISOString().slice(0, 10);
+function opoLeer(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return;
+  const rd = new FileReader();
+  rd.onload = e => {
+    try {
+      const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true }), seen = new Map(); let hojas = 0;
+      wb.SheetNames.forEach(nm => {
+        const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let n = 0;
+        M.forEach(r => {
+          let fecha = '', guia = '', docs = [];
+          r.forEach(c => {
+            if (Object.prototype.toString.call(c) === '[object Date]') { if (!fecha && !isNaN(c)) fecha = opoIso(c); return; }
+            const t = String(c == null ? '' : c).trim(); if (!t) return;
+            const m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (m && !fecha) { fecha = m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2); return; }
+            if (!guia && /^'?\d{10,14}$/.test(t)) { guia = t.replace(/\D/g, ''); return; }
+            if (t.length <= 40) for (const x of t.matchAll(/\b(VE|VZ|VM)\s*0*(\d{4,6})\b/gi)) docs.push(x[1].toUpperCase() + x[2]);
+          });
+          if (fecha && docs.length) { n++; docs.forEach(doc => { if (!seen.has(doc)) seen.set(doc, { doc, fecha, guia }); }); }
+        });
+        if (n) hojas++;
+      });
+      OP.items = [...seen.values()]; OP.arch = f.name; OP.hojas = hojas; OP.res = '';
+    } catch (err) { OP.items = null; OP.res = '<div class="err">No pude leer el archivo.</div>'; }
+    pintar();
+  };
+  rd.readAsArrayBuffer(f);
+}
+async function opoSubir() {
+  const L = OP.items || []; if (!L.length) return; let m = 0, nu = 0, ya = 0, no = 0; const sinEnc = [];
+  const bt = document.querySelector('#opres .btn'); if (bt) bt.disabled = true;
+  for (let i = 0; i < L.length; i += 400) {
+    $('opres').innerHTML = '<div class="hint">⏳ Cargando ' + fm(Math.min(i + 400, L.length)) + ' de ' + fm(L.length) + '…</div>';
+    const j = await api3({ accion: 'cargar', items: L.slice(i, i + 400), archivo: OP.arch });
+    if (!j.ok) { $('opres').innerHTML = '<div class="err">' + esc(j.error || 'No se pudo guardar') + ' (se alcanzaron a cargar ' + fm(m) + ')</div>'; return; }
+    m += j.marcadas; nu += j.nuevas; ya += j.yaMarcadas; no += j.totalNo; sinEnc.push(...j.noEncontradas);
+  }
+  OP.items = null; OP.d = null;
+  OP.res = '<div class="ok">✔ ' + fm(m) + ' facturas marcadas con su fecha de despacho (' + fm(nu) + ' nuevas, ' + fm(ya) + ' ya estaban).</div>' + (no ? '<div class="err">' + fm(no) + ' números del archivo no están en las facturas de Siesa (por ejemplo ' + esc(sinEnc.slice(0, 20).join(', ')) + ').</div>' : '');
+  await opoCargar();
+}
+async function opoNov(el) {
+  const j = await api3({ accion: 'novedad', fecha: el.dataset.f, texto: el.value });
+  if (!j.ok) { alert(j.error || 'No se pudo guardar la novedad'); return; }
+  if (OP.d) { OP.d.novedades = OP.d.novedades.filter(x => x.fecha !== el.dataset.f); if (el.value.trim()) OP.d.novedades.push({ fecha: el.dataset.f, texto: el.value.trim() }); }
+  el.style.background = '#dcfce7'; setTimeout(() => { el.style.background = ''; }, 1200);
+}
+async function opoCorte() {
+  const h = $('opcorte').value; const j = await api3({ accion: 'corte_hora', hora: h });
+  if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; } OP.d = null; await opoCargar();
+}
+function opoFilas() {
+  const d = OP.d, nov = {}; d.novedades.forEach(n => nov[n.fecha] = n.texto);
+  const DS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+  return d.dias.map(x => {
+    const est = x.sin_datos ? 'Sin relación cargada' : x.fecha >= d.hoy ? 'En curso' : 'Medido';
+    const ok1 = x.a_tiempo + x.un_dia;
+    return { fecha: x.fecha, dia: DS[new Date(x.fecha + 'T12:00:00Z').getUTCDay()], fac: x.facturas, u: Number(x.unidades) || 0, val: Number(x.valor) || 0, ok: x.a_tiempo, pok: x.facturas ? Math.round(1000 * x.a_tiempo / x.facturas) / 10 : '', uno: x.un_dia, tarde: x.tarde, sin: x.sin_despacho, p1: x.facturas ? Math.round(1000 * ok1 / x.facturas) / 10 : '', vok: Number(x.valor_a_tiempo) || 0, est, nov: nov[x.fecha] || '' };
+  });
+}
+function opoPintar() {
+  const d = OP.d;
+  const carga = '<div class="card"><h2>📥 Relación de despachos del año (Excel)</h2><div class="cb"><div class="bar" style="margin-top:0"><input type="file" id="opfile" accept=".xlsx,.xls" onchange="opoLeer(this)">'
+    + (OP.items ? '<span style="font-size:12px;font-weight:700">' + fm(OP.items.length) + ' facturas con fecha en ' + OP.hojas + ' hoja(s) de «' + esc(OP.arch) + '»</span><button class="btn" onclick="opoSubir()">Cargar al histórico</button>' : '') + '</div><div id="opres">' + OP.res + '</div></div>'
+    + '<div class="hint">Lee todas las hojas del Excel (una por mes). Cada factura se marca como despachada en la fecha que trae su fila; las que ya estaban marcadas conservan su fecha. Se puede volver a subir sin duplicar.</div></div>';
+  if (!d) return carga + '<div class="card"><div class="cb">' + (OP.cargando ? '⏳ Calculando la oportunidad de despachos…' : esc(OP.msg || '')) + '</div></div>';
+  const meses = [...new Set(d.dias.filter(x => !x.sin_datos).map(x => x.fecha.slice(0, 7)))]; if (!OP.mes || (OP.mes !== 'todo' && !meses.includes(OP.mes))) OP.mes = meses[meses.length - 1] || 'todo';
+  const R = opoFilas().filter(r => r.est === 'Medido' && (OP.mes === 'todo' || r.fecha.slice(0, 7) === OP.mes));
+  const S = R.reduce((a, r) => ({ fac: a.fac + r.fac, ok: a.ok + r.ok, uno: a.uno + r.uno, tarde: a.tarde + r.tarde, sin: a.sin + r.sin, val: a.val + r.val, vok: a.vok + r.vok }), { fac: 0, ok: 0, uno: 0, tarde: 0, sin: 0, val: 0, vok: 0 });
+  const kp = (l, v, s) => '<div class="kpi"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + (s || '') + '</div></div>';
+  const kpis = '<div class="kpis">' + kp('Oportunidad el mismo día', pct(S.ok, S.fac), fm(S.ok) + ' de ' + fm(S.fac) + ' facturas')
+    + kp('Con 1 día hábil de plazo', pct(S.ok + S.uno, S.fac), fm(S.ok + S.uno) + ' facturas')
+    + kp('Oportunidad en valor', pct(S.vok, S.val), 'del valor facturado salió a tiempo')
+    + kp('Tarde', fm(S.tarde), 'salieron con más de 1 día hábil')
+    + kp('Sin despacho registrado', fm(S.sin), 'no están en ninguna relación') + '</div>';
+  const sel = '<div class="bar"><label style="font-size:11px;color:#64748b">Período</label><select class="sel" onchange="OP.mes=this.value;pintar()">' + meses.map(m => '<option value="' + m + '"' + (m === OP.mes ? ' selected' : '') + '>' + m + '</option>').join('') + '<option value="todo"' + (OP.mes === 'todo' ? ' selected' : '') + '>Todo el año</option></select>'
+    + '<span style="font-size:11px;color:#64748b;margin-left:12px">Corte por hora (factura hecha después de esta hora sale el siguiente día hábil)</span>'
+    + (d.admin ? '<input type="time" id="opcorte" value="' + esc(d.corte) + '"><button class="btn g" onclick="opoCorte()">Guardar corte</button>' : '<b style="margin-left:6px">' + esc(d.corte) + '</b>') + '</div>';
+  const hint = '<div class="hint">Cómo se mide: una factura debe salir el mismo día si se hizo en día hábil hasta la hora de corte; si se hizo después, o en fin de semana, debe salir el siguiente día hábil. «A tiempo» = salió en esa fecha o antes; «1 día hábil» = salió un día hábil después; «Tarde» = más; «Sin despacho» = no aparece en ninguna relación cargada. Los días anteriores a la primera relación y el día en curso no se miden. Anota en «Novedad» lo que explique cada día.</div>';
+  const tabla = '<div class="card"><h2>Oportunidad por día</h2>' + xgBar('opo') + '<div class="tw" id="xg_opo"></div></div>';
+  const mrows = '<div class="card"><h2>Resumen por mes</h2>' + xgBar('opm') + '<div class="tw" id="xg_opm"></div></div>';
+  return carga + sel + kpis + hint + mrows + tabla;
+}
+function opoMontar() {
+  const d = OP.d; if (!d) return;
+  const todas = opoFilas();
+  const pill = e => '<span class="pill ' + (e === 'Medido' ? 'p-ok' : e === 'En curso' ? 'p-or' : 'p-bl') + '">' + e + '</span>';
+  xgInit('opo', [
+    { k: 'fecha', t: 'Debía salir el', v: r => r.fecha, date: true, al: true },
+    { k: 'dia', t: 'Día', v: r => r.dia, al: true },
+    { k: 'fac', t: 'Facturas', v: r => r.fac, num: true, sum: true },
+    { k: 'u', t: 'Unidades', v: r => r.u, num: true, sum: true },
+    { k: 'val', t: 'Valor', v: r => Math.round(r.val), num: true, sum: true },
+    { k: 'ok', t: 'A tiempo', v: r => r.ok, num: true, sum: true },
+    { k: 'pok', t: '% a tiempo', v: r => r.pok, num: true },
+    { k: 'uno', t: '1 día hábil', v: r => r.uno, num: true, sum: true },
+    { k: 'tarde', t: 'Tarde', v: r => r.tarde, num: true, sum: true },
+    { k: 'sin', t: 'Sin despacho', v: r => r.sin, num: true, sum: true },
+    { k: 'p1', t: '% con 1 día hábil', v: r => r.p1, num: true },
+    { k: 'est', t: 'Estado', v: r => r.est, h: r => pill(r.est) },
+    { k: 'nov', t: 'Novedad', v: r => r.nov, wrap: true, h: r => '<input class="q" style="width:100%;min-width:240px" data-f="' + r.fecha + '" value="' + esc(r.nov) + '" placeholder="Novedad del día…" onchange="opoNov(this)">' }
+  ], { rows: todas.slice().reverse().filter(r => OP.mes === 'todo' || r.fecha.slice(0, 7) === OP.mes || r.est !== 'Medido' && r.fecha.slice(0, 7) === OP.mes), nombre: 'Oportunidad_despachos' });
+  const M = {}; todas.filter(r => r.est === 'Medido').forEach(r => { const k = r.fecha.slice(0, 7), o = M[k] || (M[k] = { mes: k, dias: 0, fac: 0, ok: 0, uno: 0, tarde: 0, sin: 0, val: 0, vok: 0 }); o.dias++; o.fac += r.fac; o.ok += r.ok; o.uno += r.uno; o.tarde += r.tarde; o.sin += r.sin; o.val += r.val; o.vok += r.vok; });
+  const mr = Object.values(M).map(o => Object.assign(o, { p0: o.fac ? Math.round(1000 * o.ok / o.fac) / 10 : '', p1: o.fac ? Math.round(1000 * (o.ok + o.uno) / o.fac) / 10 : '', pv: o.val ? Math.round(1000 * o.vok / o.val) / 10 : '' }));
+  xgInit('opm', [
+    { k: 'mes', t: 'Mes', v: r => r.mes, al: true },
+    { k: 'dias', t: 'Días medidos', v: r => r.dias, num: true, sum: true },
+    { k: 'fac', t: 'Facturas', v: r => r.fac, num: true, sum: true },
+    { k: 'ok', t: 'A tiempo', v: r => r.ok, num: true, sum: true },
+    { k: 'p0', t: '% mismo día', v: r => r.p0, num: true },
+    { k: 'uno', t: '1 día hábil', v: r => r.uno, num: true, sum: true },
+    { k: 'p1', t: '% con 1 día hábil', v: r => r.p1, num: true },
+    { k: 'tarde', t: 'Tarde', v: r => r.tarde, num: true, sum: true },
+    { k: 'sin', t: 'Sin despacho', v: r => r.sin, num: true, sum: true },
+    { k: 'pv', t: '% en valor a tiempo', v: r => r.pv, num: true }
+  ], { rows: mr, nombre: 'Oportunidad_por_mes' });
+  xgPaint('opo'); xgPaint('opm');
 }
 
 /* ===== Accesos (solo administrador) ===== */
