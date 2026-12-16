@@ -235,9 +235,10 @@ function pintar() {
     + '<div class="bar pad"><button class="btn" onclick="guardarCortes()">Guardar cortes</button></div><div class="hint">Las facturas de la serie con número mayor al corte no entran hoy: quedan como «Fuera de corte» y pasan solas al plan de mañana. Deja el campo vacío para quitar el corte.</div></div>';
   const carga = '<div class="card"><h2>📥 Relación de despacho (Excel)</h2><div class="cb"><div class="bar" style="margin-top:0"><input type="file" id="dfile" accept=".xlsx,.xls,.csv" onchange="leerExcel(this)"><span class="fechab"><label style="font-size:11px;color:#64748b">Despachado el</label><input type="date" id="dfecha" value="' + D.fecha + '"></span></div><div id="dres"></div></div>'
     + '<div class="hint">Sube el archivo al final del día. Todas las facturas que traiga se marcan como despachadas en esa fecha; las que no aparezcan quedan pendientes y pasan al día siguiente.</div></div>';
-  const tabs = '<div class="tabs"><button class="tab' + (TAB === 'plan' ? ' on' : '') + '" onclick="TAB=\'plan\';pintar()">Plan del día</button><button class="tab' + (TAB === 'hist' ? ' on' : '') + '" onclick="TAB=\'hist\';pintar()">Histórico por día</button><button class="tab' + (TAB === 'opo' ? ' on' : '') + '" onclick="opoTab()">⏱ Oportunidad</button><button class="tab' + (TAB === 'dev' ? ' on' : '') + '" onclick="devTab()">↩️ Devoluciones</button>' + (D.admin ? '<button class="tab" onclick="accesos()">🔐 Accesos</button>' : '') + '</div>';
+  const tabs = '<div class="tabs"><button class="tab' + (TAB === 'plan' ? ' on' : '') + '" onclick="TAB=\'plan\';pintar()">Plan del día</button><button class="tab' + (TAB === 'hist' ? ' on' : '') + '" onclick="TAB=\'hist\';pintar()">Histórico por día</button><button class="tab' + (TAB === 'opo' ? ' on' : '') + '" onclick="opoTab()">⏱ Oportunidad</button><button class="tab' + (TAB === 'ent' ? ' on' : '') + '" onclick="entTab()">📦 Entradas a bodega</button><button class="tab' + (TAB === 'dev' ? ' on' : '') + '" onclick="devTab()">↩️ Devoluciones</button>' + (D.admin ? '<button class="tab" onclick="accesos()">🔐 Accesos</button>' : '') + '</div>';
   const nav = '<div class="bar"><span class="fechab"><button class="btn g" onclick="irFecha(sumaDias(FECHA,-1))">◀</button><input type="date" value="' + D.fecha + '" onchange="irFecha(this.value)"><button class="btn g" onclick="irFecha(sumaDias(FECHA,1))">▶</button><button class="btn g" onclick="irFecha(D.hoy)">Hoy</button><button class="btn g" onclick="cargar(FECHA)"><i class="ic-sync"></i> Actualizar</button></span><button class="btn g sm" style="margin-left:auto" title="Subir el Excel de la transportadora o la relación de despacho" onclick="CARGA=!CARGA;pintar()">📥 Relación de despacho</button></div>';
   if (TAB === 'opo') { $('app').innerHTML = tabs + opoPintar(); opoMontar(); return; }
+  if (TAB === 'ent') { $('app').innerHTML = tabs + entPintar(); entMontar(); return; }
   if (TAB === 'dev') { $('app').innerHTML = tabs + devPintar(); if (DV.l) xgPaint('dev'); return; }
   let cuerpo;
   if (TAB === 'plan') cuerpo = '<div class="card"><h2>Facturas del plan · ' + fechaL(D.fecha) + '</h2>' + xgBar('plan', '<select class="sel" onchange="xgEst(\'plan\',this.value)">' + [['', 'Ver: todas'], ['plan', 'A despachar hoy (plan)'], ['arr', 'Arrastre de días anteriores'], ['pend', 'Solo pendientes (sin despachar)'], ['desp', 'Solo despachadas'], ['fuera', 'Solo fuera de corte']].map(o => '<option value="' + o[0] + '"' + ((XG.plan && XG.plan.estv || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><button class="btn" onclick="excelCompleto()">📊 Excel completo (día + mes)</button><button class="btn g" onclick="itemsVista()">📦 Ítems de esta vista</button>') + '<div class="bar pad"><button class="btn" onclick="marcarVisibles()">✔ Marcar visibles como despachadas</button><span style="font-size:11.5px;color:#64748b">Solo las pendientes que se ven con tus filtros.</span></div><div class="tw" id="xg_plan"></div></div>';
@@ -578,6 +579,73 @@ function opoMontar() {
     { k: 'pv', t: '% en valor a tiempo', v: r => r.pv, num: true }
   ], { rows: mr, nombre: 'Oportunidad_por_mes' });
   xgPaint('opo'); xgPaint('opm');
+}
+
+
+/* ===== Entradas a bodega: contenedores/BL que Abastecimiento reporta en camino; Logística confirma qué llegó ===== */
+const API4 = API.replace('logistica-datos', 'logistica-entradas');
+let EN = { d: null, sel: '', cargando: false, msg: '' };
+async function api4(b) {
+  try { const r = await fetch(API4 + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json().catch(() => ({ error: 'Respuesta no válida' })); } catch (e) { return { error: 'Sin conexión' }; }
+}
+async function entTab() { TAB = 'ent'; pintar(); if (!EN.d) await entCargar(); }
+async function entCargar() {
+  EN.cargando = true; if (TAB === 'ent') pintar();
+  const j = await api4({ accion: 'lista' }); EN.cargando = false;
+  if (j.ok) { EN.d = j; EN.msg = ''; } else EN.msg = j.error || 'No se pudo cargar';
+  if (TAB === 'ent') pintar();
+}
+function entEst(b) { return b.log_recibido ? 'Recibido por Logística' : b.parcial ? 'Recibido parcial' : b.eta && b.eta <= EN.d.hoy ? 'Debió llegar' : b.fase >= 7 ? 'Por llegar (nacionalizando)' : b.fase === 6 ? 'En tránsito' : 'Por llegar'; }
+function entPintar() {
+  const d = EN.d; if (!d) return '<div class="card"><div class="cb">' + (EN.cargando ? '⏳ Cargando las entradas…' : esc(EN.msg || '')) + '</div></div>';
+  const pend = d.bls.filter(b => !b.log_recibido), at = pend.filter(b => b.eta && b.eta <= d.hoy), rec = d.bls.filter(b => b.log_recibido);
+  const sum = (L, k) => L.reduce((t, b) => t + (Number(b[k]) || 0), 0);
+  const kp = (l, v, s) => '<div class="kpi"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + (s || '') + '</div></div>';
+  const kpis = '<div class="kpis">' + kp('Por recibir', fm(pend.length) + ' BL', fm(Math.round(sum(pend, 'cbm'))) + ' m³ · ' + fm(sum(pend, 'cant')) + ' und')
+    + kp('Debieron llegar', fm(at.length) + ' BL', 'ETA ya pasó y no los has confirmado') + kp('Recibidos (últimos 45 días)', fm(rec.length) + ' BL', fm(Math.round(sum(rec, 'cbm'))) + ' m³') + '</div>';
+  const hint = '<div class="hint">Lista de lo que Abastecimiento reporta en camino (BL, contenedor, CBM). Cuando llegue, abre el BL, revisa referencia y cantidad recibida y pulsa «Confirmar recibido». Tu confirmación queda guardada aparte, con fecha y quién la hizo, para contrastarla con el dato de Abastecimiento; no lo modifica.</div>';
+  return kpis + hint + '<div class="card"><h2>📦 Contenedores / BL</h2>' + xgBar('ent') + '<div class="tw" id="xg_ent"></div></div><div id="ent_det">' + entDetalle() + '</div>';
+}
+function entMontar() {
+  const d = EN.d; if (!d) return;
+  const pill = e => '<span class="pill ' + (e === 'Recibido por Logística' ? 'p-ok' : e === 'Debió llegar' ? 'p-rd' : e === 'Recibido parcial' ? 'p-or' : 'p-bl') + '">' + e + '</span>';
+  const rows = d.bls.map(b => Object.assign({}, b, { est: entEst(b), nit: b.items.length }));
+  xgInit('ent', [
+    { k: 'bl', t: 'BL', v: r => r.bl, h: r => '<a class="lnk" href="#" onclick="entAbrir(\'' + esc(r.bl).replace(/'/g, '') + '\');return false">' + esc(r.bl) + '</a>' },
+    { k: 'eta', t: 'ETA', v: r => r.eta, date: true, al: true },
+    { k: 'est', t: 'Estado', v: r => r.est, h: r => pill(r.est) },
+    { k: 'estA', t: 'Etapa en Abastecimiento', v: r => r.estado },
+    { k: 'agente', t: 'Agente', v: r => r.agente },
+    { k: 'cont', t: 'Contenedor', v: r => r.cont },
+    { k: 'cbm', t: 'CBM (m³)', v: r => r.cbm, num: true, sum: true },
+    { k: 'cant', t: 'Unidades', v: r => r.cant, num: true, sum: true },
+    { k: 'nit', t: 'Ítems', v: r => r.nit, num: true },
+    { k: 'ocs', t: 'OC', v: r => [...new Set(r.items.map(i => i.oc))].join(', '), wrap: true }
+  ], { rows, nombre: 'Entradas_a_bodega' });
+  xgPaint('ent');
+}
+function entAbrir(bl) { EN.sel = EN.sel === bl ? '' : bl; $('ent_det').innerHTML = entDetalle(); const e = $('ent_det'); if (EN.sel && e) e.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+function entDetalle() {
+  const b = EN.d && EN.d.bls.find(x => x.bl === EN.sel); if (!b) return '';
+  const hoy = EN.d.hoy;
+  const filas = b.items.map((i, ix) => '<tr><td>' + esc(i.oc) + '</td><td><b>' + esc(i.ref) + '</b></td><td style="white-space:normal;min-width:180px">' + esc(i.desc) + '</td><td style="text-align:right">' + fm(i.cant) + '</td><td style="text-align:right">' + (i.cajas == null ? '—' : fm(i.cajas)) + '</td><td style="text-align:right">' + (i.cbm ? i.cbm.toFixed(2) : '—') + '</td><td>' + esc(i.estado) + '</td>'
+    + '<td><input type="number" min="0" id="ent_q' + ix + '" style="width:90px" value="' + (i.recibida != null ? i.recibida : i.cant) + '"></td><td>' + (i.recibida != null ? '<span class="pill p-ok">✔ ' + fm(i.recibida) + ' · ' + esc(i.fechaRec || '') + '</span><div style="font-size:10px;color:#64748b">' + esc(i.usuario || '') + '</div>' : '<span style="color:#94a3b8">pendiente</span>') + '</td></tr>').join('');
+  return '<div class="card"><h2>BL ' + esc(b.bl) + ' · ' + esc(entEst(b)) + '</h2><div class="cb"><div style="font-size:12px;color:#475569;margin-bottom:8px">ETA ' + esc(b.eta || '—') + ' · ' + esc(b.agente || 'sin agente') + ' · ' + esc(b.cont || 's/contenedor') + ' · ' + fm(Math.round(b.cbm)) + ' m³</div>'
+    + '<div class="tw"><table><thead><tr><th>OC</th><th>Ref.</th><th>Descripción</th><th>Esperado</th><th>Cajas</th><th>CBM</th><th>Etapa Abast.</th><th>Recibido</th><th>Confirmación</th></tr></thead><tbody>' + filas + '</tbody></table></div>'
+    + '<div class="bar pad"><span class="fechab"><label style="font-size:11px;color:#64748b">Recibido el</label><input type="date" id="ent_f" value="' + hoy + '" max="' + hoy + '"></span><input id="ent_n" class="q" style="min-width:260px" placeholder="Nota (faltantes, daños, observaciones)…"><button class="btn" onclick="entRecibir()">✔ Confirmar recibido</button><button class="btn g" onclick="entQuitar()">↩ Quitar confirmación</button></div>'
+    + '<div class="hint">Las cantidades que escribas son lo que realmente recibió Logística. Si llegó menos, corrige la cantidad y deja la nota.</div></div></div>';
+}
+async function entRecibir() {
+  const b = EN.d.bls.find(x => x.bl === EN.sel); if (!b) return;
+  const lineas = b.items.map((i, ix) => ({ oc: i.oc, ref: i.ref, esperada: i.cant, recibida: $('ent_q' + ix).value === '' ? NaN : Number($('ent_q' + ix).value) }));
+  if (lineas.some(l => isNaN(l.recibida) || l.recibida < 0)) { alert('Revisa las cantidades recibidas (no pueden estar vacías ni ser negativas).'); return; }
+  const j = await api4({ accion: 'recibir', bl: b.bl, fecha: $('ent_f').value, nota: $('ent_n').value, lineas });
+  if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; }
+  await entCargar();
+}
+async function entQuitar() {
+  if (!confirm('¿Quitar la confirmación de recibido de este BL? Volverá a quedar por recibir.')) return;
+  const j = await api4({ accion: 'quitar', bl: EN.sel }); if (!j.ok) { alert(j.error || 'No se pudo quitar'); return; } await entCargar();
 }
 
 /* ===== Accesos (solo administrador) ===== */
