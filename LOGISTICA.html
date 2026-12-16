@@ -411,7 +411,7 @@ function leerExcel(inp) {
     try {
       const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true }), ws = wb.Sheets[wb.SheetNames[0]], M = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
       ARCH = { nombre: f.name, M, h: 0, col: -1, todas: null };
-      try { const t = opoParse(wb); if (t.items.length) { ARCH.todas = t.items; ARCH.hojas = t.hojas; } } catch (er) { }
+      try { const t = opoParse(wb); if (t.items.length) { ARCH.todas = t.items; ARCH.hojas = t.hojas; ARCH.sinf = t.sinf; } } catch (er) { }
       let h = M.findIndex(r => r.some(c => /factura|documento|\bdoc\b|n[uú]mero|nro/i.test(String(c)))); if (h < 0 || h > 15) h = 0; ARCH.h = h;
       const enc = (M[h] || []).map(c => String(c)); let col = enc.findIndex(c => /factura/i.test(c));
       if (col < 0) col = enc.findIndex(c => /documento|\bdoc\b/i.test(c));
@@ -451,7 +451,8 @@ async function subirDespacho() {
       m += j.marcadas; nu += j.nuevas; ya += j.yaMarcadas; no += j.totalNo; sin.push(...j.noEncontradas);
     }
     OP.d = null; await cargar($('dfecha').value || D.fecha);
-    const r = $('dres'); if (r) r.innerHTML = '<div class="ok">✔ ' + fm(m) + ' facturas marcadas con su fecha de despacho (' + fm(nu) + ' nuevas, ' + fm(ya) + ' ya estaban).</div>' + (no ? '<div class="err">' + fm(no) + ' números del archivo no están en las facturas de Siesa: ' + esc(sin.slice(0, 30).join(', ')) + '</div>' : '');
+    const r = $('dres'); if (r) r.innerHTML = '<div class="ok">✔ ' + fm(m) + ' facturas marcadas con su fecha de despacho (' + fm(nu) + ' nuevas, ' + fm(ya) + ' ya estaban).</div>' + (no ? '<div class="err">' + fm(no) + ' números del archivo no están en las facturas de Siesa: ' + esc(sin.slice(0, 30).join(', ')) + '</div>' : '') + '<div id="dsug"></div>';
+    sugPintar(ARCH.sinf || []);
     return;
   }
   const items = ARCH.guias ? itemsExcel() : [], nums = numsExcel(); if (!items.length && !nums.length) return; const b = document.querySelector('#dres .btn'); if (b) { b.disabled = true; b.textContent = '⏳ Guardando…'; }
@@ -478,23 +479,25 @@ async function opoCargar() {
 }
 const opoIso = d => new Date(d.getTime() + 12 * 3600e3).toISOString().slice(0, 10);
 function opoParse(wb) {
-  const seen = new Map(); let hojas = 0;
+  const seen = new Map(), sinf = new Map(); let hojas = 0;
   wb.SheetNames.forEach(nm => {
-    const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let n = 0;
+    const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let n = 0, di = -1, ci = -1, ti = -1;
+    for (let i = 0; i < Math.min(M.length, 5); i++) { const h = M[i].map(x => String(x).toLowerCase()); const a = h.findIndex(x => /destinatario/.test(x) && /nom/.test(x)); if (a >= 0) { di = a; ci = h.findIndex(x => /ciudest|ciudad/.test(x)); ti = h.findIndex(x => /dice_contener|contener/.test(x)); break; } }
     M.forEach(r => {
-      let fecha = '', guia = '', docs = [];
+      let fecha = '', guia = '', docs = [], gi = -1;
       r.forEach(c => {
         if (Object.prototype.toString.call(c) === '[object Date]') { if (!fecha && !isNaN(c)) fecha = opoIso(c); return; }
         const t = String(c == null ? '' : c).trim(); if (!t) return;
         const m = t.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (m && !fecha) { fecha = m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2); return; }
-        if (!guia && /^'?\d{10,14}$/.test(t)) { guia = t.replace(/\D/g, ''); return; }
+        if (!guia && /^'?\d{10,14}$/.test(t)) { guia = t.replace(/\D/g, ''); gi = r.indexOf(c); return; }
         if (t.length <= 40) for (const x of t.matchAll(/\b(VE|VZ|VM)\s*0*(\d{4,6})\b/gi)) docs.push(x[1].toUpperCase() + x[2]);
       });
       if (fecha && docs.length) { n++; docs.forEach(doc => { if (!seen.has(doc)) seen.set(doc, { doc, fecha, guia }); }); }
+      else if (fecha && guia && !docs.length) { const d0 = di >= 0 ? di : gi + 5, c0 = ci >= 0 ? ci : gi + 7; sinf.set(guia, { guia, fecha, cliente: String(r[d0] == null ? '' : r[d0]).trim(), ciudad: String(r[c0] == null ? '' : r[c0]).trim(), nota: ti >= 0 ? String(r[ti] == null ? '' : r[ti]).trim() : '' }); }
     });
     if (n) hojas++;
   });
-  return { items: [...seen.values()], hojas };
+  return { items: [...seen.values()], hojas, sinf: [...sinf.values()].filter(x => x.cliente) };
 }
 function opoLeer(inp) {
   const f = inp.files && inp.files[0]; if (!f) return;
@@ -844,6 +847,33 @@ function proMontar() {
   ['prz', 'prc', 'prd', 'prg'].forEach(i => xgPaint(i));
 }
 
+/* ---- Guías del Excel sin número de factura: se proponen coincidencias por cliente y fecha para confirmar una a una ---- */
+const SUG = { l: [] };
+const sugT = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\bS\.? ?A\.? ?S?\b\.?/g, ' ').replace(/\bLTDA\b|\bSAS\b|\bSA\b|\bCIA\b|\bY\b|\bDE\b|\bDEL\b|\bLA\b|\bEL\b/g, ' ').replace(/[^A-Z0-9 ]+/g, ' ').split(/\s+/).filter(x => x.length >= 3);
+function sugPintar(sinf) {
+  const box = $('dsug'); if (!box) return;
+  const pend = (D.filas || []).filter(r => r[5] === 'pendiente').map(r => ({ doc: r[0], fecha: r[1], cli: r[2], u: r[3], t: sugT(r[2]) }));
+  const yaGuia = new Set((D.filas || []).map(r => String(r[8] || '').split(' ')[0].replace(/\D/g, '').replace(/^0+/, '')).filter(Boolean));
+  const L = [];
+  (sinf || []).forEach(x => {
+    if (yaGuia.has(String(x.guia).replace(/^0+/, ''))) return;
+    const tx = sugT(x.cliente); if (!tx.length) return; const set = new Set(tx);
+    const c = pend.filter(p => p.fecha <= x.fecha && p.t.length).map(p => { const k = p.t.filter(w => set.has(w)).length, sc = k / Math.min(p.t.length, tx.length); return { p, k, sc }; }).filter(o => o.k >= 2 && o.sc >= 0.75).sort((a, b) => b.sc - a.sc || (a.p.fecha < b.p.fecha ? 1 : -1));
+    if (c.length) L.push({ x, c: c.map(o => o.p).slice(0, 8) });
+  });
+  SUG.l = L;
+  if (!L.length) { box.innerHTML = '<div class="hint">' + ((sinf || []).length ? fm(sinf.length) + ' guías del Excel no traen número de factura y ninguna coincide con facturas pendientes del plan.' : '') + '</div>'; return; }
+  box.innerHTML = '<div class="card" style="margin-top:10px"><h2>🔎 Posibles coincidencias (guías del Excel sin número de factura)</h2><div class="cb"><div class="hint">Cada guía se compara por nombre del cliente con las facturas pendientes del plan. Revisa y confirma solo las que sean correctas.</div><div class="tw"><table><thead><tr><th>Fecha</th><th>Guía</th><th>Cliente en el Excel</th><th>Ciudad</th><th>Factura pendiente (Siesa)</th><th></th></tr></thead><tbody>'
+    + L.map((o, i) => '<tr><td>' + esc(o.x.fecha) + '</td><td>' + esc(o.x.guia) + '</td><td>' + esc(o.x.cliente) + (o.x.nota ? '<br><span style="color:#64748b;font-size:11px">' + esc(o.x.nota) + '</span>' : '') + '</td><td>' + esc(o.x.ciudad) + '</td><td><select class="sel" id="sg' + i + '">' + o.c.map(p => '<option value="' + esc(p.doc) + '">' + esc(p.doc) + ' · ' + esc(p.fecha) + ' · ' + esc(p.cli) + ' · ' + fm(p.u) + ' und</option>').join('') + '</select></td><td><button class="btn sm" onclick="sugOk(' + i + ')">✓ Confirmar</button></td></tr>').join('') + '</tbody></table></div></div></div>';
+}
+async function sugOk(i) {
+  const o = SUG.l[i], sel = $('sg' + i); if (!o || !sel) return;
+  const j = await api3({ accion: 'cargar', items: [{ doc: sel.value, fecha: o.x.fecha, guia: o.x.guia }], archivo: (ARCH && ARCH.nombre || '') + ' (coincidencia por cliente)' });
+  if (!j.ok || !j.marcadas) { alert(j.error || 'No se pudo marcar esa factura'); return; }
+  const rest = SUG.l.filter((_, k) => k !== i); await cargar($('dfecha') ? $('dfecha').value : D.fecha);
+  const r = $('dres'); if (r) r.innerHTML = '<div class="ok">✔ ' + esc(sel.value) + ' marcada como despachada el ' + esc(o.x.fecha) + '.</div><div id="dsug"></div>';
+  sugPintar(rest.map(z => z.x));
+}
 /* ===== Accesos (solo administrador) ===== */
 async function accesos() {
   const j = await api({ accion: 'pins' }); if (!j.ok) { alert(j.error || 'No disponible'); return; }
