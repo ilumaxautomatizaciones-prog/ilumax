@@ -70,11 +70,61 @@ async function entrar(){
     document.getElementById('login').style.display='none';document.getElementById('app').style.display='block';document.getElementById('quien').textContent=d.nombre;await cargar();
   }catch(e){er.textContent='No se pudo verificar. Intenta de nuevo.'}
 }
+
+// ---- Estado de resultados contable (Siesa, cuentas 4 a 7) ----
+const API2=API.replace('gerencia-resumen','gerencia-contabilidad');let ER=null,ERMSG='',ERBUSY=false,EM='';
+async function llamar2(extra){const r=await fetch(API2,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({},CR,extra||{}))});return await r.json().catch(()=>({error:'Respuesta no válida'}))}
+async function erLeer(){try{const d=await llamar2({accion:'leer'});if(d&&d.ok)ER=d.periodos}catch(e){}}
+function erFalta(forzar){const hoy=D.hoy,y=hoy.slice(0,4),mh=+hoy.slice(5,7),res=[];
+  for(let m=1;m<=mh;m++){const per=y+String(m).padStart(2,'0'),p=(ER||[]).find(x=>x.periodo===per);
+    for(const c of ['4','5','6','7']){const ts=p&&p.ts[c],edad=ts?Date.now()-Date.parse(ts):0;
+      if(!ts||(m===mh&&(forzar||edad>3*3600e3))||(m===mh-1&&edad>24*3600e3))res.push([per,c])}}
+  return res.reverse()}
+async function erCorrer(forzar){if(ERBUSY||!D)return;ERBUSY=true;let falla=0;
+  try{const f=erFalta(forzar);
+    for(let i=0;i<f.length;i++){ERMSG='Trayendo la contabilidad de Siesa… '+(i+1)+' de '+f.length+' ('+mny(f[i][0].slice(0,4)+'-'+f[i][0].slice(4))+', clase '+f[i][1]+')';if(TAB==='est')pintar();
+      const d=await llamar2({accion:'er',periodo:f[i][0],clase:f[i][1]});
+      if(!d.ok){falla++;ERMSG='Siesa no respondió ('+(d.error||'error')+'). Se reintenta al actualizar.';if(falla>=2)break;continue}
+      if(i%4===3){await erLeer();if(TAB==='est')pintar()}}
+    if(!falla)ERMSG='';
+  }catch(e){ERMSG='No se pudo completar la lectura de Siesa. Se reintenta al actualizar.'}
+  await erLeer();ERBUSY=false;pintar()}
+function erCalc(p){const g=p.g||{},v=k=>Number(g[k])||0,suma=(f)=>Object.keys(g).filter(f).reduce((s,k)=>s+v(k),0);
+  const ing=-v('41'),otI=-suma(k=>k[0]==='4'&&k!=='41'),costo=suma(k=>k[0]==='6'||k[0]==='7'),gAd=v('51'),gVe=v('52'),gNo=suma(k=>k[0]==='5'&&!['51','52','54','59'].includes(k)),imp=v('54');
+  const bruta=ing-costo,oper=bruta-gAd-gVe,antes=oper+otI-gNo,neta=antes-imp;
+  return {ing,otI,costo,gAd,gVe,gNo,imp,bruta,oper,antes,neta,gastos:gAd+gVe+gNo+imp,completo:['4','5','6','7'].every(c=>p.ts&&p.ts[c])}}
+function erPanel(){
+  const pf=x=>x==null||!isFinite(x)?'—':String(Math.round(x*10)/10).replace('.',',')+'%';
+  const ERP=(ER||[]).filter(p=>p.ts&&p.ts['4']);
+  const msg=(ERMSG?'<div class="pend" style="margin-bottom:12px">'+esc(ERMSG)+'</div>':'');
+  const btn='<div style="margin:0 0 12px"><button class="tb" onclick="erCorrer(true)"'+(ERBUSY?' disabled':'')+'>Actualizar contabilidad desde Siesa</button></div>';
+  if(!ERP.length)return msg+btn+'<div class="pend">'+(ER===null?'Cargando…':ERBUSY?'Se está trayendo la contabilidad de Siesa por primera vez; puede tardar unos minutos. Las cifras aparecen mes a mes.':'Aún no hay contabilidad cargada. Pulsa el botón para traerla de Siesa.')+'</div>';
+  const R=ERP.map(p=>Object.assign({periodo:p.periodo,mes:p.periodo.slice(0,4)+'-'+p.periodo.slice(4),p},erCalc(p)));
+  if(!EM||!R.find(x=>x.periodo===EM))EM=R[R.length-1].periodo;
+  const c=R.find(x=>x.periodo===EM),ant=R[R.findIndex(x=>x.periodo===EM)-1];
+  const pm=(a,b)=>b?pf(a/b*100):'—';
+  const kp=c.completo?'':' · mes incompleto';
+  const top=(cl)=>{const t=(c.p.top||{})[cl]||[];return t.length?TBL(['Cuenta','Nombre','Valor'],t.map(x=>[esc(x[0]),esc(x[1]),C0(x[2])])):'<div class="sub">Sin movimientos.</div>'};
+  const fila=(n,f,neg)=>[n].concat(R.map(x=>C0(f(x))));
+  const head=['Concepto'].concat(R.map(x=>mn(x.mes)));
+  return msg+btn
+   +'<div class="cmp"><b>Mes</b> <select onchange="EM=this.value;pintar()">'+R.map(x=>'<option value="'+x.periodo+'"'+(x.periodo===EM?' selected':'')+'>'+mny(x.mes)+'</option>').join('')+'</select></div>'
+   +'<div class="g4">'+K('Ingresos operacionales',C0(c.ing),mny(c.mes)+kp+(ant?' · '+(vp(pc(c.ing,ant.ing))||''):''))
+   +K('Utilidad bruta',C0(c.bruta),'Margen bruto '+pm(c.bruta,c.ing)+' (ventas menos costo de ventas)',c.bruta<0?'red':'')
+   +K('Gastos totales',C0(c.gastos),'Operacionales '+C0(c.gAd+c.gVe)+(ant?' · '+(vp(pc(c.gastos,ant.gastos),true)||''):''))
+   +K('Utilidad neta',C0(c.neta),'Margen neto '+pm(c.neta,c.ing),c.neta<0?'red':'grn')+'</div>'
+   +'<div class="g2">'+PNL('Ingresos, mes a mes','Cuentas 41 (operacionales), aprobadas en Siesa',HB(R.map((x,i)=>({n:mny(x.mes)+(x.completo?'':' (incompleto)'),v:Math.max(0,x.ing),cur:x.periodo===EM,p:i?pc(x.ing,R[i-1].ing):null}))))
+   +PNL('Gastos totales, mes a mes','Clase 5: administración, ventas, no operacionales e impuestos',HB(R.map((x,i)=>({n:mny(x.mes),v:Math.max(0,x.gastos),cur:x.periodo===EM,p:i?pc(x.gastos,R[i-1].gastos):null}))))+'</div>'
+   +'<div class="p" style="margin-top:14px"><h3>Gastos más grandes de '+mny(c.mes)+'</h3><div class="sb">Cuentas de la clase 5 con mayor valor</div>'+top('5')+'</div>'
+   +DET('Ver estado de resultados mes a mes y costos',
+     '<div style="overflow:auto">'+TBL(head,[fila('Ingresos operacionales',x=>x.ing),fila('Otros ingresos',x=>x.otI),fila('Costo de ventas',x=>x.costo),fila('Utilidad bruta',x=>x.bruta),fila('Gastos de administración (51)',x=>x.gAd),fila('Gastos de ventas (52)',x=>x.gVe),fila('Utilidad operacional',x=>x.oper),fila('Gastos no operacionales',x=>x.gNo),fila('Impuestos (54)',x=>x.imp),fila('Utilidad neta',x=>x.neta),['Margen bruto'].concat(R.map(x=>pm(x.bruta,x.ing))),['Margen operacional'].concat(R.map(x=>pm(x.oper,x.ing))),['Margen neto'].concat(R.map(x=>pm(x.neta,x.ing)))])+'</div>'
+     +'<div class="p" style="margin-top:14px"><h3>Costos más grandes de '+mny(c.mes)+'</h3>'+top('6')+'</div>')
+   +'<div class="nota" style="margin-top:12px">Movimientos contables aprobados de Siesa (cuentas 4 a 7), sin asientos de cierre. El mes en curso está incompleto hasta que se cierre. Puede diferir del estado de resultados oficial si hay ajustes o cierres posteriores.</div>'}
 async function cargar(){
   const m=document.getElementById('m');m.innerHTML='<div style="padding:50px;text-align:center;color:#64748b">Cargando cifras…</div>';
-  try{const d=await llamar();if(!d.ok){m.innerHTML='<div class="pend">'+esc(d.error||'No se pudo cargar')+'</div>';return}D=d;pintar()}catch(e){m.innerHTML='<div class="pend">No se pudo cargar. Intenta de nuevo.</div>'}
+  try{const d=await llamar();if(!d.ok){m.innerHTML='<div class="pend">'+esc(d.error||'No se pudo cargar')+'</div>';return}D=d;pintar();erLeer().then(()=>{pintar();erCorrer()})}catch(e){m.innerHTML='<div class="pend">No se pudo cargar. Intenta de nuevo.</div>'}
 }
-const TABS=[['res','Resumen'],['ven','Ventas'],['mar','Margen'],['con','Convenios'],['car','Cartera'],['inv','Inventario'],['rot','Descontinuadas'],['gas','Gastos'],['seg','Seguridad'],['abs','Abastecimiento'],['inn','Innovación'],['are','Áreas']];
+const TABS=[['res','Resumen'],['ven','Ventas'],['mar','Margen'],['con','Convenios'],['car','Cartera'],['inv','Inventario'],['rot','Descontinuadas'],['est','Resultados'],['gas','Gastos'],['seg','Seguridad'],['abs','Abastecimiento'],['inn','Innovación'],['are','Áreas']];
 function ir(t){TAB=t;pintar();try{window.scrollTo(0,0)}catch(e){}}
 // ---- Guia de informes: que se presenta a gerencia, que se podria presentar y como leer cada cifra ----
 const GUIA=[
@@ -91,7 +141,7 @@ const GUIA=[
 {id:"mar",g:'hoy',t:"Margen por canal (estimado)",tab:"mar",que:"Cuánto deja de utilidad bruta cada canal de venta en el mes y mes a mes.",para:"Saber qué canales rentan más, no solo cuáles venden más.",fuente:"Líneas de factura de Siesa (cantidad y valor) y costo promedio de la última carga de inventario.",act:"Con cada carga diaria de ventas; el costo cambia al cargar un corte nuevo de inventario.",ind:[["Venta", "Valor de las líneas facturadas del canal en el mes."], ["Costo estimado", "Cantidad vendida por el costo promedio actual de cada referencia en el último corte de inventario."], ["Margen", "Venta menos costo estimado, y su porcentaje sobre la venta con costo."], ["Cobertura de costo", "Porcentaje de la venta cuyas referencias tienen costo en inventario. Si es bajo, el margen no es confiable."]],leer:"Compare canales por porcentaje de margen, no solo por pesos. Es una estimación: usa el costo actual, no el costo del día de la venta.",nota:"No es el margen contable. Referencias sin existencia en el último corte no tienen costo y quedan fuera del cálculo."},
 {id:"rot",g:'hoy',t:"Rotación de productos descontinuados",tab:"rot",que:"Inventario detenido de las referencias descontinuadas, lo que se vende de ellas y cuántos meses tardaría en evacuarse.",para:"Liberar capital detenido y decidir qué liquidar.",fuente:"Lista de descontinuadas de Abastecimiento, cortes de inventario y líneas de venta de Siesa.",act:"Con cada corte de inventario y cada carga de ventas.",ind:[["Valor descontinuado", "Existencia por costo de las referencias descontinuadas en el último corte, y su porcentaje sobre todo el inventario."], ["Venta mensual", "Valor facturado cada mes de esas referencias."], ["Meses de cobertura", "Existencia dividida entre el promedio mensual vendido en los últimos tres meses. Más de 12 meses indica que no se evacuará a este ritmo."]],leer:"El valor debería bajar de un corte a otro; si sube, entra mercancía nueva o se descontinúan más referencias.",nota:"La clasificación sale de la lista guardada en Abastecimiento; si cambia allí, cambia aquí."},
 {id:"con",g:'hoy',t:"Seguimiento de clientes de convenio",tab:"con",que:"Compra mensual de los clientes con condiciones comerciales (Moderno y Otros), frente a su promedio reciente.",para:"Detectar clientes que dejan de comprar y ver el peso de los convenios en la venta.",fuente:"Lista de clientes de convenio (tabla convenios_clientes, tomada de Contabilidad) y facturas de Siesa.",act:"Con cada carga de ventas.",ind:[["Compra del mes", "Subtotal de facturas del cliente en el mes, sin anuladas."], ["Promedio 3 meses", "Promedio de compra de los tres meses anteriores al actual."], ["Sin compra este mes", "Clientes que compraron antes pero aún no este mes."]],leer:"Un cliente sin compra con promedio alto merece una llamada del ejecutivo.",nota:"Solo hay las condiciones porcentuales de cada convenio, no metas en pesos; por eso no se mide cumplimiento de meta. El cliente se cruza por nombre cuando la factura no trae NIT."},
-{id:'c_gas',g:'cand',t:'Gasto total de la compañía',que:'Gastos por cuenta contable mes a mes.',para:'Ver el gasto real y no solo las facturas de TI.',fuente:'Contabilidad (Siesa).',act:'Mensual.',ind:[],leer:'',nota:'Falta decidir de dónde se trae (cuentas de gasto de Siesa o el Excel de Contabilidad).'}
+{id:'est',g:'hoy',t:'Estado de resultados y gasto total',tab:'est',que:'Ingresos, costo de ventas, gastos y utilidad de cada mes según la contabilidad de Siesa, con los gastos y costos más grandes por cuenta.',para:'Ver el gasto real de la compañía (no solo las facturas de TI) y la utilidad mes a mes.',fuente:'Movimientos contables aprobados de Siesa (cuentas 4 a 7), leídos directamente; no depende del Excel de Contabilidad.',act:'El mes en curso se vuelve a leer si tiene más de 3 horas; los meses cerrados se leen una vez.',ind:[['Ingresos operacionales','Cuentas 41, crédito menos débito.'],['Utilidad bruta','Ingresos operacionales menos costo de ventas (clase 6 y 7).'],['Gastos totales','Clase 5: administración (51), ventas (52), no operacionales e impuestos (54).'],['Utilidad neta','Utilidad antes de impuestos menos impuestos.']],leer:'El mes en curso aún no está cerrado. Si ves una diferencia con el estado de resultados oficial, puede ser por ajustes o cierres.',nota:'Aún no incluye PyG por canal ni por centro de costo.'},
 ];
 let GSEL='ven';
 function guiaAbrir(id){if(id)GSEL=id;document.getElementById('gu').style.display='flex';guiaPintar()}
@@ -138,7 +188,7 @@ const AREAS={mercadeo:{n:'Mercadeo - Comercial',resp:'Omar Naranjo Rojas',recibi
 ['Presupuesto de mercadeo','Mensual','Excel','Asignación y ejecución del presupuesto de mercadeo por actividad, campaña, material POP y canal; desviaciones.','Pendiente','','Se lleva en Excel; no hay datos en el sistema.']]},
 contabilidad:{n:'Contabilidad - Administración',resp:'Contabilidad (envía Olga Lucía Vásquez)',recibido:'2026-12-16',inf:[
 ['Informe de pronóstico del Estado de Resultados','Quincenal','Excel','Pronostica las cifras del Estado de Resultados nivel II, con gastos fijos y variables, según la información de las demás áreas. Se revisa cada quincena si las cifras cambian mucho.','Pendiente','','Se lleva en Excel; falta un origen automático de gastos fijos y variables.'],
-['Estados financieros: situación financiera y resultados','Mensual','Biable','Cifras de cierre bajo PCGA del Estado de Situación Financiera y del Estado de Resultados, con comparativo del mes y del año acumulado.','Pendiente','','Salen de Biable; no hay conexión con el sistema.'],
+['Estados financieros: situación financiera y resultados','Mensual','Biable','Cifras de cierre bajo PCGA del Estado de Situación Financiera y del Estado de Resultados, con comparativo del mes y del año acumulado.','Parcial','est','El estado de resultados sale directo de Siesa (pestaña Resultados). Falta la situación financiera: necesita los saldos iniciales del año.'],
 ['Estados financieros: PyG por canal','Mensual','Biable','PyG por canal (centro de costo) y seguimiento de los indicadores frente a las ventas.','Pendiente','','Sale de Biable. Las ventas por canal ya están en el tablero; faltan los costos y gastos por centro de costo.'],
 ['Estados financieros: PyG columnario','Mensual','Biable','Revisión del PyG columnario.','Pendiente','','Sale de Biable; no hay conexión con el sistema.'],
 ['Saldo de negociaciones','Mensual','Biable','Seguimiento de los saldos de las provisiones de las negociaciones con clientes.','Pendiente','','Sale de Biable. Las condiciones de cada convenio están en Contabilidad, pero no los saldos de provisión.'],
@@ -245,6 +295,7 @@ function pintar(){
     +'<div class="p" style="margin-top:14px"><h3>Las 15 referencias con más valor detenido</h3><div class="sb">Meses de cobertura = existencia / promedio mensual vendido en los últimos 3 meses</div>'+TBL(['Referencia','Descripción','Existencia','Valor','Venta mensual','Meses de cobertura'],DS.top.map(x=>[esc(x.ref),esc(x.desc),N0(x.existencia),C0(x.valor),N0(Math.round(x.ventaMensual)),x.mesesCobertura==null?'Sin ventas':String(Math.round(x.mesesCobertura*10)/10).replace('.',',')])).replace(/<td class="">([^<]*)<\/td>/,'<td>$1</td>')+'</div>'
     +DET('Ver detalle por corte',TBL(['Corte','Valor descontinuado','Valor total','% del inventario','Referencias con stock'],DS.cortes.map(x=>[fFL(x.corte),C0(x.valorDesc),C0(x.valorTotal),pf(x.valorTotal?x.valorDesc/x.valorTotal*100:0),N0(x.refs)]))):'<div class="pend">No hay lista de referencias descontinuadas cargada.</div>';
   if(RP.length){const rr=RP[RP.length-1];P.car+='<div class="g2b" style="margin-top:14px">'+PNL('Recaudo frente a su presupuesto','Solo hay presupuesto de recaudo de los meses mostrados',HB(RP.map(x=>({n:mny(x.mes)+' · '+pf(x.ppto?x.real/x.ppto*100:null)+' de '+C0(x.ppto),v:x.real}))))+'</div>';}
+  P.est=erPanel();
   const PX=PE?PE.serie:[];
   const abExtra=PX.length?'<div class="g2b" style="margin-top:14px">'+PNL('Giros a proveedores del exterior','Monto por mes y moneda',HB(PX.map(x=>({n:mny(x.mes)+' · '+x.moneda+' ('+x.n+')',v:x.monto})),N0))+'</div>'+DET('Ver detalle de giros',TBL(['Mes','Moneda','Giros','Monto'],PX.map(x=>[mny(x.mes),esc(x.moneda),N0(x.n),N0(x.monto)]))):'';
   P.abs=abExtra+'<div class="pend" style="margin-top:14px"><b>Próximamente:</b> órdenes por embarcar por mes, pagos a proveedores del exterior (anticipos y saldos) y control de consumo. Dime qué cifras quiere ver la gerencia.<div class="mas"><a href="ABASTECIMIENTO.html#onepage" target="_blank">One Page</a><a href="ABASTECIMIENTO.html#tesoreria" target="_blank">Tesorería</a><a href="ABASTECIMIENTO.html#compras" target="_blank">Compras</a></div></div>';
