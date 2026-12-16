@@ -21057,7 +21057,7 @@ function ctjRevisar(id, ok) { ctjSet(id, { revisada: ok, revisada_por: ok ? CU.n
 
 
 /* ===== Control de consumo de referencias: meta mensual, facturado, inventario y entradas calculadas (foto diaria de Siesa) ===== */
-const CON = { refs: null, dia: null, ven: null, mes: '', sel: null, msg: '', cargando: false };
+const CON = { refs: null, dia: null, ven: null, hist: null, n: 6, modo: 'manual', mes: '', sel: null, msg: '', cargando: false };
 const conFmt = n => n == null || isNaN(n) ? '—' : Number(n).toLocaleString('es-CO', { maximumFractionDigits: 0 });
 const conIso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 function conRango(m) { const [y, mo] = m.split('-').map(Number), a = new Date(y, mo - 1, 1), b = new Date(y, mo, 0), pre = new Date(y, mo - 1, 1); pre.setDate(pre.getDate() - 10); return { ini: conIso(a), fin: conIso(b), pre: conIso(pre), nd: b.getDate() }; }
@@ -21066,8 +21066,8 @@ async function conCargar() {
   try {
     if (!CON.mes) CON.mes = ctjHoy().slice(0, 7);
     const R = conRango(CON.mes);
-    const L = await Promise.all([sb.get('consumo_refs', 'select=*&activo=eq.true&order=orden.asc,referencia.asc', { fresh: true }), sb.get('consumo_refs_diario', 'select=fecha,referencia,existencia,por_bodega,actualizado&fecha=gte.' + R.pre + '&fecha=lte.' + R.fin + '&order=fecha.asc&limit=5000', { fresh: true }), sb.get('consumo_refs_ventas_dia', 'select=fecha,referencia,cant&fecha=gte.' + R.pre + '&fecha=lte.' + R.fin + '&limit=5000', { fresh: true })]);
-    CON.refs = L[0]; CON.dia = L[1]; CON.ven = L[2]; CON.msg = '';
+    const L = await Promise.all([sb.get('consumo_refs', 'select=*&activo=eq.true&order=orden.asc,referencia.asc', { fresh: true }), sb.get('consumo_refs_diario', 'select=fecha,referencia,existencia,por_bodega,actualizado&fecha=gte.' + R.pre + '&fecha=lte.' + R.fin + '&order=fecha.asc&limit=5000', { fresh: true }), sb.get('consumo_refs_ventas_dia', 'select=fecha,referencia,cant&fecha=gte.' + R.pre + '&fecha=lte.' + R.fin + '&limit=5000', { fresh: true }), CON.hist ? Promise.resolve(CON.hist) : sb.get('consumo_refs_ventas_dia', 'select=fecha,referencia,cant&fecha=gte.' + conIso(new Date(new Date().getFullYear() - 1, new Date().getMonth(), 1)) + '&order=fecha.asc&limit=10000', { fresh: true })]);
+    CON.refs = L[0]; CON.dia = L[1]; CON.ven = L[2]; CON.hist = L[3]; CON.msg = '';
   } catch (e) { CON.refs = CON.refs || []; CON.dia = CON.dia || []; CON.ven = CON.ven || []; CON.msg = 'No se pudo leer: ' + e.message; }
   CON.cargando = false;
 }
@@ -21080,6 +21080,13 @@ function conCss() {
     + '#consumo-mod input.ce{width:56px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;text-align:right;font:inherit}#consumo-mod input.cn{width:96px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:6px;font:inherit}'
     + '#xg_con .con-x td{white-space:normal}#consumo-mod .dt{border-collapse:collapse;font-size:12px;background:#fff}#consumo-mod .dt th{background:#334155;color:#fff;padding:5px 10px;text-align:right;font-size:11px}#consumo-mod .dt th:first-child,#consumo-mod .dt td:first-child{text-align:left}#consumo-mod .dt td{padding:4px 10px;border-bottom:1px solid #e2e8f0;text-align:right}';
   document.head.appendChild(s);
+}
+/* Meta automática: promedio mensual de lo facturado en los últimos N meses completos (anteriores al mes que se mira); solo cuenta meses desde que hay datos */
+function conMetaAuto(ref) {
+  const m0 = CON.mes, por = {}; (CON.hist || []).filter(x => x.referencia === ref && x.fecha.slice(0, 7) < m0).forEach(x => { const k = x.fecha.slice(0, 7); por[k] = (por[k] || 0) + (Number(x.cant) || 0); });
+  const ms = []; for (let i = 1, d = new Date(+m0.slice(0, 4), +m0.slice(5, 7) - 1, 1); i <= CON.n; i++) { d.setMonth(d.getMonth() - 1); ms.push(conIso(d).slice(0, 7)); }
+  const primero = (CON.hist || []).length ? (CON.hist || [])[0].fecha.slice(0, 7) : '9999', util = ms.filter(k => k >= primero && k !== primero);
+  return util.length ? Math.round(util.reduce((t, k) => t + (por[k] || 0), 0) / util.length) : null;
 }
 /* Solo cuentan las bodegas BA y DD (CC consignación, CU cuarentena y BB devoluciones no aplican); si la foto no trae detalle por bodega, se usa la existencia total */
 const CON_BODS = ['BA', 'DD'];
@@ -21102,10 +21109,10 @@ function conCalc() {
     for (let d = new Date(R.ini + 'T12:00:00'); conIso(d) <= tope; d.setDate(d.getDate() + 1)) { const k = conIso(d); if (!fechas[k]) dias.push({ fecha: k, inv: null, fact: ven[k] || 0, ent: null, bod: {}, act: null }); }
     dias.sort((a, b) => a.fecha < b.fecha ? -1 : 1);
     const fact = dias.reduce((s, d) => s + d.fact, 0), conEnt = dias.filter(d => d.ent != null), ent = conEnt.length ? conEnt.reduce((s, d) => s + d.ent, 0) : null, ult = snaps.length ? snaps[snaps.length - 1] : null;
-    const inv = ult ? conEx(ult) : null, meta = rf.meta_mensual == null ? null : Number(rf.meta_mensual), ritmo = diasT > 0 ? fact / diasT : 0, cob = inv != null && ritmo > 0 ? inv / ritmo : null;
+    const inv = ult ? conEx(ult) : null, metaM = rf.meta_mensual == null ? null : Number(rf.meta_mensual), metaA = conMetaAuto(ref), meta = CON.modo === 'auto' ? metaA : metaM, ritmo = diasT > 0 ? fact / diasT : 0, cob = inv != null && ritmo > 0 ? inv / ritmo : null;
     let est = '', cls = 'g';
-    if (meta > 0 && esMesActual && fact === 0) { est = 'Sin ventas'; cls = 'r'; } else if (cob != null && cob < 15) { est = 'Inventario crítico'; cls = 'r'; } else if (cob != null && cob > 120) { est = 'Exceso de inventario'; cls = 'a'; } else if (meta > 0 && fact >= meta) { est = 'Meta cumplida'; cls = 'v'; } else if (meta > 0 && esMesActual && fact / meta < (diasT / R.nd) * 0.7) { est = 'Rezagada'; cls = 'a'; } else if (inv === 0) { est = 'Sin inventario'; cls = 'r'; }
-    out[ref] = { rf, ref, cat: rf.categoria || '', desc: rf.descripcion || '', meta, fact, cum: meta > 0 ? fact / meta : null, falta: meta > 0 ? Math.max(0, meta - fact) : null, prod: meta > 0 && inv != null ? Math.max(0, meta - fact - inv) : null, inv, invF: ult ? ult.fecha : null, invAct: ult ? ult.actualizado : null, ent, cob, est, cls, nota: rf.nota || '', dias, bod: ult ? (ult.por_bodega || {}) : {} };
+    if (meta > 0 && esMesActual && fact === 0) { est = 'Sin ventas'; cls = 'r'; } else if (cob != null && cob < 15) { est = 'Inventario crítico'; cls = 'r'; } else if (cob != null && cob > 120) { est = 'Exceso de inventario'; cls = 'a'; } else if (meta > 0 && fact >= meta) { est = 'Meta cumplida'; cls = 'v'; } else if (meta > 0 && esMesActual && fact / meta < (diasT / R.nd) * 0.7) { if (inv != null && inv >= meta - fact) { est = 'Va bien (inventario cubre la meta)'; cls = 'v'; } else { est = 'Rezagada'; cls = 'a'; } } else if (inv === 0) { est = 'Sin inventario'; cls = 'r'; }
+    out[ref] = { metaM, metaA, rf, ref, cat: rf.categoria || '', desc: rf.descripcion || '', meta, fact, cum: meta > 0 ? fact / meta : null, falta: meta > 0 ? Math.max(0, meta - fact) : null, prod: meta > 0 && inv != null ? Math.max(0, meta - fact - inv) : null, inv, invF: ult ? ult.fecha : null, invAct: ult ? ult.actualizado : null, ent, cob, est, cls, nota: rf.nota || '', dias, bod: ult ? (ult.por_bodega || {}) : {} };
   });
   return out;
 }
@@ -21114,7 +21121,8 @@ function conCols(C) {
     { k: 'ref', t: 'Código', v: r => r.ref, h: r => '<a href="javascript:void(0)" data-ref="' + cxE(r.ref) + '" onclick="conToggle(\'' + cxE(r.ref) + '\')" style="font-weight:800;color:#2563eb;text-decoration:none">' + (CON.sel === r.ref ? '▾ ' : '▸ ') + cxE(r.ref) + '</a>' },
     { k: 'cat', t: 'Categoría', v: r => r.cat },
     { k: 'desc', t: 'Descripción', v: r => r.desc, wrap: true },
-    { k: 'meta', t: 'Meta mensual', v: r => r.meta == null ? '' : r.meta, num: true, h: r => '<input class="ce" value="' + (r.meta == null ? '' : r.meta) + '" onchange="conMeta(\'' + cxE(r.ref) + '\',this.value)">' },
+    { k: 'metaA', t: 'Meta automática (prom. ' + CON.n + ' meses)', v: r => r.metaA == null ? '' : r.metaA, num: true, h: r => r.metaA == null ? '<span style="color:#94a3b8">sin historial</span>' : conFmt(r.metaA) },
+    { k: 'meta', t: 'Meta mensual (manual)', v: r => r.metaM == null ? '' : r.metaM, num: true, h: r => '<input class="ce" value="' + (r.metaM == null ? '' : r.metaM) + '" onchange="conMeta(\'' + cxE(r.ref) + '\',this.value)">' },
     { k: 'fact', t: 'Facturado mes', v: r => r.fact, num: true, h: r => '<b>' + conFmt(r.fact) + '</b>' },
     { k: 'cum', t: '% de la meta', v: r => r.cum == null ? '' : Math.round(r.cum * 100), num: true, h: r => r.cum == null ? '—' : Math.round(r.cum * 100) + '%' },
     { k: 'falta', t: 'Falta para la meta', v: r => r.falta == null ? '' : r.falta, num: true, h: r => r.falta == null ? '—' : conFmt(r.falta) },
@@ -21135,11 +21143,11 @@ function conPinta() {
   el.innerHTML = '<div style="padding:14px;max-width:1380px;margin:0 auto">'
     + '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px"><div><div style="font-weight:800;font-size:18px">📈 Control de consumo semanal</div><div style="font-size:12px;color:#64748b">Venta mensual (meta), facturado, inventario en Siesa y entradas de las referencias que se siguen.</div></div>'
     + '<div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select class="inp" style="padding:7px 10px" onchange="conMes(this.value)">' + meses.sort().reverse().map(m => '<option value="' + m + '"' + (CON.mes === m ? ' selected' : '') + '>' + ctjMesTxt(m) + '</option>').join('') + '</select>'
-    + '<input id="con-nueva" class="inp" style="padding:7px 10px;width:130px" placeholder="Código a agregar"><button class="btn btn-g" onclick="conAgregar()">➕ Agregar</button><button class="btn btn-g" onclick="conActualizar()"><i class="ic-sync"></i> Actualizar inventario</button><button class="btn btn-p" onclick="conExcel()">⬇ Excel</button></div></div>'
+    + '<label style="font-size:11px;color:#64748b">Meta para el semáforo</label><select class="inp" style="padding:7px 10px" onchange="CON.modo=this.value;conPinta()"><option value="manual"' + (CON.modo === 'manual' ? ' selected' : '') + '>Manual</option><option value="auto"' + (CON.modo === 'auto' ? ' selected' : '') + '>Automática</option></select><label style="font-size:11px;color:#64748b">Automática: promedio de</label><select class="inp" style="padding:7px 10px" onchange="CON.n=+this.value;conPinta()">' + [3, 6, 12].map(n => '<option value="' + n + '"' + (CON.n === n ? ' selected' : '') + '>' + n + ' meses</option>').join('') + '</select><input id="con-nueva" class="inp" style="padding:7px 10px;width:130px" placeholder="Código a agregar"><button class="btn btn-g" onclick="conAgregar()">➕ Agregar</button><button class="btn btn-g" onclick="conActualizar()"><i class="ic-sync"></i> Actualizar inventario</button><button class="btn btn-p" onclick="conExcel()">⬇ Excel</button></div></div>'
     + (CON.msg ? '<div class="alert" style="margin-bottom:10px">' + cxE(CON.msg) + '</div>' : '')
     + '<div class="kp"><div class="k"><b>' + L.length + '</b><span>Referencias en control</span></div><div class="k"><b>' + conFmt(tf) + ' / ' + conFmt(tm) + '</b><span>Facturado vs. meta del mes</span></div><div class="k ' + (crit ? 'r' : 'g') + '"><b>' + crit + '</b><span>Con alerta (sin ventas, sin inventario o cobertura &lt; 15 días)</span></div><div class="k"><b>' + (ult ? new Date(ult).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—') + '</b><span>Última foto de inventario de Siesa</span></div></div>'
     + '<div id="cxg_bar_con" style="margin-bottom:8px"></div><div id="xg_con"></div>' + det
-    + '<div style="font-size:11.5px;color:#64748b;margin-top:8px">El inventario suma solo las bodegas BA y DD de Siesa y se actualiza solo cada 30 minutos en horario laboral. Lo facturado viene de las facturas de Siesa (se sincronizan cada pocas horas). Las entradas se calculan con la diferencia entre fotos diarias, por eso empiezan a aparecer desde el día siguiente al primer registro (11 dic 2026). Cobertura = inventario ÷ ventas diarias del mes. <b>Falta para la meta</b> = meta − facturado; <b>Por producir</b> = lo que falta menos el inventario que ya hay. <b>Rezagada</b> = lo facturado va por debajo del 70% de lo que debería llevar a esta fecha según la meta (ritmo bajo, no significa error). <b>Inventario crítico</b> = cobertura menor a 15 días; <b>Exceso</b> = más de 120 días.</div></div>';
+    + '<div style="font-size:11.5px;color:#64748b;margin-top:8px">El inventario suma solo las bodegas BA y DD de Siesa y se actualiza solo cada 30 minutos en horario laboral. Lo facturado viene de las facturas de Siesa (se sincronizan cada pocas horas). Las entradas se calculan con la diferencia entre fotos diarias, por eso empiezan a aparecer desde el día siguiente al primer registro (11 dic 2026). Cobertura = inventario ÷ ventas diarias del mes. <b>Meta automática</b> = promedio mensual facturado en los últimos 3, 6 o 12 meses completos anteriores al mes que miras (el historial arranca en enero 2026); el selector «Meta para el semáforo» decide si los estados usan la manual o la automática. <b>Falta para la meta</b> = meta − facturado; <b>Por producir</b> = lo que falta menos el inventario que ya hay. <b>Rezagada</b> = lo facturado va por debajo del 70% de lo que debería llevar a esta fecha según la meta y el inventario no alcanza para cubrir lo que falta; si el inventario sí lo cubre, sale en verde «Va bien». <b>Inventario crítico</b> = cobertura menor a 15 días; <b>Exceso</b> = más de 120 días.</div></div>';
   cxgInit('con', conCols(C), { rows: L, limit: 300, nombre: 'Control_consumo_' + CON.mes });
   cxD('cxg_bar_con').innerHTML = cxgBar('con'); cxgPaint('con');
 }
