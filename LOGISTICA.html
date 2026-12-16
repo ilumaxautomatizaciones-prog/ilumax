@@ -692,15 +692,15 @@ const proHab = f => { const d = new Date(f + 'T12:00:00Z').getUTCDay(); return d
 function proSuma(f, n) { let d = new Date(f + 'T12:00:00Z'); while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (proHab(d.toISOString().slice(0, 10))) n--; } return d.toISOString().slice(0, 10); }
 function proDif(a, b) { if (a === b) return 0; const s = a < b ? 1 : -1; let d = new Date((s > 0 ? a : b) + 'T12:00:00Z'), fin = (s > 0 ? b : a), n = 0; while (d.toISOString().slice(0, 10) < fin) { d.setUTCDate(d.getUTCDate() + 1); if (proHab(d.toISOString().slice(0, 10))) n++; } return s * n; }
 const proUp = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
-function proZona(c) { const t = proUp(c), i = t.indexOf('-'); return { ciudad: i > 0 ? t.slice(0, i).trim() : t, zona: i > 0 ? t.slice(i + 1).trim() : t }; }
-function proDias(c) {
-  const d = PR.d, m = new Map(d.promesa.map(x => [x.clave, x.dias])), t = proUp(c), z = proZona(c);
+function proZona(c, zn) { const t = proUp(c), i = t.indexOf('-'), zo = proUp(zn); return { ciudad: i > 0 ? t.slice(0, i).trim() : t, zona: zo || (i > 0 ? t.slice(i + 1).trim() : t) }; }
+function proDias(c, zn) {
+  const d = PR.d, m = new Map(d.promesa.map(x => [x.clave, x.dias])), t = proUp(c), z = proZona(c, zn);
   if (m.has(t)) return m.get(t); if (m.has(z.ciudad)) return m.get(z.ciudad); if (m.has('ZONA:' + z.zona)) return m.get('ZONA:' + z.zona); return d.dias_defecto;
 }
 function proCalc() {
   if (PR.cal) return PR.cal; const d = PR.d, hoy = d.hoy;
   PR.cal = d.filas.map(f => {
-    const z = proZona(f.ciudad), dias = proDias(f.ciudad); let est, atr = 0, lim = '';
+    const z = proZona(f.ciudad, f.zona), dias = proDias(f.ciudad, f.zona); let est, atr = 0, lim = '';
     if (!f.salida) est = 'Sin fecha de salida';
     else {
       lim = proSuma(f.salida, dias);
@@ -732,7 +732,10 @@ function proColumnas(H) {
   cols.dest = f(/^(nom )?destinatario|^cliente|^nombre cliente/, /dir|tel/);
   cols.factura = f(/factura|num documentos|^documento/);
   cols.transp = f(/transportadora|operador|empresa/);
-  cols.detalle = f(/novedad|observ|detalle|comentario/);
+  cols.detalle = f(/novedad|observ|detalle|comentario|motivo/);
+  cols.zona = f(/^zonas?$/); cols.canal = f(/^canal/); cols.valor = f(/^valor( total)?$/);
+  if (cols.dest < 0) cols.dest = f(/^cadena/);
+  { const ef = n.findIndex(h => /^estado final/.test(h)); if (ef >= 0) cols.estado = ef; }
   return cols;
 }
 function proLeer(inp) {
@@ -740,17 +743,18 @@ function proLeer(inp) {
   rd.onload = e => {
     try {
       const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true }), seen = new Map(); let map = '', hojas = 0, errH = '';
-      wb.SheetNames.forEach(nm => {
+      const MES = /^(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)$/i, hm = wb.SheetNames.filter(x => MES.test(x.trim())), hojasLeer = hm.length ? hm : wb.SheetNames;
+      hojasLeer.forEach(nm => {
         const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let h0 = -1, C = null;
         for (let i = 0; i < Math.min(M.length, 25); i++) { const c = proColumnas(M[i]); if (c.guia >= 0 && M[i].filter(x => String(x).trim() !== '').length >= 3) { h0 = i; C = c; break; } }
         if (h0 < 0) { if (!errH) errH = (M[0] || []).slice(0, 12).join(' | '); return; }
         hojas++; const H = M[h0], nom = i => i >= 0 ? String(H[i]).trim() : '—';
         map = 'Guía = «' + nom(C.guia) + '» · Estado = «' + nom(C.estado) + '» · Fecha entrega = «' + nom(C.entrega) + '» · Fecha salida = «' + nom(C.salida) + '» · Ciudad = «' + nom(C.ciudad) + '» · Destinatario = «' + nom(C.dest) + '»';
         M.slice(h0 + 1).forEach(r => {
-          const g = String(r[C.guia] == null ? '' : r[C.guia]).replace(/\D/g, ''); if (g.length < 6) return;
+          const g = String(r[C.guia] == null ? '' : r[C.guia]).replace(/\D/g, ''); if (g.length < 6 || g.length > 16) return; if (C.estado >= 0 && /anulad/i.test(String(r[C.estado]))) return;
           const estado = C.estado >= 0 ? String(r[C.estado]).trim() : '', fe = C.entrega >= 0 ? proFecha(r[C.entrega]) : '';
           const entregado = !!fe || (/entreg/i.test(proN(estado)) && !/(no|sin|pendiente|intento).*entreg|devol|reexp|rechaz/i.test(proN(estado)));
-          seen.set(g.replace(/^0+/, ''), { guia: g, ciudad: C.ciudad >= 0 ? String(r[C.ciudad]).trim() : '', destinatario: C.dest >= 0 ? String(r[C.dest]).trim() : '', factura: C.factura >= 0 ? String(r[C.factura]).trim() : '', transportadora: C.transp >= 0 ? String(r[C.transp]).trim() : '', fecha_salida: C.salida >= 0 ? proFecha(r[C.salida]) : '', fecha_entrega: fe, estado, entregado, detalle: C.detalle >= 0 ? String(r[C.detalle]).trim() : '' });
+          seen.set(g.replace(/^0+/, ''), { guia: g, ciudad: C.ciudad >= 0 ? String(r[C.ciudad]).trim() : '', destinatario: C.dest >= 0 ? String(r[C.dest]).trim() : '', factura: C.factura >= 0 ? String(r[C.factura]).trim() : '', transportadora: C.transp >= 0 ? String(r[C.transp]).trim() : '', fecha_salida: C.salida >= 0 ? proFecha(r[C.salida]) : '', fecha_entrega: fe, estado, entregado, detalle: C.detalle >= 0 ? String(r[C.detalle]).trim() : '', zona: C.zona >= 0 ? String(r[C.zona]).trim().replace(/^#N\/A$/i, '') : '', canal: C.canal >= 0 ? String(r[C.canal]).trim() : '', valor: C.valor >= 0 && isFinite(Number(r[C.valor])) ? Math.round(Number(r[C.valor])) : null });
         });
       });
       if (!seen.size) { PR.items = null; PR.res = '<div class="err">No encontré una columna de guía en el archivo. Encabezados de la primera hoja: ' + esc(errH || '(vacía)') + '</div>'; }
