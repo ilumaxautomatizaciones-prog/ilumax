@@ -124,10 +124,119 @@ async function cargar(){
   const m=document.getElementById('m');m.innerHTML='<div style="padding:50px;text-align:center;color:#64748b">Cargando cifras…</div>';
   try{const d=await llamar();if(!d.ok){m.innerHTML='<div class="pend">'+esc(d.error||'No se pudo cargar')+'</div>';return}D=d;pintar();erLeer().then(()=>{pintar();erCorrer()})}catch(e){m.innerHTML='<div class="pend">No se pudo cargar. Intenta de nuevo.</div>'}
 }
-const TABS=[['res','Resumen'],['ven','Ventas'],['mar','Margen'],['con','Convenios'],['car','Cartera'],['inv','Inventario'],['rot','Descontinuadas'],['est','Resultados'],['gas','Gastos'],['seg','Seguridad'],['abs','Abastecimiento'],['inn','Innovación'],['are','Áreas']];
+const TABS=[['one','📊 One Page'],['res','Resumen'],['ven','Ventas'],['mar','Margen'],['con','Convenios'],['car','Cartera'],['inv','Inventario'],['rot','Descontinuadas'],['est','Resultados'],['gas','Gastos'],['seg','Seguridad'],['abs','Abastecimiento'],['inn','Innovación'],['are','Áreas']];
+// ---- ONE PAGE (solo lectura): mismos indicadores, metas y semáforo del One Page de Operaciones de Abastecimiento ----
+const OPG=(function(){
+const OP = { d: null, mes: null, cargando: false, cargado: false, msg: '' };
+const OP_M = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const OP_MF = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+const opDiv = (a, b) => (a == null || b == null || !b) ? null : a / b;
+const OP_FILAS = [
+  ['sec', 'COMERCIAL'],
+  ['in', 'VENTAS', 'VENTAS ($M)', null, 'hi', 'm'],
+  ['in', 'PPTO', 'PPTO DE VENTAS ($M)', null, 'hi', 'm'],
+  ['calc', 'CUMPL', '% CUMPLIMIENTO', 1, 'hi', 'p', g => opDiv(g('VENTAS'), g('PPTO'))],
+  ['in', 'PERDIDA', 'VENTA PERDIDA POR AGOTADOS ($M)', null, 'lo', 'm'],
+  ['in', 'NOENT', 'NO ENTREGADO ($M)', null, 'lo', 'm'],
+  ['calc', 'PCT_PERD', '% DE VENTA PERDIDA', 0.02, 'lo', 'p', g => g('VENTAS') == null || g('PERDIDA') == null ? null : g('PERDIDA') / (g('VENTAS') + g('PERDIDA'))],
+  ['sec', 'OTIF (%)'],
+  ['calc', 'OTIF', 'OTIF GLOBAL', 0.96, 'hi', 'p', g => g('INFULL') == null || g('ONTIME') == null ? null : (g('INFULL') + g('ONTIME')) / 2],
+  ['calc', 'INFULL', 'IN FULL', 0.97, 'hi', 'p', g => g('VENTAS') == null || g('PERDIDA') == null ? null : g('VENTAS') / (g('VENTAS') + g('PERDIDA') + (g('NOENT') || 0))],
+  ['in', 'ONTIME', 'ON TIME', 0.96, 'hi', 'p'],
+  ['sec', 'BODEGA'],
+  ['in', 'EXACT', 'EXACTITUD INV.', 0.99, 'hi', 'p'],
+  ['calc', 'NS_HC', 'NIVEL DE SERVICIO HC', 0.95, 'hi', 'p', g => g('VENTAS_HC') == null || g('PERDIDA_HC') == null ? null : g('VENTAS_HC') / (g('VENTAS_HC') + g('PERDIDA_HC'))],
+  ['calc', 'NS_SIN', 'NIVEL DE SERVICIO GENERAL SIN HC', 0.96, 'hi', 'p', g => { const v = g('VENTAS'), p = g('PERDIDA'), vh = g('VENTAS_HC'), ph = g('PERDIDA_HC'); if (v == null || p == null || vh == null || ph == null) return null; return (v - vh) / ((v - vh) + (p - ph)); }],
+  ['calc', 'DEV_UP', 'DEVOLUCIONES / VENTAS UNDS', 0.02, 'lo', 'p', g => opDiv(g('DEV_U'), g('VENTAS_U'))],
+  ['calc', 'DEV_VP', 'DEVOLUCIONES / VENTAS $', 0.02, 'lo', 'p', g => g('VENTAS') ? opDiv(g('DEV_V'), g('VENTAS') * 1e6) : null],
+  ['calc', 'AV_UP', 'AVERÍAS / VENTAS UNDS', 0.01, 'lo', 'p', g => opDiv(g('AV_U'), g('VENTAS_U'))],
+  ['calc', 'AV_VP', 'AVERÍAS / VENTAS $', 0.01, 'lo', 'p', g => g('VENTAS') ? opDiv(g('AV_V'), g('VENTAS') * 1e6) : null],
+  ['sec', 'FLETES'],
+  ['in', 'FLETE', 'FLETE GENERAL', 0.043, 'lo', 'p'],
+  ['in', 'FLETE_DEV', 'FLETE DE DEVOLUCIONES', 0.0011, 'lo', 'p2'],
+  ['sec', 'ABASTECIMIENTO E INVENTARIOS'],
+  ['in', 'COSTO', 'COSTO DE VENTA ($M)', null, 'lo', 'm'],
+  ['in', 'TRANSITO', 'TRÁNSITO PY ($M)', null, 'lo', 'm'],
+  ['in', 'INV_LINEA', 'INVENTARIO DE LÍNEA ($M)', 6058, 'lo', 'm'],
+  ['in', 'INV_DESC', 'INVENTARIO DESCONTINUADO ($M)', 605.8, 'lo', 'm'],
+  ['calc', 'PCT_LINEA', '% INVENTARIO DE LÍNEA', 0.8, 'hi', 'p', g => g('INV_LINEA') == null || g('INV_DESC') == null ? null : g('INV_LINEA') / (g('INV_LINEA') + g('INV_DESC'))],
+  ['calc', 'PCT_DESC', '% INVENTARIO DESCONTINUADO', 0.2, 'lo', 'p', g => g('INV_LINEA') == null || g('INV_DESC') == null ? null : g('INV_DESC') / (g('INV_LINEA') + g('INV_DESC'))],
+  ['calc', 'DIAS_B', 'INVENTARIO EN DÍAS EN BODEGA', 120, 'lo', 'n', g => opDiv(g('INV_LINEA'), g('COSTO_PROM')) == null ? null : g('INV_LINEA') / g('COSTO_PROM') * 30],
+  ['calc', 'DIAS_T', 'INVENTARIO EN DÍAS CON TRÁNSITO', 180, 'lo', 'n', g => g('INV_LINEA') == null || !g('COSTO_PROM') ? null : (g('INV_LINEA') + (g('TRANSITO') || 0)) / g('COSTO_PROM') * 30],
+  ['sec', 'INNOVACIÓN'],
+  ['in', 'INNOV_PART', 'PARTICIPACIÓN DE LA INNOVACIÓN / VENTA', 0.15, 'hi', 'p'],
+  ['in', 'INNOV_MG', 'MARGEN DE LA INNOVACIÓN', 0.4, 'hi', 'p'],
+  ['sec', 'COMERCIO EXTERIOR'],
+  ['in', 'FACT_SIN', 'FACTOR DE IMPORTACIÓN SIN ARANCEL', 1.1, 'lo', 'f'],
+  ['in', 'FACT_CON', 'FACTOR DE IMPORTACIÓN CON ARANCEL', 1.3, 'lo', 'f']
+];
+const OP_BASE = [['VENTAS_U', 'Unidades vendidas', 'n'], ['VENTAS_HC', 'Ventas Homecenter ($M)', 'm'], ['PERDIDA_HC', 'Venta perdida Homecenter ($M)', 'm'], ['DEV_U', 'Devoluciones (unid.)', 'n'], ['DEV_V', 'Devoluciones ($)', 'n'], ['AV_U', 'Averías (unid.)', 'n'], ['AV_V', 'Averías ($)', 'n']];
+const OP_SUMA = new Set(['VENTAS', 'PERDIDA', 'NOENT', 'VENTAS_HC', 'PERDIDA_HC', 'VENTAS_U', 'DEV_U', 'DEV_V', 'AV_U', 'AV_V']);
+const OP_ULT = new Set(['TRANSITO', 'INV_LINEA', 'INV_DESC']);
+const opFmt = (v, f) => { if (v == null || isNaN(v)) return '—'; if (f === 'p') return (v * 100).toFixed(1).replace('.', ',') + '%'; if (f === 'p2') return (v * 100).toFixed(2).replace('.', ',') + '%'; if (f === 'f') return v.toFixed(2).replace('.', ','); return Math.round(v).toLocaleString('es-CO'); };
+function opSem(v, meta, dir) { if (v == null || meta == null || !meta) return ''; const r = dir === 'lo' ? (v > 0 ? meta / v : 2) : v / meta; return r >= 0.91 ? '#16a34a' : r < 0.8 ? '#dc2626' : '#d97706'; }
+function opVal(k, i) { const a = (OP.d.ind[k] || [])[i]; return a == null || a === '' ? null : Number(a); }
+function opSet(k, i, v) { OP.d.ind[k] = OP.d.ind[k] || Array(12).fill(null); OP.d.ind[k][i] = v; }
+function opOnTime() { let n = 0; for (let i = 9; i < 12; i++) { if ((OP.d.manual || {})['ONTIME_' + i]) continue; const v = opVal('VENTAS', i), ne = opVal('NOENT', i); if (v && ne != null) { const x = (v - ne) / v; if (opVal('ONTIME', i) !== x) { opSet('ONTIME', i, x); n++; } } } return n; }
+function opCostoProm() { const a = (OP.d.ind.COSTO || []).filter(x => x != null && x > 0); return a.length ? a.reduce((s, x) => s + x, 0) / a.length : null; }
+function opG(i) { // accesor de una columna (mes i) o del acumulado (i = 'T'); resuelve también los indicadores calculados
+  const base = opG0(i), CM = {}; OP_FILAS.forEach(f => { if (f[0] === 'calc') CM[f[1]] = f[6]; });
+  const g = k => CM[k] ? CM[k](g) : base(k); return g;
+}
+function opG0(i) {
+  const cp = opCostoProm();
+  if (i === 'T') {
+    const ms = []; (OP.d.ind.VENTAS || []).forEach((x, j) => { if (x != null) ms.push(j); });
+    const agg = k => { const xs = ms.map(j => opVal(k, j)).filter(x => x != null); if (!xs.length) return null; if (k === 'PPTO') return ms.reduce((s, j) => s + (opVal('PPTO', j) || 0), 0); if (OP_SUMA.has(k)) return xs.reduce((s, x) => s + x, 0); if (OP_ULT.has(k)) return xs[xs.length - 1]; return xs.reduce((s, x) => s + x, 0) / xs.length; };
+    const g = k => k === 'COSTO_PROM' ? cp : (k === 'INV_LINEA' || k === 'INV_DESC' || k === 'TRANSITO') ? (() => { for (let j = 11; j >= 0; j--) { const x = opVal(k, j); if (x != null) return x; } return null; })() : agg(k);
+    return g;
+  }
+  return k => k === 'COSTO_PROM' ? cp : opVal(k, i);
+}
+function opSpark(vals, col) { const xs = vals.map((v, i) => v == null ? null : [i, v]).filter(Boolean); if (xs.length < 2) return ''; const mn = Math.min(...xs.map(p => p[1])), mx = Math.max(...xs.map(p => p[1])), r = (mx - mn) || 1; const pts = xs.map(p => (3 + p[0] * 70 / 11).toFixed(1) + ',' + (20 - (p[1] - mn) / r * 16).toFixed(1)).join(' '); return '<svg width="80" height="24" viewBox="0 0 80 24"><polyline fill="none" stroke="' + (col || '#2563eb') + '" stroke-width="1.6" points="' + pts + '"/></svg>'; }
+function opMeta(k) { const m = OP.d.meta || {}; if (k in m) return m[k]; const f = OP_FILAS.find(x => x[1] === k); return f ? f[3] : null; }
+const API3=API.replace('gerencia-resumen','gerencia-onepage');
+async function load(f){
+  if(OP.cargando||(OP.cargado&&!f))return; OP.cargando=true;
+  try{const r=await fetch(API3,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({},CR))});const j=await r.json().catch(()=>({error:'Respuesta no válida'}));
+    if(!j.ok){OP.msg=j.error||'No se pudo cargar el One Page';}
+    else{OP.d=j.onepage||null;OP.msg=OP.d?'':'Todavía no hay datos en el One Page de Operaciones.';
+      if(OP.d){OP.d.ind=OP.d.ind||{};OP.d.meta=OP.d.meta||{};OP.d.manual=OP.d.manual||{};try{opOnTime()}catch(e){}
+        if(OP.mes==null){let u=-1;(OP.d.ind.VENTAS||[]).forEach((x,i)=>{if(x!=null)u=i});OP.mes=u>=0?u:(new Date().getMonth()+11)%12}}}
+    OP.cargado=true;
+  }catch(e){OP.msg='No se pudo cargar el One Page';OP.cargado=true}
+  OP.cargando=false;
+}
+function setMes(i){OP.mes=i}
+function html(){
+  if(!OP.cargado)return '<div style="padding:50px;text-align:center;color:#64748b">Cargando el One Page…</div>';
+  if(!OP.d)return '<div class="pend">'+esc(OP.msg||'Sin datos')+'</div>';
+  const mes=OP.mes,col=(v,m,d)=>opSem(v,m,d)||'#0f172a';
+  const val=(f,i)=>f[0]==='calc'?f[6](opG(i)):opVal(f[1],i);
+  const F=k=>OP_FILAS.find(x=>x[1]===k);
+  const tile=(k,tit)=>{const f=F(k),v=val(f,mes),m=opMeta(k),c=opSem(v,m,f[4]);
+    return '<div style="background:#fff;border:1px solid #dbe3ee;border-radius:10px;padding:14px 16px;border-top:4px solid '+(c||'#94a3b8')+'"><div style="font-size:11.5px;color:#64748b;font-weight:700">'+tit+'</div><div style="font-size:26px;font-weight:800;color:'+(c||'#0f172a')+'">'+opFmt(v,f[5])+'</div><div style="font-size:11.5px;color:#64748b">'+(m!=null?'Meta '+opFmt(m,f[5]):'Sin meta')+'</div></div>'};
+  const sel='<select onchange="OPG.setMes(+this.value);pintar()" style="padding:6px 10px;border-radius:8px;border:1px solid #cbd5e1;font-weight:700">'+OP_MF.map((n,i)=>'<option value="'+i+'"'+(i===mes?' selected':'')+'>'+n+'</option>').join('')+'</select>';
+  let h='<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px"><div style="font-size:18px;font-weight:800">📊 One Page · Operaciones 2026</div><div style="margin-left:auto;display:flex;gap:8px;align-items:center"><label style="font-size:12px;color:#64748b">Mes destacado</label>'+sel+'</div></div>';
+  h+='<div class="g4" style="margin-bottom:14px">'+tile('VENTAS','Ventas ($M)').replace(/<div style="font-size:11.5px;color:#64748b">[^<]*<\/div>$/,'<div style="font-size:11.5px;color:#64748b">Ppto '+opFmt(opVal('PPTO',mes),'m')+'</div></div>')+tile('CUMPL','% Cumplimiento')+tile('OTIF','OTIF global')+tile('NS_SIN','Nivel de servicio (sin HC)')+tile('PCT_PERD','% Venta perdida')+tile('DEV_VP','Devoluciones / ventas $')+tile('DIAS_B','Inventario en días (bodega)')+tile('EXACT','Exactitud de inventario')+'</div>';
+  const th='padding:5px 6px;text-align:right;font-size:11px;color:#475569;white-space:nowrap;position:sticky;top:0;background:#f1f5f9';
+  h+='<div style="overflow:auto;max-height:76vh;background:#fff;border:1px solid #dbe3ee;border-radius:10px"><table style="border-collapse:collapse;font-size:12px;min-width:1100px;width:100%"><tr><th style="'+th+';text-align:left;left:0;z-index:2">INDICADOR</th><th style="'+th+'">META</th>'+OP_M.map((m,i)=>'<th style="'+th+(i===mes?';background:#fde68a':'')+'">'+m+'</th>').join('')+'<th style="'+th+'">ACUM.</th><th style="'+th+'">TENDENCIA</th></tr>';
+  OP_FILAS.forEach(f=>{
+    if(f[0]==='sec'){h+='<tr><td colspan="16" style="background:#203864;color:#fff;font-weight:800;padding:5px 8px;font-size:11.5px;letter-spacing:.4px">'+f[1]+'</td></tr>';return}
+    const k=f[1],fm=f[5],meta=opMeta(k),calc=f[0]==='calc',vals=Array.from({length:12},(_,i)=>val(f,i)),tot=calc?f[6](opG('T')):opG('T')(k);
+    h+='<tr style="border-top:1px solid #e2e8f0'+(calc?';background:#f8fafc':'')+'"><td style="padding:4px 8px;font-weight:'+(calc?700:600)+';white-space:nowrap;position:sticky;left:0;background:'+(calc?'#f8fafc':'#fff')+'">'+f[2]+'</td><td style="text-align:right;padding:4px 6px;color:#64748b">'+(meta==null?'':opFmt(meta,fm))+'</td>';
+    vals.forEach((v,i)=>{h+='<td style="text-align:right;padding:4px 6px;'+(i===mes?'background:#fffbeb;':'')+'font-weight:'+(calc?700:500)+';color:'+col(v,meta,f[4])+'">'+opFmt(v,fm)+'</td>'});
+    const ct=opSem(tot,meta,f[4]);h+='<td style="text-align:right;padding:4px 6px;font-weight:800;color:'+(ct||'#0f172a')+'">'+opFmt(tot,fm)+'</td><td style="padding:0 6px">'+opSpark(vals,ct||'#2563eb')+'</td></tr>';
+  });
+  h+='</table></div><div style="font-size:11px;color:#64748b;margin-top:6px">Semáforo vs. meta: <b style="color:#16a34a">verde ≥ 91%</b> · <b style="color:#d97706">amarillo 80–90%</b> · <b style="color:#dc2626">rojo &lt; 80%</b>. Cifras del One Page de Operaciones (Abastecimiento)'+(OP.d.actualizado?', actualizado el '+fFL(OP.d.actualizado):'')+'. Las áreas de Comercial, Cartera y Tesorería, y Talento Humano se irán sumando a esta misma vista.</div>';
+  return h;
+}
+return {load,html,setMes,get cargado(){return OP.cargado}};
+})();
 function ir(t){TAB=t;pintar();try{window.scrollTo(0,0)}catch(e){}}
 // ---- Guia de informes: que se presenta a gerencia, que se podria presentar y como leer cada cifra ----
 const GUIA=[
+{id:'one',g:'hoy',t:'One Page',tab:'one',que:'Una sola hoja con los indicadores de Operaciones mes a mes, con semáforo frente a la meta y acumulado del año.',para:'Permite ver rápido cómo va la operación: ventas y cumplimiento, OTIF, nivel de servicio, devoluciones, fletes, inventarios, innovación y comercio exterior.',fuente:'One Page de Operaciones que se mantiene en Abastecimiento.',act:'Cada vez que Abastecimiento actualiza el One Page.',ind:[['Semáforo','Mensual','Verde desde 91% de la meta, amarillo entre 80% y 90%, rojo por debajo de 80%.']]},
 {id:'res',g:'hoy',t:'Resumen',tab:'res',que:'Una sola pantalla con la cifra principal de cada tema, para ver el estado de la compañía en segundos.',para:'Permite a la gerencia saber si hay algo que atender sin abrir cada informe. Cada tarjeta lleva al informe completo.',fuente:'Siesa (ventas, cartera, recaudo, inventario), control de facturas de proveedores e informes de seguridad.',act:'Cada vez que se abre o se pulsa Actualizar. Las ventas llegan hasta el último día cargado.',ind:[['Vendido en el mes','Suma de las facturas de venta del mes (subtotal, sin IVA), sin las anuladas. Se compara con el mes anterior hasta el mismo día, para que sea justo.'],['Cartera vencida','Saldo de facturas cuya fecha de vencimiento ya pasó, y qué porcentaje es de toda la cartera.'],['Recaudo del mes','Total de recibos de caja del mes.'],['Inventario al costo','Valor del último corte de inventario cargado, con la fecha del corte.'],['Facturas de proveedores','Total de las facturas de proveedores cargadas en el mes y cuántas están pendientes de aprobar.'],['Riesgo de seguridad','Nivel de riesgo del último informe de seguridad y número de pendientes abiertos.']],leer:'Las tarjetas en rojo piden atención (por ejemplo, ventas por debajo del mes pasado o cartera vencida alta). Las verdes están bien.',nota:'Es un resumen: para entender una cifra hay que abrir su informe.'},
 {id:'ven',g:'hoy',t:'Ventas y presupuesto',tab:'ven',que:'Lo vendido en el mes, su evolución durante el año y el cumplimiento del presupuesto por canal y por ejecutivo.',para:'Responde si se va a cumplir la meta del mes, qué canales y ejecutivos van bien y cómo se compara con meses anteriores.',fuente:'Facturas de venta de Siesa (sin anuladas) y el presupuesto cargado por canal y por ejecutivo.',act:'Se actualiza con la carga diaria de facturas de Siesa.',ind:[['Vendido en el mes','Suma del subtotal de las facturas del mes, todos los canales.'],['Proyección al cierre','Lo vendido hasta hoy dividido por los días transcurridos y multiplicado por los días del mes. Supone que el ritmo se mantiene.'],['Frente al mes pasado (mismo día)','Lo vendido este mes frente a lo vendido el mes anterior hasta el mismo día. Es más justo que comparar con el mes completo.'],['Presupuesto del mes','Meta total del mes por canal, con el porcentaje vendido hasta hoy y el porcentaje al que cerraría al ritmo actual.'],['Cumplimiento por canal / ejecutivo','Vendido frente al presupuesto de cada canal o ejecutivo. Verde cuando llega al 100 %.'],['Trayectoria del año','Ventas de cada mes del año. En los meses anteriores, la parte oscura es lo vendido hasta el mismo día.'],['Venta diaria','Lo vendido cada día del mes en curso.']],leer:'Un cumplimiento bajo a mitad de mes es normal: compara el porcentaje vendido con el porcentaje de días transcurridos, o mira la proyección al cierre.',nota:'Presupuesto por canal desde agosto de 2026 y por ejecutivo para noviembre y diciembre. Canal retail se suma con canal moderno.'},
 {id:'car',g:'hoy',t:'Cartera y recaudo',tab:'car',que:'Cuánto le deben a la compañía, qué parte está vencida, qué clientes deben más y cuánto se ha recaudado cada mes.',para:'Permite ver el riesgo de cobro y la entrada de dinero.',fuente:'Documentos de cartera y recibos de caja cargados desde Siesa.',act:'Con la última sincronización de cartera.',ind:[['Cartera por cobrar','Saldo de facturas y notas débito con saldo pendiente.'],['Vencida','Saldo de las que ya pasaron su fecha de vencimiento.'],['Edad de vencimiento','Reparto de la cartera: vigente, 1 a 30 días, 31 a 60, 61 a 90 y más de 90 días de vencida.'],['Clientes con mayor cartera vencida','Los diez clientes con más saldo vencido.'],['Recaudo del mes','Total de recibos de caja del mes. «Aplicados» son los ya imputados a facturas.']],leer:'Lo crítico es la cartera de más de 90 días: es la de mayor riesgo de no cobrarse.',nota:'No hay historial mensual de cartera, solo la situación actual. El comparador del detalle es de recaudo.'},
@@ -300,6 +409,7 @@ function pintar(){
   const abExtra=PX.length?'<div class="g2b" style="margin-top:14px">'+PNL('Giros a proveedores del exterior','Monto por mes y moneda',HB(PX.map(x=>({n:mny(x.mes)+' · '+x.moneda+' ('+x.n+')',v:x.monto})),N0))+'</div>'+DET('Ver detalle de giros',TBL(['Mes','Moneda','Giros','Monto'],PX.map(x=>[mny(x.mes),esc(x.moneda),N0(x.n),N0(x.monto)]))):'';
   P.abs=abExtra+'<div class="pend" style="margin-top:14px"><b>Próximamente:</b> órdenes por embarcar por mes, pagos a proveedores del exterior (anticipos y saldos) y control de consumo. Dime qué cifras quiere ver la gerencia.<div class="mas"><a href="ABASTECIMIENTO.html#onepage" target="_blank">One Page</a><a href="ABASTECIMIENTO.html#tesoreria" target="_blank">Tesorería</a><a href="ABASTECIMIENTO.html#compras" target="_blank">Compras</a></div></div>';
   P.inn='<div class="pend"><b>Próximamente:</b> referencias en exploración y desarrollo, y ventas de innovación. Dime qué cifras quiere ver la gerencia.<div class="mas"><a href="ABASTECIMIENTO.html#innov" target="_blank">Abrir Innovación</a></div></div>';
+  P.one=OPG.html();if(TAB==='one'&&!OPG.cargado){OPG.load().then(()=>{if(TAB==='one')pintar()})}
   document.getElementById('m').innerHTML=P[TAB]+'<div style="margin-top:14px"><a class="lk" href="#" onclick="guiaAbrir((GUIA.find(x=>x.tab===TAB)||{}).id);return false">¿Cómo leer este informe? Ver explicación</a></div><div class="nota">Ventas: subtotal de facturas de Siesa sin anuladas, todos los canales. Cartera: solo facturas con saldo; vencida = pasada la fecha de vencimiento. Recaudo: recibos de caja del mes. Gastos: facturas del control mensual de proveedores. Inventario y seguridad: cortes e informes cargados.</div>';
   cmpAll();
 }
