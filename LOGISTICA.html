@@ -235,10 +235,11 @@ function pintar() {
     + '<div class="bar pad"><button class="btn" onclick="guardarCortes()">Guardar cortes</button></div><div class="hint">Las facturas de la serie con número mayor al corte no entran hoy: quedan como «Fuera de corte» y pasan solas al plan de mañana. Deja el campo vacío para quitar el corte.</div></div>';
   const carga = '<div class="card"><h2>📥 Relación de despacho (Excel)</h2><div class="cb"><div class="bar" style="margin-top:0"><input type="file" id="dfile" accept=".xlsx,.xls,.csv" onchange="leerExcel(this)"><span class="fechab"><label style="font-size:11px;color:#64748b">Despachado el</label><input type="date" id="dfecha" value="' + D.fecha + '"></span></div><div id="dres"></div></div>'
     + '<div class="hint">Sube el archivo al final del día. Todas las facturas que traiga se marcan como despachadas en esa fecha; las que no aparezcan quedan pendientes y pasan al día siguiente.</div></div>';
-  const tabs = '<div class="tabs"><button class="tab' + (TAB === 'plan' ? ' on' : '') + '" onclick="TAB=\'plan\';pintar()">Plan del día</button><button class="tab' + (TAB === 'hist' ? ' on' : '') + '" onclick="TAB=\'hist\';pintar()">Histórico por día</button><button class="tab' + (TAB === 'opo' ? ' on' : '') + '" onclick="opoTab()">⏱ Oportunidad</button><button class="tab' + (TAB === 'ent' ? ' on' : '') + '" onclick="entTab()">📦 Entradas a bodega</button><button class="tab' + (TAB === 'dev' ? ' on' : '') + '" onclick="devTab()">↩️ Devoluciones</button>' + (D.admin ? '<button class="tab" onclick="accesos()">🔐 Accesos</button>' : '') + '</div>';
+  const tabs = '<div class="tabs"><button class="tab' + (TAB === 'plan' ? ' on' : '') + '" onclick="TAB=\'plan\';pintar()">Plan del día</button><button class="tab' + (TAB === 'hist' ? ' on' : '') + '" onclick="TAB=\'hist\';pintar()">Histórico por día</button><button class="tab' + (TAB === 'opo' ? ' on' : '') + '" onclick="opoTab()">⏱ Oportunidad</button><button class="tab' + (TAB === 'ent' ? ' on' : '') + '" onclick="entTab()">📦 Entradas a bodega</button><button class="tab' + (TAB === 'pro' ? ' on' : '') + '" onclick="proTab()">🎯 Promesa de entrega</button><button class="tab' + (TAB === 'dev' ? ' on' : '') + '" onclick="devTab()">↩️ Devoluciones</button>' + (D.admin ? '<button class="tab" onclick="accesos()">🔐 Accesos</button>' : '') + '</div>';
   const nav = '<div class="bar"><span class="fechab"><button class="btn g" onclick="irFecha(sumaDias(FECHA,-1))">◀</button><input type="date" value="' + D.fecha + '" onchange="irFecha(this.value)"><button class="btn g" onclick="irFecha(sumaDias(FECHA,1))">▶</button><button class="btn g" onclick="irFecha(D.hoy)">Hoy</button><button class="btn g" onclick="cargar(FECHA)"><i class="ic-sync"></i> Actualizar</button></span><button class="btn g sm" style="margin-left:auto" title="Subir el Excel de la transportadora o la relación de despacho" onclick="CARGA=!CARGA;pintar()">📥 Relación de despacho</button></div>';
   if (TAB === 'opo') { $('app').innerHTML = tabs + opoPintar(); opoMontar(); return; }
   if (TAB === 'ent') { $('app').innerHTML = tabs + entPintar(); entMontar(); return; }
+  if (TAB === 'pro') { $('app').innerHTML = tabs + proPintar(); proMontar(); return; }
   if (TAB === 'dev') { $('app').innerHTML = tabs + devPintar(); if (DV.l) xgPaint('dev'); return; }
   let cuerpo;
   if (TAB === 'plan') cuerpo = '<div class="card"><h2>Facturas del plan · ' + fechaL(D.fecha) + '</h2>' + xgBar('plan', '<select class="sel" onchange="xgEst(\'plan\',this.value)">' + [['', 'Ver: todas'], ['plan', 'A despachar hoy (plan)'], ['arr', 'Arrastre de días anteriores'], ['pend', 'Solo pendientes (sin despachar)'], ['desp', 'Solo despachadas'], ['fuera', 'Solo fuera de corte']].map(o => '<option value="' + o[0] + '"' + ((XG.plan && XG.plan.estv || '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select><button class="btn" onclick="excelCompleto()">📊 Excel completo (día + mes)</button><button class="btn g" onclick="itemsVista()">📦 Ítems de esta vista</button>') + '<div class="bar pad"><button class="btn" onclick="marcarVisibles()">✔ Marcar visibles como despachadas</button><span style="font-size:11.5px;color:#64748b">Solo las pendientes que se ven con tus filtros.</span></div><div class="tw" id="xg_plan"></div></div>';
@@ -655,6 +656,173 @@ async function entRecibir() {
 async function entQuitar() {
   if (!confirm('¿Quitar la confirmación de recibido de este BL? Volverá a quedar por recibir.')) return;
   const j = await api4({ accion: 'quitar', bl: EN.sel }); if (!j.ok) { alert(j.error || 'No se pudo quitar'); return; } await entCargar();
+}
+
+
+/* ===== Promesa de entrega: seguimiento de entregas (sábana de la transportadora) contra el tiempo prometido por zona ===== */
+const API5 = API.replace('logistica-datos', 'logistica-promesa');
+let PR = { d: null, mes: '', sel: '', cargando: false, msg: '', items: null, arch: '', map: '', res: '', cal: null };
+async function api5(b) {
+  try { const r = await fetch(API5 + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json().catch(() => ({ error: 'Respuesta no válida' })); } catch (e) { return { error: 'Sin conexión' }; }
+}
+async function proTab() { TAB = 'pro'; pintar(); if (!PR.d) await proCargar(); }
+async function proCargar() {
+  PR.cargando = true; if (TAB === 'pro') pintar();
+  const j = await api5({ accion: 'datos' }); PR.cargando = false;
+  if (j.ok) { PR.d = j; PR.msg = ''; PR.cal = null; } else PR.msg = j.error || 'No se pudo cargar';
+  if (TAB === 'pro') pintar();
+}
+/* días hábiles (lun-vie; no se descuentan festivos) */
+const proHab = f => { const d = new Date(f + 'T12:00:00Z').getUTCDay(); return d !== 0 && d !== 6; };
+function proSuma(f, n) { let d = new Date(f + 'T12:00:00Z'); while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (proHab(d.toISOString().slice(0, 10))) n--; } return d.toISOString().slice(0, 10); }
+function proDif(a, b) { if (a === b) return 0; const s = a < b ? 1 : -1; let d = new Date((s > 0 ? a : b) + 'T12:00:00Z'), fin = (s > 0 ? b : a), n = 0; while (d.toISOString().slice(0, 10) < fin) { d.setUTCDate(d.getUTCDate() + 1); if (proHab(d.toISOString().slice(0, 10))) n++; } return s * n; }
+const proUp = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
+function proZona(c) { const t = proUp(c), i = t.indexOf('-'); return { ciudad: i > 0 ? t.slice(0, i).trim() : t, zona: i > 0 ? t.slice(i + 1).trim() : t }; }
+function proDias(c) {
+  const d = PR.d, m = new Map(d.promesa.map(x => [x.clave, x.dias])), t = proUp(c), z = proZona(c);
+  if (m.has(t)) return m.get(t); if (m.has(z.ciudad)) return m.get(z.ciudad); if (m.has('ZONA:' + z.zona)) return m.get('ZONA:' + z.zona); return d.dias_defecto;
+}
+function proCalc() {
+  if (PR.cal) return PR.cal; const d = PR.d, hoy = d.hoy;
+  PR.cal = d.filas.map(f => {
+    const z = proZona(f.ciudad), dias = proDias(f.ciudad); let est, atr = 0, lim = '';
+    if (!f.salida) est = 'Sin fecha de salida';
+    else {
+      lim = proSuma(f.salida, dias);
+      if (f.entregado && f.entrega) { if (f.entrega <= lim) est = 'A tiempo'; else { est = 'Tarde'; atr = proDif(lim, f.entrega); } }
+      else if (f.entregado) est = 'Entregada (sin fecha)';
+      else if (hoy > lim) { est = 'Crítico'; atr = proDif(lim, hoy); }
+      else if (proDif(hoy, lim) <= 1) est = 'En riesgo'; else est = 'En ruta';
+    }
+    return Object.assign({}, f, { ciudadN: z.ciudad, zona: z.zona, dias, lim, atr, est, mes: f.salida ? f.salida.slice(0, 7) : '' });
+  }); return PR.cal;
+}
+/* ---- carga de la sábana: detecta las columnas por el nombre del encabezado ---- */
+const proN = t => String(t == null ? '' : t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9# ]+/g, ' ').replace(/\s+/g, ' ').trim();
+function proFecha(v) {
+  if (v == null || v === '') return '';
+  if (Object.prototype.toString.call(v) === '[object Date]') return isNaN(v) ? '' : opoIso(v);
+  const t = String(v).trim(); let m = t.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return m[1] + '-' + m[2] + '-' + m[3];
+  m = t.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/); if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2); }
+  return '';
+}
+function proColumnas(H) {
+  const n = H.map(proN), f = (re, no) => n.findIndex(h => re.test(h) && !(no && no.test(h)));
+  const ent = f(/(fecha|fec).*entreg|entreg.*(fecha|fec)/), cols = {};
+  cols.guia = f(/guia/, /texto|total|nota|valor|accion/);
+  cols.estado = n.findIndex(h => /^(estado|estatus|status|situacion)/.test(h)); if (cols.estado < 0) cols.estado = f(/estado|estatus|status|situacion/, /fecha|fec/);
+  cols.entrega = ent;
+  cols.salida = f(/(fecha|fec).*(envio|despacho|salida|admision|recog|modif|generac|creac)|fecha$/, /entreg/);
+  cols.ciudad = f(/ciudest|ciudad.*dest|destino/); if (cols.ciudad < 0) cols.ciudad = f(/ciudad|municipio/, /orig|remit/);
+  cols.dest = f(/^(nom )?destinatario|^cliente|^nombre cliente/, /dir|tel/);
+  cols.factura = f(/factura|num documentos|^documento/);
+  cols.transp = f(/transportadora|operador|empresa/);
+  cols.detalle = f(/novedad|observ|detalle|comentario/);
+  return cols;
+}
+function proLeer(inp) {
+  const f = inp.files && inp.files[0]; if (!f) return; const rd = new FileReader();
+  rd.onload = e => {
+    try {
+      const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true }), seen = new Map(); let map = '', hojas = 0, errH = '';
+      wb.SheetNames.forEach(nm => {
+        const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let h0 = -1, C = null;
+        for (let i = 0; i < Math.min(M.length, 25); i++) { const c = proColumnas(M[i]); if (c.guia >= 0 && M[i].filter(x => String(x).trim() !== '').length >= 3) { h0 = i; C = c; break; } }
+        if (h0 < 0) { if (!errH) errH = (M[0] || []).slice(0, 12).join(' | '); return; }
+        hojas++; const H = M[h0], nom = i => i >= 0 ? String(H[i]).trim() : '—';
+        map = 'Guía = «' + nom(C.guia) + '» · Estado = «' + nom(C.estado) + '» · Fecha entrega = «' + nom(C.entrega) + '» · Fecha salida = «' + nom(C.salida) + '» · Ciudad = «' + nom(C.ciudad) + '» · Destinatario = «' + nom(C.dest) + '»';
+        M.slice(h0 + 1).forEach(r => {
+          const g = String(r[C.guia] == null ? '' : r[C.guia]).replace(/\D/g, ''); if (g.length < 6) return;
+          const estado = C.estado >= 0 ? String(r[C.estado]).trim() : '', fe = C.entrega >= 0 ? proFecha(r[C.entrega]) : '';
+          const entregado = !!fe || (/entreg/i.test(proN(estado)) && !/(no|sin|pendiente|intento).*entreg|devol|reexp|rechaz/i.test(proN(estado)));
+          seen.set(g.replace(/^0+/, ''), { guia: g, ciudad: C.ciudad >= 0 ? String(r[C.ciudad]).trim() : '', destinatario: C.dest >= 0 ? String(r[C.dest]).trim() : '', factura: C.factura >= 0 ? String(r[C.factura]).trim() : '', transportadora: C.transp >= 0 ? String(r[C.transp]).trim() : '', fecha_salida: C.salida >= 0 ? proFecha(r[C.salida]) : '', fecha_entrega: fe, estado, entregado, detalle: C.detalle >= 0 ? String(r[C.detalle]).trim() : '' });
+        });
+      });
+      if (!seen.size) { PR.items = null; PR.res = '<div class="err">No encontré una columna de guía en el archivo. Encabezados de la primera hoja: ' + esc(errH || '(vacía)') + '</div>'; }
+      else { PR.items = [...seen.values()]; PR.arch = f.name; PR.map = map; PR.res = ''; }
+    } catch (err) { PR.items = null; PR.res = '<div class="err">No pude leer el archivo.</div>'; }
+    pintar();
+  };
+  rd.readAsArrayBuffer(f);
+}
+async function proSubir() {
+  const L = PR.items || []; if (!L.length) return; let n = 0;
+  for (let i = 0; i < L.length; i += 400) {
+    $('prres').innerHTML = '<div class="hint">⏳ Cargando ' + fm(Math.min(i + 400, L.length)) + ' de ' + fm(L.length) + '…</div>';
+    const j = await api5({ accion: 'cargar', items: L.slice(i, i + 400), archivo: PR.arch });
+    if (!j.ok) { $('prres').innerHTML = '<div class="err">' + esc(j.error || 'No se pudo guardar') + ' (se alcanzaron a cargar ' + fm(n) + ')</div>'; return; } n += j.n;
+  }
+  PR.items = null; PR.d = null; PR.res = '<div class="ok">✔ ' + fm(n) + ' guías cargadas o actualizadas.</div>'; await proCargar();
+}
+async function proDiasDef() {
+  const v = prompt('¿Cuántos días hábiles de promesa por defecto? (se usa donde la ciudad no tenga un tiempo propio)', String(PR.d.dias_defecto)); if (v === null) return;
+  const j = await api5({ accion: 'promesa', dias_defecto: Number(v) }); if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; } PR.d = null; await proCargar();
+}
+async function proDiasCiudad(el) {
+  const v = el.value.trim(), j = await api5({ accion: 'promesa', claves: [{ clave: el.dataset.k, dias: v === '' ? null : Number(v) }] });
+  if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; }
+  const P = PR.d.promesa.filter(x => x.clave !== el.dataset.k.toUpperCase()); if (v !== '') P.push({ clave: el.dataset.k.toUpperCase(), dias: Number(v) }); PR.d.promesa = P; PR.cal = null; proPintarTodo();
+}
+function proPintarTodo() { if (TAB === 'pro') { pintar(); } }
+const proPct = (a, b) => b ? Math.round(1000 * a / b) / 10 : '';
+function proPintar() {
+  const d = PR.d;
+  const carga = '<div class="card"><h2>📥 Seguimiento de entregas (sábana de Vale / transportadora)</h2><div class="cb"><div class="bar" style="margin-top:0"><input type="file" id="prfile" accept=".xlsx,.xls,.csv" onchange="proLeer(this)">'
+    + (PR.items ? '<span style="font-size:12px;font-weight:700">' + fm(PR.items.length) + ' guías en «' + esc(PR.arch) + '»</span><button class="btn" onclick="proSubir()">Cargar seguimiento</button>' : '') + '</div>'
+    + (PR.items ? '<div class="hint">Columnas detectadas: ' + esc(PR.map) + '</div>' : '') + '<div id="prres">' + PR.res + '</div></div>'
+    + '<div class="hint">Sube la sábana cada vez que Vale la actualice: las guías nuevas se agregan y las que ya estaban cambian de estado (no se duplican). Cada guía se cruza con la relación de despachos para tomar la fecha de salida.</div></div>';
+  if (!d) return carga + '<div class="card"><div class="cb">' + (PR.cargando ? '⏳ Cargando el seguimiento…' : esc(PR.msg || '')) + '</div></div>';
+  const T = proCalc(), meses = [...new Set(T.map(x => x.mes).filter(Boolean))].sort(); if (PR.mes !== 'todo' && (!PR.mes || !meses.includes(PR.mes))) PR.mes = meses[meses.length - 1] || 'todo';
+  const V = T.filter(x => PR.mes === 'todo' || x.mes === PR.mes || x.est === 'Crítico' || x.est === 'En riesgo');
+  const M = T.filter(x => PR.mes === 'todo' || x.mes === PR.mes), c = e => M.filter(x => x.est === e).length, ev = c('A tiempo') + c('Tarde');
+  const crit = T.filter(x => x.est === 'Crítico').length, ries = T.filter(x => x.est === 'En riesgo').length;
+  const kp = (l, v, s) => '<div class="kpi"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + (s || '') + '</div></div>';
+  const sel = '<div class="bar"><label style="font-size:11px;color:#64748b">Mes de salida</label><select class="sel" onchange="PR.mes=this.value;pintar()">' + meses.map(m => '<option value="' + m + '"' + (m === PR.mes ? ' selected' : '') + '>' + m + '</option>').join('') + '<option value="todo"' + (PR.mes === 'todo' ? ' selected' : '') + '>Todo</option></select><span style="font-size:11px;color:#64748b;margin-left:12px">Promesa por defecto: <b>' + d.dias_defecto + ' días hábiles</b></span>' + (d.admin ? '<button class="btn g sm" onclick="proDiasDef()">Cambiar</button>' : '') + '</div>';
+  const kpis = '<div class="kpis">' + kp('Cumplimiento de la promesa', ev ? pct(c('A tiempo'), ev) : '—', fm(c('A tiempo')) + ' de ' + fm(ev) + ' entregas a tiempo')
+    + kp('Críticos (vencidos sin entregar)', fm(crit), 'hoy, de todos los meses') + kp('En riesgo (vencen hoy o mañana)', fm(ries), 'hoy')
+    + kp('Entregadas tarde', fm(c('Tarde')), 'del mes seleccionado') + kp('Despachadas sin seguimiento', fm(d.sinSeguimiento), 'salieron en los últimos 30 días y no están en la sábana') + '</div>';
+  return carga + sel + kpis + '<div class="card"><h2>🗺️ Cumplimiento por zona</h2>' + xgBar('prz') + '<div class="tw" id="xg_prz"></div></div>'
+    + '<div class="card"><h2>🚨 Críticos y en riesgo</h2>' + xgBar('prc') + '<div class="tw" id="xg_prc"></div></div>'
+    + '<div class="card"><h2>Cumplimiento por ciudad</h2>' + xgBar('prd') + '<div class="tw" id="xg_prd"></div></div>'
+    + '<div class="card"><h2>Todas las guías</h2>' + xgBar('prg') + '<div class="tw" id="xg_prg"></div></div>'
+    + (d.admin ? '<div class="card"><h2>⏱ Tiempo de promesa por ciudad (días hábiles)</h2>' + xgBar('prp') + '<div class="tw" id="xg_prp"></div><div class="hint">Déjalo vacío para usar el tiempo por defecto. Los festivos no se descuentan.</div></div>' : '');
+}
+function proMontar() {
+  const d = PR.d; if (!d) return; const T = proCalc(), M = T.filter(x => PR.mes === 'todo' || x.mes === PR.mes);
+  const col = p => p === '' ? '' : p >= 90 ? 'background:#dcfce7;color:#166534' : p >= 75 ? 'background:#fef3c7;color:#92400e' : 'background:#fee2e2;color:#991b1b';
+  const agr = (L, kf) => { const o = {}; L.forEach(x => { const k = kf(x); const r = o[k] || (o[k] = { k, n: 0, ok: 0, tarde: 0, crit: 0, riesgo: 0, ruta: 0, atr: 0 }); r.n++; if (x.est === 'A tiempo') r.ok++; else if (x.est === 'Tarde') { r.tarde++; r.atr += x.atr; } else if (x.est === 'Crítico') r.crit++; else if (x.est === 'En riesgo') r.riesgo++; else if (x.est === 'En ruta') r.ruta++; }); return Object.values(o).map(r => Object.assign(r, { p: proPct(r.ok, r.ok + r.tarde), atrP: r.tarde ? Math.round(10 * r.atr / r.tarde) / 10 : '' })); };
+  const cols = (t) => [
+    { k: 'k', t: t, v: r => r.k, al: true },
+    { k: 'n', t: 'Guías', v: r => r.n, num: true, sum: true },
+    { k: 'ok', t: 'A tiempo', v: r => r.ok, num: true, sum: true },
+    { k: 'tarde', t: 'Tarde', v: r => r.tarde, num: true, sum: true },
+    { k: 'p', t: '% cumplimiento', v: r => r.p, num: true, h: r => '<span style="padding:2px 8px;border-radius:99px;font-weight:700;' + col(r.p) + '">' + (r.p === '' ? '—' : r.p + '%') + '</span>' },
+    { k: 'atrP', t: 'Atraso prom. (días hábiles)', v: r => r.atrP, num: true },
+    { k: 'crit', t: 'Críticos', v: r => r.crit, num: true, sum: true },
+    { k: 'riesgo', t: 'En riesgo', v: r => r.riesgo, num: true, sum: true },
+    { k: 'ruta', t: 'En ruta', v: r => r.ruta, num: true, sum: true }
+  ];
+  xgInit('prz', cols('Zona (departamento)'), { rows: agr(M, x => x.zona || '(sin ciudad)').sort((a, b) => b.crit - a.crit || (a.p === '' ? 1 : b.p === '' ? -1 : a.p - b.p)), nombre: 'Promesa_por_zona' });
+  xgInit('prd', cols('Ciudad'), { rows: agr(M, x => x.ciudadN ? x.ciudadN + ' (' + x.zona + ')' : '(sin ciudad)'), nombre: 'Promesa_por_ciudad' });
+  const pill = e => '<span class="pill ' + (e === 'A tiempo' ? 'p-ok' : e === 'Crítico' || e === 'Tarde' ? 'p-rd' : e === 'En riesgo' ? 'p-or' : 'p-bl') + '">' + e + '</span>';
+  const gc = [
+    { k: 'guia', t: 'Guía', v: r => r.guia }, { k: 'factura', t: 'Factura', v: r => r.factura },
+    { k: 'destinatario', t: 'Cliente', v: r => r.destinatario, wrap: true }, { k: 'ciudadN', t: 'Ciudad', v: r => r.ciudadN }, { k: 'zona', t: 'Zona', v: r => r.zona },
+    { k: 'salida', t: 'Salió', v: r => r.salida || '', date: true, al: true }, { k: 'dias', t: 'Promesa (días háb.)', v: r => r.dias, num: true }, { k: 'lim', t: 'Debía llegar', v: r => r.lim, date: true, al: true },
+    { k: 'entrega', t: 'Entregó', v: r => r.entrega || '', date: true, al: true }, { k: 'atr', t: 'Días de atraso', v: r => r.atr, num: true },
+    { k: 'est', t: 'Estado', v: r => r.est, h: r => pill(r.est) }, { k: 'estado', t: 'Estado transportadora', v: r => r.estado }, { k: 'detalle', t: 'Novedad', v: r => r.detalle, wrap: true }
+  ];
+  xgInit('prc', gc, { rows: T.filter(x => x.est === 'Crítico' || x.est === 'En riesgo').sort((a, b) => b.atr - a.atr), nombre: 'Promesa_criticos' });
+  xgInit('prg', gc, { rows: M, nombre: 'Promesa_guias' });
+  if (d.admin) {
+    const ciu = {}; T.forEach(x => { if (x.ciudadN) { const k = x.ciudadN; ciu[k] = ciu[k] || { k, zona: x.zona, n: 0 }; ciu[k].n++; } });
+    const mp = new Map(d.promesa.map(x => [x.clave, x.dias]));
+    xgInit('prp', [{ k: 'k', t: 'Ciudad', v: r => r.k, al: true }, { k: 'zona', t: 'Zona', v: r => r.zona }, { k: 'n', t: 'Guías', v: r => r.n, num: true },
+      { k: 'd', t: 'Días hábiles', v: r => mp.has(r.k) ? mp.get(r.k) : '', num: true, h: r => '<input type="number" min="0" max="60" style="width:70px" data-k="' + esc(r.k) + '" value="' + (mp.has(r.k) ? mp.get(r.k) : '') + '" placeholder="' + d.dias_defecto + '" onchange="proDiasCiudad(this)">' }
+    ], { rows: Object.values(ciu).sort((a, b) => b.n - a.n), nombre: 'Promesa_tiempos' });
+    xgPaint('prp');
+  }
+  ['prz', 'prc', 'prd', 'prg'].forEach(i => xgPaint(i));
 }
 
 /* ===== Accesos (solo administrador) ===== */
