@@ -722,8 +722,10 @@ function proEstado(e) { const t = proUp(e); if (/^ENTREGAD[AO]( DIGITALIZAD[AO])
 function proFac(v) { const t = String(v == null ? '' : v).trim(), m = t.match(/VE\s*-?\s*0*(\d{4,})/i); return m ? 'VE-' + m[1] : t; }
 /* Homecenter no se mide a 3 días: su orden de compra trae la ventana de entrega en la guía («OC 16517597 MIN 22 MAX 24» = entre el 22 y el 24;
    «… DE ENERO» = enero). Si el día es menor que el de salida, es del mes siguiente. Devuelve {min,max} en ISO o null. */
+/* Matriz de Vale: «FECHA MIN» / «FECHA MAX» traen el día (9 y 11) o todo el texto («MIN-09 MAX-11», «MAX-08 ENTREGAR A…»). Se deja como texto para medir la ventana de Homecenter. */
+function proMinMax(mn, mx) { const a = String(mn == null ? '' : mn).trim(), b = String(mx == null ? '' : mx).trim(); if (/max/i.test(a)) return a; if (/max/i.test(b)) return b; if (a && b) return 'MIN ' + a + ' MAX ' + b; if (b) return 'MAX ' + b; return ''; }
 function proVentana(salida, texto) {
-  if (!salida || !texto) return null; const t = proUp(texto), mx = t.match(/MAX\s*(\d{1,2})/); if (!mx) return null; const mn = t.match(/MIN\s*(\d{1,2})/);
+  if (!salida || !texto) return null; const t = proUp(texto), mx = t.match(/MAX\W{0,3}(\d{1,2})/); if (!mx) return null; const mn = t.match(/MIN\W{0,3}(\d{1,2})/);
   let y = +salida.slice(0, 4), m = +salida.slice(5, 7); const ds = +salida.slice(8, 10), dMax = +mx[1], dMin = mn ? +mn[1] : dMax;
   if (/ENERO/.test(t) && m !== 1) { if (m === 12) y++; m = 1; } else if (dMax < ds) { m++; if (m > 12) { m = 1; y++; } }
   const fin = (yy, mm, dd) => { const ult = new Date(Date.UTC(yy, mm, 0)).getUTCDate(); return yy + '-' + ('0' + mm).slice(-2) + '-' + ('0' + Math.min(dd, ult)).slice(-2); };
@@ -783,7 +785,7 @@ function proColumnas(H) {
   cols.ciudad = f(/ciudest|ciudad.*dest|destino/); if (cols.ciudad < 0) cols.ciudad = f(/ciudad|municipio/, /orig|remit/);
   cols.dest = f(/^(nom |nombre )?destinatario|^cliente|^nombre cliente/, /dir|tel|ced/);
   cols.factura = f(/factura|num(ero)? documentos?|^documento/);
-  cols.texto = f(/^texto guia/); cols.estim = f(/dia estimado|fecha estimada/);
+  cols.texto = f(/^texto guia/); cols.estim = f(/dia estimado|fecha estimada/); cols.fmin = f(/^fecha min/); cols.fmax = f(/^fecha max/);
   cols.transp = f(/transportadora|operador|empresa/);
   cols.detalle = f(/novedad|observ|detalle|comentario|motivo/);
   cols.prom = f(/^promesa entrega/); cols.zona = f(/^zonas?$/); cols.canal = f(/^canal/); cols.valor = f(/^valor( total)?$/);
@@ -812,7 +814,7 @@ function proLeer(inp) {
             const g = String(r[C.guia] == null ? '' : r[C.guia]).replace(/\D/g, ''); if (g.length < 6 || g.length > 16) return; if (C.estado >= 0 && /anulad/i.test(String(r[C.estado]))) return;
             let estado = C.estado >= 0 ? proEstado(String(r[C.estado]).trim()) : '', fe = C.entrega >= 0 ? proFecha(r[C.entrega]) : ''; if (estado === 'NO ENTREGADO') fe = '';
             const entregado = !!fe || (/entreg/i.test(proN(estado)) && !/(no|sin|pendiente|intento).*entreg|devol|reexp|rechaz/i.test(proN(estado)));
-            seen.set(g.replace(/^0+/, ''), { guia: g, ciudad: C.ciudad >= 0 ? String(r[C.ciudad]).trim() : '', destinatario: C.dest >= 0 ? String(r[C.dest]).trim() : '', factura: C.factura >= 0 ? proFac(r[C.factura]) : '', texto: C.texto >= 0 ? String(r[C.texto]).trim().replace(/^SIN TEXTO GUIA$/i, '') : '', estimada: C.estim >= 0 ? proFecha(r[C.estim]) : '', transportadora: C.transp >= 0 ? String(r[C.transp]).trim() : (modos[modos.length - 1] === 'envia' ? 'ENVIA' : ''), fecha_salida: C.salida >= 0 ? proFecha(r[C.salida]) : '', fecha_entrega: fe, estado, entregado, detalle: C.detalle >= 0 ? String(r[C.detalle]).trim() : '', prom: C.prom >= 0 && isFinite(Number(r[C.prom])) && String(r[C.prom]).trim() !== '' ? Math.round(Number(r[C.prom])) : null, zona: C.zona >= 0 ? String(r[C.zona]).trim().replace(/^#N\/A$/i, '') : '', canal: C.canal >= 0 ? String(r[C.canal]).trim() : '', valor: C.valor >= 0 && isFinite(Number(r[C.valor])) ? Math.round(Number(r[C.valor])) : null });
+            seen.set(g.replace(/^0+/, ''), { guia: g, ciudad: C.ciudad >= 0 ? String(r[C.ciudad]).trim() : '', destinatario: C.dest >= 0 ? String(r[C.dest]).trim() : '', factura: C.factura >= 0 ? proFac(r[C.factura]) : '', texto: C.texto >= 0 ? String(r[C.texto]).trim().replace(/^SIN TEXTO GUIA$/i, '') : proMinMax(C.fmin >= 0 ? r[C.fmin] : '', C.fmax >= 0 ? r[C.fmax] : ''), estimada: C.estim >= 0 ? proFecha(r[C.estim]) : '', transportadora: C.transp >= 0 ? String(r[C.transp]).trim() : (modos[modos.length - 1] === 'envia' ? 'ENVIA' : ''), fecha_salida: C.salida >= 0 ? proFecha(r[C.salida]) : '', fecha_entrega: fe, estado, entregado, detalle: C.detalle >= 0 ? String(r[C.detalle]).trim() : '', prom: C.prom >= 0 && isFinite(Number(r[C.prom])) && String(r[C.prom]).trim() !== '' ? Math.round(Number(r[C.prom])) : null, zona: C.zona >= 0 ? String(r[C.zona]).trim().replace(/^#N\/A$/i, '') : '', canal: C.canal >= 0 ? String(r[C.canal]).trim() : '', valor: C.valor >= 0 && isFinite(Number(r[C.valor])) ? Math.round(Number(r[C.valor])) : null });
           });
         });
         if (ok) nombres.push(f.name);
