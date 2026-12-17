@@ -1018,7 +1018,7 @@ function proPintar() {
   if (!d.filas.length && PR.kf === 'sinseg') PR.kf = '';
   const KD = proKpiInfo(PR.kf, { M, MF, d });
   const BOD = proBodData(d, M); PR.bodC = BOD.pend;
-  const HJ = [['cargar', '📥 Cargar y registrar'], ['zona', '🗺️ Por zona'], ['crit', '🚨 Críticos y en riesgo (' + fm(crit + ries) + ')'], ['ciudad', '🏙️ Por ciudad'], ['canal', '📡 Por canal'], ['cliente', '👤 Por cliente'], ['cita', '📅 Clientes con cita (' + fm(M.filter(x => x.cita && !NOEV[x.est]).length) + ')'], ['guias', '📋 Todas las guías (' + fm(M.length) + ')'], ['bod', '🏬 Entregas en bodega' + (BOD.pend.length ? ' (' + fm(BOD.pend.length) + ' por confirmar)' : '')], ['siesa', '🔗 Siesa' + (nDis ? ' (' + fm(nDis) + ' por revisar)' : '')]].concat(KD ? [['det', '🔎 ' + KD.t + ' (' + fm(KD.rows.length) + ')']] : []).concat(d.admin ? [['tiempos', '⏱ Tiempos de promesa']] : []);
+  const HJ = [['cargar', '📥 Cargar y registrar'], ['dash', '📊 Dashboard'], ['zona', '🗺️ Por zona'], ['crit', '🚨 Críticos y en riesgo (' + fm(crit + ries) + ')'], ['ciudad', '🏙️ Por ciudad'], ['canal', '📡 Por canal'], ['cliente', '👤 Por cliente'], ['cita', '📅 Clientes con cita (' + fm(M.filter(x => x.cita && !NOEV[x.est]).length) + ')'], ['guias', '📋 Todas las guías (' + fm(M.length) + ')'], ['bod', '🏬 Entregas en bodega' + (BOD.pend.length ? ' (' + fm(BOD.pend.length) + ' por confirmar)' : '')], ['siesa', '🔗 Siesa' + (nDis ? ' (' + fm(nDis) + ' por revisar)' : '')]].concat(KD ? [['det', '🔎 ' + KD.t + ' (' + fm(KD.rows.length) + ')']] : []).concat(d.admin ? [['tiempos', '⏱ Tiempos de promesa']] : []);
   if (!HJ.some(x => x[0] === PR.vista)) PR.vista = 'zona';
   const AB = PR.abiertas || []; PR.sub = PR.sub || {};
   const hojas = '<div class="tabs" style="margin:10px 0">' + HJ.map(x => '<button class="tab' + (PR.vista === x[0] ? ' on' : '') + '" onclick="PR.vista=\'' + x[0] + '\';pintar()">' + x[1] + '</button>').join('') + '</div>';
@@ -1036,6 +1036,7 @@ function proPintar() {
   const szL = Object.keys(sz).sort((a, b) => sz[b] - sz[a]);
   const sinZ = szL.length ? '<div class="card"><h2>📍 Ciudades sin zona (' + szL.length + ')</h2><div class="cb"><div class="hint" style="margin:0 0 8px">Escoge la zona de cada ciudad: se guarda y vale para todas las guías de esa ciudad, hoy y en las próximas cargas.</div><table><thead><tr><th>Ciudad</th><th>Guías</th><th>Zona</th></tr></thead><tbody>' + szL.slice(0, 40).map(c => '<tr><td>' + esc(c) + '</td><td style="text-align:right">' + sz[c] + '</td><td><select class="sel" data-c="' + encodeURIComponent(c) + '" onchange="proZonaSet(this)"><option value="">— escoger —</option>' + (PR.zonasList || []).map(z => '<option>' + esc(z) + '</option>').join('') + '</select></td></tr>').join('') + '</tbody></table>' + (szL.length > 40 ? '<div class="hint">Se muestran las 40 con más guías.</div>' : '') + '</div></div>' : '';
   const cuerpo = PR.vista === 'cargar' ? carga + form
+    : PR.vista === 'dash' ? '<div id="prdash"></div>'
     : PR.vista === 'zona' ? sinZ + sub('z', '🗺️ Todas las zonas', card('Cumplimiento por zona', 'prz', 'Haz clic en el nombre de una zona para abrir su carpeta con las guías.', true))
     : PR.vista === 'crit' ? card('🚨 Críticos y en riesgo', 'prc')
     : PR.vista === 'ciudad' ? sub('c', '🏙️ Todas las ciudades', card('Cumplimiento por ciudad', 'prd', 'Haz clic en una ciudad para abrir su carpeta con las guías.', true))
@@ -1082,6 +1083,53 @@ async function proBodNo(i) {
   if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; } PR.d = null; await proCargar();
 }
 function proKpi(k) { PR.kf = k; PR.vista = 'det'; pintar(); }
+/* ---- Dashboard de promesa: el mismo periodo y los mismos datos de las tablas, en gráficas ---- */
+function proDashHtml(M, agr) {
+  const ev = M.filter(x => !NOEV[x.est]), nT = ev.length;
+  if (!nT) return '<div class="card"><div class="cb">No hay guías evaluables en este periodo.</div></div>';
+  const AZ = '#257de0', CL = { 'A tiempo': '#16a34a', 'Tarde': '#b45309', 'En ruta': '#2563eb', 'En riesgo': '#ea580c', 'Crítico': '#dc2626' };
+  const tp = t => ' data-tip="' + esc(t) + '"', pc1 = (a, b) => b ? (100 * a / b).toFixed(1).replace(/\.0$/, '') + '%' : '—';
+  if (!window._prtip) {
+    window._prtip = 1; const t = document.createElement('div'); t.id = 'prtip'; t.style.cssText = 'position:fixed;z-index:990;pointer-events:none;background:#0f172a;color:#fff;font-size:12px;padding:6px 9px;border-radius:6px;white-space:pre-line;display:none;max-width:300px;line-height:1.45'; document.body.appendChild(t);
+    document.addEventListener('mousemove', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (!el) { t.style.display = 'none'; return; } t.textContent = el.getAttribute('data-tip'); t.style.display = 'block'; t.style.left = Math.max(8, Math.min(e.clientX + 12, innerWidth - 310)) + 'px'; t.style.top = Math.min(e.clientY + 14, innerHeight - 70) + 'px'; });
+  }
+  const css = '<style>.dbr{display:grid;grid-template-columns:minmax(110px,38%) 1fr 52px;align-items:center;gap:8px;padding:3px 4px;font-size:12px;border-radius:6px}.dbr.clk{cursor:pointer}.dbr.clk:hover{background:#f1f5f9}.dbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#0f172a}.dbt{height:16px;border-left:1px solid #cbd5e1}.dbf{height:16px;border-radius:0 4px 4px 0}.dbv{font-weight:700;color:#0f172a;font-variant-numeric:tabular-nums}.dbg{display:grid;grid-template-columns:repeat(auto-fit,minmax(440px,1fr));gap:12px;margin-top:12px}.dbk{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#334155;margin-top:8px}.dbk i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}</style>';
+  const card = (t, sub, body) => '<div class="card" style="margin:0"><h2>' + t + '</h2><div class="cb">' + (sub ? '<div style="font-size:11.5px;color:#64748b;margin-bottom:10px">' + sub + '</div>' : '') + body + '</div></div>';
+  const vacio = '<div style="font-size:12px;color:#64748b">Sin datos para este periodo.</div>';
+  /* barras horizontales: un solo color, valor en la punta; con tp (z, n, cl, c) se abre la carpeta de esa fila */
+  const hbar = (rows, color, tipo, mx) => { if (!rows.length) return vacio; const M0 = mx || Math.max(...rows.map(r => r.v)) || 1;
+    return rows.map(r => '<div class="dbr' + (tipo ? ' clk' : '') + '"' + tp(r.tip) + (tipo ? ' onclick="proSel(\'' + tipo + '\',\'' + encodeURIComponent(r.k) + '\')"' : '') + '><div class="dbl">' + esc(r.k) + '</div><div class="dbt"><div class="dbf" style="width:' + Math.max(1, Math.round(100 * r.v / M0)) + '%;background:' + color + '"></div></div><div class="dbv">' + esc(r.txt) + '</div></div>').join(''); };
+  /* columnas (apiladas si traen varios segmentos): 2px entre segmentos, extremo superior redondeado, valor encima */
+  const cchart = (cols, mx, Hb) => { if (!cols.length) return vacio; const M0 = mx || Math.max(...cols.map(c => c.tot)) || 1, h = Hb || 130;
+    return '<div style="display:flex;gap:8px;align-items:flex-end">' + cols.map(c => '<div style="flex:1;max-width:46px;min-width:22px"' + tp(c.tip) + '><div style="height:' + h + 'px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;border-bottom:1px solid #cbd5e1"><div style="font-size:11px;font-weight:700;margin-bottom:2px">' + esc(c.top) + '</div><div style="width:min(100%,24px);height:' + Math.round((h - 20) * c.tot / M0) + 'px;display:flex;flex-direction:column-reverse;gap:2px">'
+      + c.segs.filter(g => g.v > 0).map((g, i, a) => '<div style="flex:' + g.v + ';background:' + g.c + ';border-radius:' + (i === a.length - 1 ? '4px 4px 0 0' : '0') + '"></div>').join('') + '</div></div><div style="text-align:center;font-size:10.5px;color:#64748b;margin-top:4px;white-space:nowrap">' + esc(c.lab) + '</div></div>').join('') + '</div>'; };
+  /* 1. estado de las guías: una barra al 100% */
+  const ORD = ['A tiempo', 'Tarde', 'En ruta', 'En riesgo', 'Crítico'], cn = {}; ORD.forEach(e => cn[e] = ev.filter(x => x.est === e).length);
+  const barra = '<div style="display:flex;gap:2px;height:28px">' + ORD.filter(e => cn[e]).map(e => '<div style="flex:' + cn[e] + ';background:' + CL[e] + ';border-radius:4px;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;min-width:2px;overflow:hidden"' + tp(e + ': ' + fm(cn[e]) + ' guías (' + pc1(cn[e], nT) + ')') + '>' + (cn[e] / nT > 0.07 ? fm(cn[e]) : '') + '</div>').join('') + '</div>'
+    + '<div class="dbk">' + ORD.map(e => '<span><i style="background:' + CL[e] + '"></i>' + e + ' · <b>' + fm(cn[e]) + '</b> (' + pc1(cn[e], nT) + ')</span>').join('') + '</div>';
+  /* 2-3. cumplimiento por zona y por canal (de menor a mayor) */
+  const cump = (L, tipo) => hbar(L.filter(r => r.p !== '').sort((a, b) => a.p - b.p || b.n - a.n).map(r => ({ k: r.k, v: r.p, txt: r.p + '%', tip: r.k + '\n' + r.p + '% a tiempo (' + fm(r.ok) + ' de ' + fm(r.ok + r.tarde) + ' entregadas)\n' + fm(r.n) + ' guías · ' + fm(r.crit) + ' críticas · ' + fm(r.riesgo) + ' en riesgo' })), AZ, tipo, 100);
+  const Z = agr(M, x => x.zona || '(sin zona)'), CN = agr(M, x => x.canalN);
+  /* 4. cumplimiento por semana de salida */
+  const lun = f => { const d = new Date(f + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
+  const W = {}; ev.forEach(x => { if (!x.salida || (x.est !== 'A tiempo' && x.est !== 'Tarde')) return; const k = lun(x.salida), o = W[k] || (W[k] = { ok: 0, t: 0 }); if (x.est === 'A tiempo') o.ok++; else o.t++; });
+  const wk = Object.keys(W).sort().slice(-14).map(k => { const o = W[k], p = Math.round(1000 * o.ok / (o.ok + o.t)) / 10; return { lab: k.slice(8, 10) + '/' + k.slice(5, 7), top: p + '%', tot: p, segs: [{ v: p, c: AZ }], tip: 'Salieron la semana del ' + k.slice(8, 10) + '/' + k.slice(5, 7) + '\n' + p + '% a tiempo (' + fm(o.ok) + ' de ' + fm(o.ok + o.t) + ' entregadas)' }; });
+  /* 5. días de atraso de lo vencido */
+  const BK = [['1 día', 1, 1], ['2 días', 2, 2], ['3 días', 3, 3], ['4-5', 4, 5], ['6-10', 6, 10], ['11 o más', 11, 999]];
+  const at = BK.map(([lab, a, b]) => { const c = ev.filter(x => x.est === 'Crítico' && x.atr >= a && x.atr <= b).length, t = ev.filter(x => x.est === 'Tarde' && x.atr >= a && x.atr <= b).length; return { lab, top: fm(c + t), tot: c + t, segs: [{ v: c, c: CL['Crítico'] }, { v: t, c: CL['Tarde'] }], tip: lab + ' hábiles de atraso\nCríticas (sin entregar): ' + fm(c) + '\nEntregadas tarde: ' + fm(t) }; });
+  /* 6-7. quién tiene más críticos y en riesgo */
+  const top = (L, tipo) => hbar(L.filter(r => r.crit + r.riesgo > 0).sort((a, b) => (b.crit + b.riesgo) - (a.crit + a.riesgo) || b.crit - a.crit).slice(0, 10).map(r => ({ k: r.k, v: r.crit + r.riesgo, txt: fm(r.crit + r.riesgo), tip: r.k + '\n' + fm(r.crit) + ' críticas · ' + fm(r.riesgo) + ' en riesgo\n' + fm(r.n) + ' guías del periodo' })), CL['Crítico'], tipo);
+  const CI = agr(M, x => x.ciudadN ? x.ciudadN + ' (' + x.zona + ')' : '(sin ciudad)'), CU = agr(M, x => x.clienteN);
+  return css + card('Estado de las guías del periodo', fm(nT) + ' guías evaluables (sin bodega, devoluciones ni muestras). Pasa el cursor para ver el detalle.', barra)
+    + '<div class="dbg">'
+    + card('Cumplimiento por zona', 'De menor a mayor % a tiempo. Toca una zona para abrir sus guías.', cump(Z, 'z'))
+    + card('Cumplimiento por canal', 'De menor a mayor % a tiempo. Toca un canal para abrir sus guías.', cump(CN, 'n'))
+    + card('Cumplimiento por semana de salida', 'Semanas (lunes) en que salieron las guías; solo cuentan las ya entregadas.', cchart(wk, 100))
+    + card('Días hábiles de atraso', 'Guías vencidas sin entregar y entregadas tarde, según los días que llevan de atraso.', cchart(at) + '<div class="dbk"><span><i style="background:' + CL['Crítico'] + '"></i>Críticas (sin entregar)</span><span><i style="background:' + CL['Tarde'] + '"></i>Entregadas tarde</span></div>')
+    + card('Clientes con más críticos y en riesgo', 'Los 10 con más guías vencidas o por vencer. Toca uno para abrir sus guías.', top(CU, 'cl'))
+    + card('Ciudades con más críticos y en riesgo', 'Las 10 con más guías vencidas o por vencer. Toca una para abrir sus guías.', top(CI, 'c'))
+    + '</div>';
+}
 function proKpiInfo(k, o) {
   if (!k) return null; const { M, MF, d } = o, mes = PR.mes === 'todo' ? 'todos los meses' : 'salidas de ' + PR.mes, ord = (a, b) => b.atr - a.atr;
   const por = e => M.filter(x => x.est === e).sort(ord);
@@ -1098,6 +1146,7 @@ function proMontar() {
   const d = PR.d; if (!d) return; const T = proCalc(), M = T.filter(x => PR.mes === 'todo' || x.mes === PR.mes);
   const col = p => p === '' ? '' : p >= 90 ? 'background:#dcfce7;color:#166534' : p >= 75 ? 'background:#fef3c7;color:#92400e' : 'background:#fee2e2;color:#991b1b';
   const agr = (L, kf) => { const o = {}; L.filter(x => !NOEV[x.est]).forEach(x => { const k = kf(x); const r = o[k] || (o[k] = { k, n: 0, ok: 0, tarde: 0, crit: 0, riesgo: 0, ruta: 0, atr: 0, okF: 0, nF: 0, ej: '', dm: {} }); r.n++; if (x.dias != null) r.dm[x.dias] = (r.dm[x.dias] || 0) + 1; if (x.ejec && !r.ej) r.ej = x.ejec; if (x.cumpF && (x.entrega || x.cumpF === 'No')) { r.nF++; if (x.cumpF === 'Sí') r.okF++; } if (x.est === 'A tiempo') r.ok++; else if (x.est === 'Tarde') { r.tarde++; r.atr += x.atr; } else if (x.est === 'Crítico') r.crit++; else if (x.est === 'En riesgo') r.riesgo++; else if (x.est === 'En ruta') r.ruta++; }); return Object.values(o).map(r => Object.assign(r, { p: proPct(r.ok, r.ok + r.tarde), pF: proPct(r.okF, r.nF), atrP: r.tarde ? Math.round(10 * r.atr / r.tarde) / 10 : '', dias: (() => { const k = Object.keys(r.dm).map(Number).sort((a, b) => a - b); return !k.length ? '' : k.length === 1 ? String(k[0]) : k[0] + ' a ' + k[k.length - 1]; })() })); };
+  if (PR.vista === 'dash') { const z = $('prdash'); if (z) z.innerHTML = proDashHtml(M, agr); }
   const cols = (t, tp) => [
     { k: 'k', t: t, v: r => r.k, al: true, h: r => '<a href="#" style="font-weight:700;color:#1d4ed8;text-decoration:none" title="Ver el detalle: críticos, en riesgo y en ruta" onclick="proSel(\'' + tp + '\',\'' + encodeURIComponent(r.k) + '\');return false">▸ ' + esc(r.k) + '</a>' },
     { k: 'n', t: 'Guías', v: r => r.n, num: true, sum: true },
