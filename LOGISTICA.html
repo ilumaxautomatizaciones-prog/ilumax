@@ -731,7 +731,10 @@ function proVentana(salida, texto) {
   const fin = (yy, mm, dd) => { const ult = new Date(Date.UTC(yy, mm, 0)).getUTCDate(); return yy + '-' + ('0' + mm).slice(-2) + '-' + ('0' + Math.min(dd, ult)).slice(-2); };
   return { min: fin(y, m, dMin), max: fin(y, m, dMax) };
 }
-const NOEV = { 'Bodega': 1, 'Devolución': 1 };
+const OTRO = 'Obsequio / reposición';
+const NOEV = { 'Bodega': 1, 'Devolución': 1, [OTRO]: 1 };
+/* Solo se mide lo que sale con factura de venta VE o remisión RS; los demás documentos (VZ, RE…) son obsequios, reposiciones o pedidos internos */
+const proOtroDoc = f => { const t = String(f || '').toUpperCase().match(/^\s*([A-Z]+)/); return !!t && t[1] !== 'VE' && t[1] !== 'RS'; };
 function proBodegaAuto(f) {
   const t = [f.transportadora, f.ciudad, f.detalle, f.canal].map(proUp).join(' | '); /* el estado NO cuenta: «EN BODEGA DESTINO» es de Envía, no una entrega en bodega */
   return /(^|[^A-Z0-9])(BODEGA|RETIRA|RECOGE|RECOGIDA|EMPLEAD)/.test(t) || /(SE RECOGE|RECOGE EN|RECOGEN|RETIRA EN|RETIRAN|RECOGIDA EN BODEGA|ENTREGA EN BODEGA)/.test(proUp(f.texto)) || /^(EMPLEAD|RETIRA|RECOGE)/.test(proUp(f.destinatario));
@@ -747,7 +750,9 @@ function proCalc() {
     const bod = f.bodega === true || (f.bodega == null && proBodegaAuto(f)), vh = /SODIMAC|HOMECENTER/.test(proUp(f.destinatario)) ? proVentana(f.salida, f.texto) : null,
       dev = /^ILUMAX/.test(proUp(f.destinatario)) || /^DEV\b/.test(proUp(f.texto)); /* guía de devolución (va hacia ILUMAX): no es una entrega al cliente */
     const z = proZona(f.ciudad, f.zona); if (!z.zona) z.zona = zc[z.ciudad] || ''; const dias = f.promesa != null && f.promesa >= 0 && f.promesa <= 60 ? f.promesa : proDias(f.ciudad, f.zona); let est, atr = 0, lim = '';
+    const otro = proOtroDoc(f.factura);
     if (dev) est = 'Devolución';
+    else if (otro) est = OTRO;
     else if (bod) est = 'Bodega';
     else if (!f.salida) est = 'Sin fecha de salida';
     else {
@@ -759,11 +764,11 @@ function proCalc() {
     }
     /* segunda vista: el plazo contado desde la fecha de FACTURA de Siesa (incluye lo que se demora en salir de la bodega) */
     let limF = '', cumpF = '', esp = '', disc = '';
-    if (!bod && !dev) {
+    if (!bod && !dev && !otro) {
       if (f.fsiesa && !vh) { limF = proSuma(f.fsiesa, dias); if (f.entregado && f.entrega) cumpF = f.entrega <= limF ? 'Sí' : 'No'; else if (hoy > limF) cumpF = 'No'; if (f.salida) esp = proDif(f.fsiesa, f.salida); }
       disc = !f.factura ? 'Sin número de factura' : !f.fsiesa ? 'La factura no está en Siesa' : (f.salida && f.salida < f.fsiesa) ? 'Salió antes de la fecha de factura' : '';
     }
-    return Object.assign({}, f, { semana: proSemana(f.salida), bod: bod || dev, vent: vh ? vh.min.slice(5) + ' → ' + vh.max.slice(5) : '', ventMax: vh ? vh.max : '', ciudadN: z.ciudad, zona: z.zona, dias, lim, limF, cumpF, esp, disc, atr, est, mes: f.salida ? f.salida.slice(0, 7) : '' });
+    return Object.assign({}, f, { semana: proSemana(f.salida), bod: bod || dev || otro, vent: vh ? vh.min.slice(5) + ' → ' + vh.max.slice(5) : '', ventMax: vh ? vh.max : '', ciudadN: z.ciudad, zona: z.zona, dias, lim, limF, cumpF, esp, disc, atr, est, mes: f.salida ? f.salida.slice(0, 7) : '' });
   }); return PR.cal;
 }
 /* ---- carga de la sábana: detecta las columnas por el nombre del encabezado ---- */
@@ -893,9 +898,9 @@ function proPintar() {
   const sel = '<div class="bar"><label style="font-size:11px;color:#64748b">Mes de salida</label><select class="sel" onchange="PR.mes=this.value;pintar()">' + meses.map(m => '<option value="' + m + '"' + (m === PR.mes ? ' selected' : '') + '>' + m + '</option>').join('') + '<option value="todo"' + (PR.mes === 'todo' ? ' selected' : '') + '>Todo</option></select><span style="font-size:11px;color:#64748b;margin-left:12px">Promesa por defecto: <b>' + d.dias_defecto + ' días hábiles</b></span>' + (d.admin ? '<button class="btn g sm" onclick="proDiasDef()">Cambiar</button>' : '') + '</div>';
   const kpis = '<div class="kpis">' + kp('Cumplimiento de la promesa', ev ? pct(c('A tiempo'), ev) : '—', fm(c('A tiempo')) + ' de ' + fm(ev) + ' entregas a tiempo · clic para ver', 'cump')
     + kp('Críticos (vencidos sin entregar)', fm(crit), (PR.mes === 'todo' ? 'todos los meses' : 'salidas de ' + PR.mes) + (PR.mes !== 'todo' && critT !== crit ? ' · en todos los meses: ' + fm(critT) : ''), 'crit') + kp('En riesgo (vencen hoy o mañana)', fm(ries), (PR.mes === 'todo' ? 'todos los meses' : 'salidas de ' + PR.mes) + (PR.mes !== 'todo' && riesT !== ries ? ' · en todos: ' + fm(riesT) : ''), 'ries')
-    + kp('Entregadas tarde', fm(c('Tarde')), 'del mes seleccionado', 'tarde') + kp('Despachadas sin seguimiento', fm(d.sinSeguimiento), 'salieron en los últimos 30 días y no están en la sábana', 'sinseg')
+    + kp('Entregadas tarde', fm(c('Tarde')), 'del mes seleccionado', 'tarde') + kp('Despachadas sin seguimiento', fm((d.sinSegLista || []).filter(x => !proOtroDoc(x.doc)).length), 'salieron en los últimos 30 días y no están en la sábana', 'sinseg')
     + kp('Cumplimiento desde la factura (Siesa)', evF ? pct(okF, evF) : '—', fm(okF) + ' de ' + fm(evF) + ' · mismo plazo contado desde la fecha de factura', 'cumf')
-    + kp('Fuera de la medición', fm(c('Bodega') + c('Devolución')), fm(c('Bodega')) + ' entregas en bodega (las recogen) y ' + fm(c('Devolución')) + ' guías de devolución: no se evalúan', 'fuera') + '</div>';
+    + kp('Fuera de la medición', fm(c('Bodega') + c('Devolución') + c(OTRO)), fm(c('Bodega')) + ' en bodega (las recogen) · ' + fm(c('Devolución')) + ' devoluciones · ' + fm(c(OTRO)) + ' obsequios/reposiciones (VZ, RE…)', 'fuera') + '</div>';
   const det = '';
   const F = PR.f, inp = (k, t, ty, w) => '<label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">' + t + '<input type="' + (ty || 'text') + '" value="' + esc(F[k] || '') + '" oninput="PR.f.' + k + '=this.value" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;width:' + (w || 150) + 'px"' + (k === 'guia' && F.edit ? ' readonly' : '') + '></label>';
   const op = (v, l, cur) => '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + l + '</option>';
@@ -923,7 +928,7 @@ function proPintar() {
       + mias.map(a => '<button class="ctab' + (act && act.id === a.id ? ' on' : '') + '" title="' + esc(a.k) + '" onclick="PR.sub.' + tp + '=\'' + a.id + '\';pintar()">📍 ' + esc(a.k.replace(/ \(.*\)$/, '')) + '<span class="x" title="Cerrar" onclick="event.stopPropagation();proCerrar(\'' + a.id + '\')">✖</span></button>').join('') + '</div>';
     if (!act) return bar + lista;
     const Z = proSelFiltro(act, M), n = e => Z.filter(r => r.est === e).length;
-    return bar + '<div class="card fl"><div class="cb"><div style="font-weight:700;margin-bottom:6px">' + esc(act.k) + ' <span style="font-size:12px;font-weight:400;color:#64748b">· ' + fm(Z.length) + ' guías del periodo</span></div><div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px"><span>🔴 Críticos: <b>' + fm(n('Crítico')) + '</b></span><span>🟠 En riesgo: <b>' + fm(n('En riesgo')) + '</b></span><span>🔵 En ruta: <b>' + fm(n('En ruta')) + '</b></span><span>🟢 A tiempo: <b>' + fm(n('A tiempo')) + '</b></span><span>🔴 Tarde: <b>' + fm(n('Tarde')) + '</b></span><span style="color:#64748b">Bodega / devolución (no se evalúan): ' + fm(n('Bodega') + n('Devolución')) + '</span></div></div>' + xgBar('prx' + act.id) + '<div class="tw" id="xg_prx' + act.id + '"></div></div>';
+    return bar + '<div class="card fl"><div class="cb"><div style="font-weight:700;margin-bottom:6px">' + esc(act.k) + ' <span style="font-size:12px;font-weight:400;color:#64748b">· ' + fm(Z.length) + ' guías del periodo</span></div><div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px"><span>🔴 Críticos: <b>' + fm(n('Crítico')) + '</b></span><span>🟠 En riesgo: <b>' + fm(n('En riesgo')) + '</b></span><span>🔵 En ruta: <b>' + fm(n('En ruta')) + '</b></span><span>🟢 A tiempo: <b>' + fm(n('A tiempo')) + '</b></span><span>🔴 Tarde: <b>' + fm(n('Tarde')) + '</b></span><span style="color:#64748b">Bodega / devolución (no se evalúan): ' + fm(n('Bodega') + n('Devolución') + n(OTRO)) + '</span></div></div>' + xgBar('prx' + act.id) + '<div class="tw" id="xg_prx' + act.id + '"></div></div>';
   };
   const cuerpo = PR.vista === 'cargar' ? carga + form
     : PR.vista === 'zona' ? sub('z', '🗺️ Todas las zonas', card('Cumplimiento por zona', 'prz', 'Haz clic en el nombre de una zona para abrir su carpeta con las guías.', true))
@@ -945,8 +950,8 @@ function proKpiInfo(k, o) {
   if (k === 'ries') return { t: 'En riesgo', rows: por('En riesgo'), q: 'Guías (' + mes + ') sin entregar cuya fecha límite es <b>hoy o mañana</b>.' };
   if (k === 'tarde') return { t: 'Entregadas tarde', rows: por('Tarde'), q: 'Guías (' + mes + ') que se entregaron <b>después</b> de la fecha límite. La columna «Días de atraso» cuenta días hábiles.' };
   if (k === 'cumf') return { t: 'Cumplimiento desde la factura (Siesa)', rows: MF.slice().sort(ord), q: 'Mismo plazo de promesa, pero contado desde la <b>fecha de la factura en Siesa</b> y no desde la salida. Muestra cuánto tardó realmente el pedido desde que se facturó. Solo guías con factura encontrada en Siesa.' };
-  if (k === 'fuera') return { t: 'Fuera de la medición', rows: M.filter(x => NOEV[x.est]), q: 'Entregas en bodega (las recogen o las reciben empleados, no dependen de la transportadora) y guías de devolución. Se ven pero no cuentan para el cumplimiento.' };
-  if (k === 'sinseg') return { t: 'Despachadas sin seguimiento', rows: (d.sinSegLista || []).map(x => { const z = proZona(x.ciudad, ''), dias = d.dias_defecto, lim = x.fecha ? proSuma(x.fecha, dias) : '', ven = lim && lim < d.hoy; let atr = 0; if (ven) { let f = lim; while (f < d.hoy && atr < 400) { f = new Date(new Date(f + 'T12:00:00Z').getTime() + 864e5).toISOString().slice(0, 10); if (proHab(f)) atr++; } } return { guia: x.guia, factura: x.doc, destinatario: x.destinatario, ciudadN: z.ciudad, zona: z.zona, salida: x.fecha, dias, lim, atr, est: ven ? 'Crítico' : 'En ruta', estado: 'SIN SEGUIMIENTO (guía no cargada)', detalle: ven ? 'Ya venció el plazo y no hay seguimiento: carga las guías de Envía' : 'Dentro del plazo; falta cargar las guías de Envía', transportadora: '' }; }).sort((a, b) => b.atr - a.atr), q: 'Despachos registrados en Logística en los <b>últimos 30 días</b> cuya guía todavía no está en el seguimiento. Se resuelve subiendo el Excel de guías de Envía (se crean automáticamente).' };
+  if (k === 'fuera') return { t: 'Fuera de la medición', rows: M.filter(x => NOEV[x.est]), q: 'Entregas en bodega (las recogen o las reciben empleados), guías de devolución y despachos con documento distinto de VE o RS (VZ, RE…: obsequios, reposiciones o pedidos internos). Se ven pero no cuentan para el cumplimiento.' };
+  if (k === 'sinseg') return { t: 'Despachadas sin seguimiento', rows: (d.sinSegLista || []).filter(x => !proOtroDoc(x.doc)).map(x => { const z = proZona(x.ciudad, ''), dias = d.dias_defecto, lim = x.fecha ? proSuma(x.fecha, dias) : '', ven = lim && lim < d.hoy; let atr = 0; if (ven) { let f = lim; while (f < d.hoy && atr < 400) { f = new Date(new Date(f + 'T12:00:00Z').getTime() + 864e5).toISOString().slice(0, 10); if (proHab(f)) atr++; } } return { guia: x.guia, factura: x.doc, destinatario: x.destinatario, ciudadN: z.ciudad, zona: z.zona, salida: x.fecha, dias, lim, atr, est: ven ? 'Crítico' : 'En ruta', estado: 'SIN SEGUIMIENTO (guía no cargada)', detalle: ven ? 'Ya venció el plazo y no hay seguimiento: carga las guías de Envía' : 'Dentro del plazo; falta cargar las guías de Envía', transportadora: '' }; }).sort((a, b) => b.atr - a.atr), q: 'Despachos registrados en Logística en los <b>últimos 30 días</b> cuya guía todavía no está en el seguimiento. Se resuelve subiendo el Excel de guías de Envía (se crean automáticamente).' };
   return null;
 }
 function proMontar() {
