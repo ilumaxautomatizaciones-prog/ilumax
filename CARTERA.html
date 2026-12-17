@@ -1615,13 +1615,15 @@ const plD = s => String(s || '').replace(/-/g, '').slice(0, 8);
 const plTxt = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7E]/g, ' ').toUpperCase();
 function plCab(seq, tipo, cons, fecha, nit, notas, elab) { let s = plPut(PL_T350, 0, plSeq(seq), 7); s = plPut(s, 22, tipo, 2); s = plPut(s, 25, cons, 8, 1); s = plPut(s, 33, plD(fecha), 8); s = plPut(s, 41, nit, 15); s = plPut(s, 62, '0', 1); if (elab) s = plPut(s, 61, '0', 1); return plPut(s, 63, plTxt(notas), 270); }
 // Línea de cartera: crédito a 13050505 cruzado con la factura
+/* Fecha del documento cruzado (pos. 595 y 765): Siesa la valida contra la del recibo («debe ser menor o igual a la fecha del documento»). Se deja en blanco; pon false para volver a enviarla. */
+const PL_SIN_FECHA_CRUCE = true;
 function plCart(seq, tipo, cons, d, nit, valor, notas) {
   let s = plPut(PL_TC, 0, plSeq(seq), 7); s = plPut(s, 21, tipo, 2); s = plPut(s, 24, cons, 8, 1); s = plPut(s, 52, nit, 15);
   const dbv = valor < 0 ? -valor : 0, crv = valor > 0 ? valor : 0;
   s = plPut(s, 105, plAmt(dbv), 21); s = plPut(s, 126, plAmt(crv), 21); s = plPut(s, 189, plAmt(dbv), 21); s = plPut(s, 210, plAmt(crv), 21);
   s = plPut(s, 315, plTxt(notas), 255);
   s = plPut(s, 570, d.suc, 3, 1); s = plPut(s, 573, d.tipo, 3); s = plPut(s, 576, d.consec, 8, 1); s = plPut(s, 584, d.cuota || 0, 3, 1);
-  s = plPut(s, 587, plD(d.vcto), 8); s = plPut(s, 595, plD(d.fecha), 8); s = plPut(s, 765, plD(d.fecha), 8);
+  s = plPut(s, 587, plD(d.vcto), 8); s = plPut(s, 595, PL_SIN_FECHA_CRUCE ? '' : plD(d.fecha), 8); s = plPut(s, 765, PL_SIN_FECHA_CRUCE ? '' : plD(d.fecha), 8);
   return plPut(s, 781, plTxt(notas), 255);
 }
 // Línea de retención (débito 1355xxxx con base) sobre el layout de la línea de banco
@@ -1918,7 +1920,7 @@ async function conPlanoGen() {
   if (Math.abs(dfx) > 0.5 && Math.abs(dfx) <= 10) { let cc0 = ''; try { cc0 = localStorage.getItem('cart_ccaj') || '11005'; } catch (e) { } const cc = prompt('El plano lleva ' + fm(Math.abs(dfx)) + ' de AJUSTE AL PESO (cuenta ' + (dfx < 0 ? '53959505' : '42955115') + ').\nCentro de costo de esa línea (debe ser de un grupo que acepte esa cuenta; si Siesa da el error 11005, pregúntale a contabilidad cuál usan).\nDéjalo vacío para NO incluir la línea y ajustar el peso a mano en Siesa:', cc0); if (cc === null) return; try { localStorage.setItem('cart_ccaj', cc.trim()); } catch (e) { } o.ccAj = cc.trim(); o.sinAj = !cc.trim(); }
   const r = conPlano(its.map(x => ({ d: x.d, cartera: x.cartera, monto: x.monto, ica: x.ica, rte: x.rte, bruto: x.bruto, iva: x.iva, zona: x.zona })), o);
   const avisos = [];
-  { const dn = v => String(v || '').replace(/-/g, '').slice(0, 8), fo = dn(o.fecha), tarde = its.filter(x => x.d && dn(x.d.fecha) > fo); if (fo && tarde.length) { const mx = tarde.reduce((m, x) => dn(x.d.fecha) > m ? dn(x.d.fecha) : m, ''); avisos.push('Siesa va a rechazar este plano («la fecha de documento de cruce debe ser menor o igual a la fecha del documento»): el recibo lleva fecha ' + o.fecha + ' y ' + tarde.length + ' documento(s) cruzado(s) son más nuevos (' + tarde.slice(0, 6).map(x => (x.d.tipo || '') + '-' + (x.d.consec || '') + ' ' + String(x.d.fecha).slice(0, 10)).join(', ') + (tarde.length > 6 ? '…' : '') + '). Pon la fecha del recibo en ' + mx.slice(0, 4) + '-' + mx.slice(4, 6) + '-' + mx.slice(6, 8) + ' o posterior y vuelve a generarlo.'); } }
+  { const dn = v => String(v || '').replace(/-/g, '').slice(0, 8), fo = dn(o.fecha), tarde = its.filter(x => x.d && dn(x.d.fecha) > fo); if (!PL_SIN_FECHA_CRUCE && fo && tarde.length) { const mx = tarde.reduce((m, x) => dn(x.d.fecha) > m ? dn(x.d.fecha) : m, ''); avisos.push('Siesa va a rechazar este plano («la fecha de documento de cruce debe ser menor o igual a la fecha del documento»): el recibo lleva fecha ' + o.fecha + ' y ' + tarde.length + ' documento(s) cruzado(s) son más nuevos (' + tarde.slice(0, 6).map(x => (x.d.tipo || '') + '-' + (x.d.consec || '') + ' ' + String(x.d.fecha).slice(0, 10)).join(', ') + (tarde.length > 6 ? '…' : '') + '). Pon la fecha del recibo en ' + mx.slice(0, 4) + '-' + mx.slice(4, 6) + '-' + mx.slice(6, 8) + ' o posterior y vuelve a generarlo.'); } }
   if (Math.abs(r.dif) > 10) avisos.push('Las facturas no cuadran con ICA / RTE IVA (diferencia ' + fm(r.dif) + ').');
   const pend = conPend();
   if (r.chk !== 0) avisos.push('El plano quedó DESCUADRADO por ' + fm(r.chk) + (pend.length && !ctaP ? ' (hay ' + pend.length + ' pendiente(s) por ' + fm(pend.reduce((a, x) => a + x.monto, 0)) + ' sin cuenta)' : '') + '. Se descargó igual: complétalo en Siesa mientras está en elaboración.');
