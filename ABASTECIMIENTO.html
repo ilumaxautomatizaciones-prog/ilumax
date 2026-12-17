@@ -3630,6 +3630,7 @@ async function cargarOC(){
   try{ await ocibCargar(); }catch(e){}
   try{ await embCargar(); }catch(e){}
   try{ await refchkCargar(); }catch(e){}
+  try{ await ocmCargar(); }catch(e){}
   try{ siesaOciRevisar(); }catch(e){}   // OCI nuevas en Siesa: pregunta antes de crearlas aquí
 }
 function ocFechaInicioOC(o){
@@ -7400,6 +7401,37 @@ function segColActual(celdas){
   const c = SEG_COLS.find(col=>celdas[col.id].st==='curso') || SEG_COLS.find(col=>['pend'].includes(celdas[col.id].st));
   return c ? c.id : 'fin';
 }
+/* ===== Marcas por OC en el tablero de seguimiento: prioridad (roja/naranja) y observaciones. Se guardan en configuracion.oc_marcas (JSON {ocId:{p,obs,q,t}}) ===== */
+const OCM = { d:{} };
+async function ocmCargar(){ try{ const r = await sb.get('configuracion','clave=eq.oc_marcas'); OCM.d = (r && r[0] && r[0].valor) ? (JSON.parse(r[0].valor)||{}) : {}; }catch(e){ console.warn('Marcas de OC:', e.message); } }
+function ocmDe(id){ return OCM.d[id] || {}; }
+async function ocmGuardar(id, cambio){
+  const quien = (typeof CU!=='undefined' && CU && CU.nombre) || '';
+  const aplicar = d => { const x = Object.assign({}, d[id]||{}, cambio, {q:quien, t:new Date().toISOString()}); if(!x.p && !String(x.obs||'').trim()) delete d[id]; else d[id] = x; };
+  aplicar(OCM.d); segRepintar();
+  try{
+    let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_marcas'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
+    aplicar(remoto); OCM.d = remoto;
+    await sb.upsert('configuracion', {clave:'oc_marcas', valor:JSON.stringify(remoto), tipo:'json'}, 'clave');
+    segRepintar();
+  }catch(e){ if(typeof toast==='function') toast('No se pudo guardar la marca: '+e.message,'er'); }
+}
+function ocmPrioridad(id){ const p = ocmDe(id).p || ''; ocmGuardar(id, {p: p==='' ? 'alta' : p==='alta' ? 'media' : ''}); }
+function ocmObs(id){
+  const o = (REABAST.ordenesCompra||[]).find(x=>x.id===id) || {}, m = ocmDe(id);
+  let ov = document.getElementById('ocm-ov'); if(ov) ov.remove();
+  ov = document.createElement('div'); ov.id = 'ocm-ov'; ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  ov.innerHTML = `<div style="background:#fff;border-radius:12px;max-width:520px;width:100%;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.3)">
+    <div style="font-weight:800;font-size:15px;margin-bottom:2px">📝 Observaciones · ${reabastEsc(o.numero_oc||'')}</div>
+    <div style="font-size:11px;color:#64748b;margin-bottom:10px">${reabastEsc(o.proveedor||'')}${m.q?` · última edición: ${reabastEsc(m.q)}, ${reabastEsc(String(m.t||'').slice(0,10))}`:''}</div>
+    <label style="font-size:11px;font-weight:700;color:#475569">Prioridad</label>
+    <select id="ocm-p" class="inp" style="width:100%;margin-bottom:10px"><option value="">Normal</option><option value="alta" ${m.p==='alta'?'selected':''}>🔴 Importante (prioridad alta)</option><option value="media" ${m.p==='media'?'selected':''}>🟠 Atención (prioridad media)</option></select>
+    <label style="font-size:11px;font-weight:700;color:#475569">Observaciones</label>
+    <textarea id="ocm-o" class="inp" rows="5" style="width:100%;resize:vertical" placeholder="Ej.: cliente espera esta mercancía para campaña; confirmar fecha con el proveedor…">${reabastEsc(m.obs||'')}</textarea>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="btn btn-g btn-sm" onclick="document.getElementById('ocm-ov').remove()">Cancelar</button><button class="btn btn-sm" onclick="ocmOk('${id}')">Guardar</button></div></div>`;
+  document.body.appendChild(ov); const t = document.getElementById('ocm-o'); if(t) t.focus();
+}
+function ocmOk(id){ const p = document.getElementById('ocm-p').value, obs = document.getElementById('ocm-o').value.trim(); document.getElementById('ocm-ov').remove(); ocmGuardar(id, {p, obs}); }
 function segFilas(){
   const f = SEG.f, q = (f.q||'').toLowerCase().trim();
   let ocs = (REABAST.ordenesCompra||[]).filter(o=> f.estado==='todas' ? true : f.estado==='otras' ? !['activa','completada'].includes(o.estado_general) : (o.estado_general||'activa')===f.estado);
@@ -7416,6 +7448,7 @@ function segFilas(){
       if(!(String(o.numero_oc||'').toLowerCase().includes(q) || String(o.proveedor||'').toLowerCase().includes(q) || refs.includes(q))) return false; }
     if(f.prov && o.proveedor!==f.prov) return false;
     if(f.etapa && r.actual!==f.etapa) return false;
+    if(f.imp && !ocmDe(o.id).p) return false;
     if(f.prod==='venc' && !(r.alarma && r.alarma.tipo==='vencida')) return false;
     if(f.prod==='aviso' && !(r.alarma && r.alarma.tipo==='preaviso')) return false;
     if(f.sem==='tarde_curso' && !r.cursoTarde.length) return false;
@@ -7436,6 +7469,7 @@ function segFilas(){
     if(f.orden==='llegada'){ const la = ceLlegada(a.o), lb = ceLlegada(b.o); const va = la && !la.llegó ? la.fecha.getTime() : Infinity, vb = lb && !lb.llegó ? lb.fecha.getTime() : Infinity; return va-vb; }
     if(f.orden==='fecha') return String(b.o.fecha_orden||b.o.creado_en||'').localeCompare(String(a.o.fecha_orden||a.o.creado_en||''));
     if(f.orden==='etapa') return SEG_COLS.findIndex(c=>c.id===a.actual) - SEG_COLS.findIndex(c=>c.id===b.actual);
+    if(f.orden==='marca'){ const pk = r=>({alta:0,media:1})[ocmDe(r.o.id).p] ?? 2; if(pk(a)!==pk(b)) return pk(a)-pk(b); return ocComparar(a.o.numero_oc, b.o.numero_oc); }
     const rk = r=> !r.alarma || r.alarma.tipo!=='vencida' ? 2 : r.alarma.alarmaVencida ? 0 : 1;   // producción vencida = prioritaria, arriba
     if(rk(a)!==rk(b)) return rk(a)-rk(b);
     return ocComparar(a.o.numero_oc, b.o.numero_oc);   // de menor a mayor; primero las OI, luego las OCI
@@ -7513,7 +7547,7 @@ function reabastHtmlSeguimiento(){
     <div><label>Área responsable ahora</label><select class="inp" onchange="SEG.f.area=this.value;segRepintar(true)"><option value="">Todas</option>${OC_AREAS.map(a=>`<option ${sel(f.area,a)}>${reabastEsc(a)}</option>`).join('')}</select></div>
     <div><label>Creada desde</label><input class="inp" type="date" value="${f.desde}" onchange="SEG.f.desde=this.value;segRepintar(true)"></div>
     <div><label>Creada hasta</label><input class="inp" type="date" value="${f.hasta}" onchange="SEG.f.hasta=this.value;segRepintar(true)"></div>
-    <div><label>Ordenar por</label><select class="inp" onchange="SEG.f.orden=this.value;segRepintar(true)"><option value="num" ${sel(f.orden,'num')}>Número de OC</option><option value="atraso" ${sel(f.orden,'atraso')}>Más atrasadas primero</option><option value="etapa" ${sel(f.orden,'etapa')}>Etapa en la que va</option><option value="fecha" ${sel(f.orden,'fecha')}>Fecha de creación</option><option value="llegada" ${sel(f.orden,'llegada')}>Llegada más próxima (Com. Ext.)</option></select></div>
+    <div><label>Ordenar por</label><select class="inp" onchange="SEG.f.orden=this.value;segRepintar(true)"><option value="num" ${sel(f.orden,'num')}>Número de OC</option><option value="atraso" ${sel(f.orden,'atraso')}>Más atrasadas primero</option><option value="marca" ${sel(f.orden,'marca')}>⭐ Importantes primero</option><option value="etapa" ${sel(f.orden,'etapa')}>Etapa en la que va</option><option value="fecha" ${sel(f.orden,'fecha')}>Fecha de creación</option><option value="llegada" ${sel(f.orden,'llegada')}>Llegada más próxima (Com. Ext.)</option></select></div>
     <div><label>Llegada (Com. Ext.)</label><select class="inp" onchange="SEG.f.llega=this.value;segRepintar(true)"><option value="">Cualquiera</option><option value="7" ${sel(f.llega,'7')}>Llega en 7 días</option><option value="15" ${sel(f.llega,'15')}>Llega en 15 días</option><option value="30" ${sel(f.llega,'30')}>Llega en 30 días</option><option value="vencida" ${sel(f.llega,'vencida')}>Fecha ya pasó y no ha ingresado</option><option value="sin" ${sel(f.llega,'sin')}>Sin dato de Com. Ext.</option><option value="incons" ${sel(f.llega,'incons')}>⚠️ Fecha de Com. Ext. imposible (recalculada)</option></select></div>
   </div>`:''}
   <div id="seg-kpis" class="seg-kpis"></div>
@@ -7527,7 +7561,7 @@ function reabastHtmlSeguimiento(){
     <span>🔍 Clic en el nombre de una etapa para ver el zoom · clic en una celda para abrir la etapa</span>
   </div>`;
 }
-function segLimpiar(){ SEG.f = {q:'', prov:'', estado:'activa', etapa:'', sem:'', area:'', desde:'', hasta:'', llega:'', orden:SEG.f.orden}; reabastPintar(); }
+function segLimpiar(){ SEG.f = {q:'', prov:'', estado:'activa', etapa:'', sem:'', area:'', desde:'', hasta:'', llega:'', imp:'', orden:SEG.f.orden}; reabastPintar(); }
 function segRepintar(repintarTodo){
   if(repintarTodo){ const foco = null; reabastPintar(); return; }
   const filas = segFilas();
@@ -7542,6 +7576,8 @@ function segRepintar(repintarTodo){
       + (()=>{ const nv = filas.filter(r=>r.alarma&&r.alarma.tipo==='vencida').length, nr = filas.filter(r=>r.alarma&&r.alarma.alarmaVencida).length, na = filas.filter(r=>r.alarma&&r.alarma.tipo==='preaviso').length;
           return `<div class="seg-kpi ${SEG.f.prod==='venc'?'on':''}" onclick="SEG.f.prod=SEG.f.prod==='venc'?'':'venc';segRepintar(true)" title="Producción vencida: OC prioritaria. Compras tiene 24 h para registrar la nueva fecha de entrega"><b style="color:var(--rd);">${nv}</b><span>🚨 Producción vencida${nr?` · <span style="color:var(--rd);">${nr} sin fecha &gt;24 h</span>`:''}</span></div>`
             + `<div class="seg-kpi ${SEG.f.prod==='aviso'?'on':''}" onclick="SEG.f.prod=SEG.f.prod==='aviso'?'':'aviso';segRepintar(true)" title="Producción vence en los próximos ${PRODF_AVISO_DIAS} días"><b style="color:#b45309;">${na}</b><span>⏰ Vence producción en ${PRODF_AVISO_DIAS} d</span></div>`; })()
+      + (()=>{ const ni = filas.filter(r=>ocmDe(r.o.id).p==='alta').length, nm = filas.filter(r=>ocmDe(r.o.id).p==='media').length;
+          return `<div class="seg-kpi ${SEG.f.imp?'on':''}" onclick="SEG.f.imp=SEG.f.imp?'':'1';segRepintar(true)" title="OC marcadas como importantes o de atención por el equipo"><b style="color:var(--rd);">${ni}</b><span>🔴 Importantes${nm?` · 🟠 ${nm}`:''}</span></div>`; })()
       + kp(conAtraso,'⚠️ Con algún atraso','con_atraso') + kp(filas.length-conAtraso,'🟢 Todo a tiempo','a_tiempo')
       + (()=>{ const n15 = filas.filter(r=>{ const L = ceLlegada(r.o); if(!L || L.llegó) return false; const dd = (L.fecha-Date.now())/86400000; return dd>=0 && dd<=15; }).length;
           const nInc = filas.filter(r=>{ const L = ceLlegada(r.o); return L && L.corregida; }).length;
@@ -7559,8 +7595,11 @@ function segRepintar(repintarTodo){
   const body = filas.map(r=>{
     const o = r.o;
     const abierta = !!(SEG.exp && SEG.exp[o.id]);
-    const filaOC = `<tr><td class="seg-oc"><span onclick="event.stopPropagation();SEG.exp=SEG.exp||{};SEG.exp['${o.id}']=!SEG.exp['${o.id}'];segRepintar();" title="Ver ítems de esta OC" style="cursor:pointer;display:inline-block;width:13px;color:var(--mu);user-select:none;">${abierta?'▾':'▸'}</span><a href="javascript:void 0" style="font-weight:800;color:var(--tx);" onclick="reabastAbrirDetalleOC('${o.id}')">${reabastEsc(o.numero_oc)}</a>
-      <div class="arte-mu" style="font-size:10px;max-width:190px;overflow:hidden;text-overflow:ellipsis;" title="${reabastEsc(o.proveedor||'')}">${reabastEsc(o.proveedor||'—')}</div></td>
+    const mk = ocmDe(o.id), mkc = mk.p==='alta' ? '#dc2626' : mk.p==='media' ? '#ea580c' : '';
+    const mkHtml = `<span onclick="event.stopPropagation();ocmPrioridad('${o.id}')" title="${mk.p==='alta'?'Importante: clic para pasar a atención (naranja)':mk.p==='media'?'Atención: clic para quitar la marca':'Marcar como importante (rojo)'}" style="cursor:pointer;margin-left:5px;font-size:12px;${mk.p?'':'opacity:.35;'}">${mk.p==='alta'?'🔴':mk.p==='media'?'🟠':'⚑'}</span><span onclick="event.stopPropagation();ocmObs('${o.id}')" title="Observaciones de esta orden" style="cursor:pointer;margin-left:3px;font-size:12px;${mk.obs?'':'opacity:.35;'}">📝</span>`;
+    const obsHtml = mk.obs ? `<div style="font-size:10.5px;color:#7f1d1d;background:#fee2e2;border-radius:4px;padding:2px 5px;margin-top:3px;max-width:190px;white-space:normal;cursor:pointer" onclick="event.stopPropagation();ocmObs('${o.id}')" title="${reabastEsc(mk.obs)}">${reabastEsc(mk.obs.length>90?mk.obs.slice(0,90)+'…':mk.obs)}</div>` : '';
+    const filaOC = `<tr${mk.p?` style="box-shadow:inset 4px 0 0 ${mkc}"`:''}><td class="seg-oc"${mk.p?` style="background:${mk.p==='alta'?'#fef2f2':'#fff7ed'}"`:''}><span onclick="event.stopPropagation();SEG.exp=SEG.exp||{};SEG.exp['${o.id}']=!SEG.exp['${o.id}'];segRepintar();" title="Ver ítems de esta OC" style="cursor:pointer;display:inline-block;width:13px;color:var(--mu);user-select:none;">${abierta?'▾':'▸'}</span><a href="javascript:void 0" style="font-weight:800;color:var(--tx);" onclick="reabastAbrirDetalleOC('${o.id}')">${reabastEsc(o.numero_oc)}</a>${mkHtml}
+      <div class="arte-mu" style="font-size:10px;max-width:190px;overflow:hidden;text-overflow:ellipsis;" title="${reabastEsc(o.proveedor||'')}">${reabastEsc(o.proveedor||'—')}</div>${obsHtml}</td>
       <td style="text-align:center;">${segHtmlClave(o)}</td>
       <td style="text-align:center;">${segHtmlLlegada(o)}</td>
       ${SEG_COLS.map(c=>{ const d = r.celdas[c.id]; const lapiz = reabastEsAdmin() && d && d.ref ? `<span onclick="event.stopPropagation();etfAbrir('${o.id}','${d.ref.id}')" title="Administrador: poner fechas de inicio y fin de esta etapa" style="position:absolute;top:1px;right:2px;cursor:pointer;font-size:10px;opacity:.45;line-height:1;" onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=.45">✏️</span>` : '';
