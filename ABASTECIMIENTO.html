@@ -6832,7 +6832,7 @@ function reabastOcCardHtml(o, refsSet){
       </div>
     </div>
     <div class="sc2-body">
-      ${items.length} ítem(s) · creada ${new Date(o.creado_en).toLocaleDateString('es-CO')} por ${reabastEsc(o.creado_por||'')}
+      ${items.length} ítem(s) · creada ${new Date(o.creado_en).toLocaleDateString('es-CO')} por ${reabastEsc(o.creado_por||'')}${ocDesdeSiesaBdg(o)}
       ${actual ? ' · '+reabastFmtDuracion(diasTranscurridos)+' de '+reabastFmtDuracion(actual.dias_esperado)+' esperados en esta etapa' : ''}
     </div>
     ${paralelas.length?`<div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">${paralelas.map(p=>{
@@ -15009,7 +15009,7 @@ function reabastAbrirDetalleOC(ocId){
       </div>
       <button class="btn btn-g btn-sm" style="margin-bottom:2px;" onclick="reabastGuardarProveedorOC('${ocId}')" title="Guardar solo el proveedor">💾 Guardar proveedor</button>
     </div>
-    <div style="margin-bottom:10px;font-size:12.5px;color:var(--mu);"><strong>Creada:</strong> ${new Date(o.creado_en).toLocaleDateString('es-CO')} por ${reabastEsc(o.creado_por||'')}</div>
+    <div style="margin-bottom:10px;font-size:12.5px;color:var(--mu);"><strong>Creada:</strong> ${new Date(o.creado_en).toLocaleDateString('es-CO')} por ${reabastEsc(o.creado_por||'')}${ocDesdeSiesaBdg(o)}</div>
     ${o.trm?`<div style="margin-bottom:10px;font-size:11px;color:var(--mu);">TRM usada: $${reabastFmtN(o.trm)} · Factor de landeo: ${o.factor_landeo}×</div>`:''}
     <div class="admin-sec" style="margin-bottom:14px;padding:10px;background:var(--s1);border-radius:8px;">
       <div class="admin-sec-t" style="margin-bottom:8px;">📄 Datos para el documento de la orden de compra</div>
@@ -19700,6 +19700,17 @@ async function crearOC(){
 // Siesa es el origen: cuando Compras crea una OCI en Siesa (consecutivo 235 en adelante), el portal la detecta
 // (configuracion.siesa_compras, que sincroniza sync-siesa-auto) y pregunta antes de crearla definitivamente aquí.
 const OCI_SIESA_DESDE = 235;
+const ocDesdeSiesa = o => /desde siesa/i.test(String((o&&o.creado_por)||'')+' '+String((o&&o.notas)||''));
+const ocDesdeSiesaBdg = o => ocDesdeSiesa(o) ? '<span title="Esta OC se creó a partir de una OCI de Siesa" style="display:inline-block;background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;border-radius:10px;padding:1px 8px;font-size:10.5px;font-weight:700;margin-left:6px;">📥 Creada desde Siesa</span>' : '';
+// ¿El número ya existe en el portal pero con otros ítems? (otra OCI con el mismo consecutivo)
+function siesaOciChoque(o){
+  try{
+    const oc = (REABAST.ordenesCompra||[]).find(x=>ceNum(x.numero_oc).replace(/-\d+$/,'')===o.num); if(!oc) return null;
+    const refs = new Set((REABAST.ocItems[oc.id]||[]).map(i=>String(i.referencia||'').trim()));
+    if(!refs.size) return null;
+    return o.lineas.some(l=>refs.has(l.ref)) ? null : oc;
+  }catch(e){ return null; }
+}
 const SIESA_OCI = { lista:[], cargando:false };
 async function siesaOciPendientes(){
   const r = await sb.get('configuracion','clave=in.(siesa_compras,oci_siesa_ignoradas)',{fresh:true});
@@ -19751,7 +19762,7 @@ function siesaOciPintar(){
       <div class="tw" style="margin-top:8px;"><table style="font-size:11.5px;"><thead><tr><th>Referencia</th><th>Descripción</th><th style="text-align:right;">Cantidad</th><th style="text-align:right;">Precio unit.</th><th style="text-align:right;">Total</th></tr></thead><tbody>
       ${o.lineas.map(l=>`<tr><td><b>${E(l.ref)}</b></td><td>${E((maestro[l.ref]||{}).descripcion_en||'—')}</td><td style="text-align:right;">${l.cant.toLocaleString('es-CO')}</td><td style="text-align:right;">${usd(l.usd)}</td><td style="text-align:right;">${usd(l.cant*l.usd)}</td></tr>`).join('')}
       <tr><td colspan="4" style="text-align:right;font-weight:700;">Total ${o.lineas.length} ítem(s)</td><td style="text-align:right;font-weight:700;">${usd(total)}</td></tr></tbody></table></div>
-      ${o.enPortal ? '<div style="margin-top:10px;"><span class="bdg bdg-verde">Ya está en el portal</span></div>' : o.anulada ? '<div style="margin-top:10px;"><span class="bdg bdg-gris">Anulada en Siesa: no se crea</span></div>' : `${o.ignorada?'<div class="arte-mu" style="margin-top:8px;">La habías marcado como «No es del portal». Puedes crearla igualmente.</div>':''}<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+      ${o.enPortal && siesaOciChoque(o) ? '<div style="margin-top:10px;background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:8px 10px;font-size:12px;"><b>⚠️ El número '+E(o.num)+' ya existe en el portal, pero es otra orden</b> (proveedor «'+E(siesaOciChoque(o).proveedor||'—')+'», con otros ítems). No se creó nada. Revisa en Siesa si el consecutivo está repetido.</div>' : o.enPortal ? '<div style="margin-top:10px;"><span class="bdg bdg-verde">Ya está en el portal</span></div>' : o.anulada ? '<div style="margin-top:10px;"><span class="bdg bdg-gris">Anulada en Siesa: no se crea</span></div>' : `${o.ignorada?'<div class="arte-mu" style="margin-top:8px;">La habías marcado como «No es del portal». Puedes crearla igualmente.</div>':''}<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
         <label style="font-size:12px;font-weight:700;">Proveedor (fabricante)</label>
         <input id="oci-prov-${o.c}" list="oci-siesa-prov" placeholder="Escribe o elige el fabricante" style="flex:1;min-width:240px;" value="${/trading/i.test(o.pv||'')?'':E(o.pv||'')}">
         <button class="btn btn-p btn-sm" id="oci-go-${o.c}" onclick="siesaOciCrear(${o.c})">Crear ${E(o.num)} en el portal</button>
