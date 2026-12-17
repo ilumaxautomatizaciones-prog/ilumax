@@ -938,7 +938,8 @@ function proPintar() {
   /* Hojas arriba, como en Excel: cada tabla en su propia pestaña (en vez de apilarlas hacia abajo) */
   if (!d.filas.length && PR.kf === 'sinseg') PR.kf = '';
   const KD = proKpiInfo(PR.kf, { M, MF, d });
-  const HJ = [['cargar', '📥 Cargar y registrar'], ['zona', '🗺️ Por zona'], ['crit', '🚨 Críticos y en riesgo (' + fm(crit + ries) + ')'], ['ciudad', '🏙️ Por ciudad'], ['guias', '📋 Todas las guías (' + fm(M.length) + ')'], ['siesa', '🔗 Siesa' + (nDis ? ' (' + fm(nDis) + ' por revisar)' : '')]].concat(KD ? [['det', '🔎 ' + KD.t + ' (' + fm(KD.rows.length) + ')']] : []).concat(d.admin ? [['tiempos', '⏱ Tiempos de promesa']] : []);
+  const BOD = proBodData(d, M); PR.bodC = BOD.pend;
+  const HJ = [['cargar', '📥 Cargar y registrar'], ['zona', '🗺️ Por zona'], ['crit', '🚨 Críticos y en riesgo (' + fm(crit + ries) + ')'], ['ciudad', '🏙️ Por ciudad'], ['guias', '📋 Todas las guías (' + fm(M.length) + ')'], ['bod', '🏬 Entregas en bodega' + (BOD.pend.length ? ' (' + fm(BOD.pend.length) + ' por confirmar)' : '')], ['siesa', '🔗 Siesa' + (nDis ? ' (' + fm(nDis) + ' por revisar)' : '')]].concat(KD ? [['det', '🔎 ' + KD.t + ' (' + fm(KD.rows.length) + ')']] : []).concat(d.admin ? [['tiempos', '⏱ Tiempos de promesa']] : []);
   if (!HJ.some(x => x[0] === PR.vista)) PR.vista = 'zona';
   const AB = PR.abiertas || []; PR.sub = PR.sub || {};
   const hojas = '<div class="tabs" style="margin:10px 0">' + HJ.map(x => '<button class="tab' + (PR.vista === x[0] ? ' on' : '') + '" onclick="PR.vista=\'' + x[0] + '\';pintar()">' + x[1] + '</button>').join('') + '</div>';
@@ -960,6 +961,7 @@ function proPintar() {
     : PR.vista === 'crit' ? card('🚨 Críticos y en riesgo', 'prc')
     : PR.vista === 'ciudad' ? sub('c', '🏙️ Todas las ciudades', card('Cumplimiento por ciudad', 'prd', 'Haz clic en una ciudad para abrir su carpeta con las guías.', true))
     : PR.vista === 'guias' ? card('Todas las guías', 'prg', 'Toca ✏️ para corregir una guía; el formulario está en «Cargar y registrar».')
+    : PR.vista === 'bod' ? '<div class="card"><h2>🏬 Entregas en bodega</h2><div class="cb"><div style="font-size:12px;color:#334155">Facturas de los últimos 30 días cuya <b>nota del pedido en Siesa</b> dice que el cliente recoge o retira (palabras «recoge», «retira», «bodega») y que no tienen guía de Envía cargada. Confirma con <b>✔ Recogió</b> cuando tengas la planilla firmada, o <b>✖ No es bodega</b> si es un envío normal (queda en el seguimiento de Envía).</div></div>' + xgBar('prb') + '<div class="tw" id="xg_prb"></div></div>'
     : PR.vista === 'siesa' ? sie
     : PR.vista === 'det' && KD ? '<div class="card"><h2>🔎 ' + KD.t + ' — ' + fm(KD.rows.length) + ' guías</h2><div class="cb"><div style="font-size:12px;color:#334155">' + KD.q + '</div></div>' + xgBar('prk') + '<div class="tw" id="xg_prk"></div><div class="hint">Periodo: ' + (PR.mes === 'todo' ? 'todos los meses' : 'guías que salieron en ' + PR.mes) + '. Cambia el mes arriba para ver otro periodo.</div></div>'
     : (() => { const R = d.promesa.filter(x => /^(CLI|CAN):/.test(x.clave)).sort((a, b) => a.clave.localeCompare(b.clave));
@@ -969,6 +971,26 @@ function proPintar() {
   return sel + kpis + hojas + cuerpo;
 }
 /* Explica cada indicador y trae las guías que lo componen (clic en la tarjeta) */
+const BOD_RE = /recog|recoj|retir|bodega/i;
+function proBodData(d, M) {
+  const pend = (d.sinSegLista || []).filter(x => !proOtroDoc(x.doc) && BOD_RE.test(x.nota || ''));
+  const rows = pend.map((x, i) => ({ i, est: 'Por confirmar', factura: x.doc, guia: x.guia, fecha: x.fecha, ciudad: x.ciudad, destinatario: x.destinatario, nota: x.nota, recogio: '', entrega: '' }))
+    .concat((M || []).filter(x => x.bodega === true).map(x => ({ i: null, est: 'Recogida', factura: x.factura, guia: x.guia, fecha: x.salida, ciudad: x.ciudadN || x.ciudad, destinatario: x.destinatario, nota: x.pnota || '', recogio: x.recogio, entrega: x.entrega })));
+  return { pend, rows };
+}
+async function proBodOk(i) {
+  const x = (PR.bodC || [])[i]; if (!x) return;
+  const q = prompt('¿Quién recogió la factura ' + x.doc + '? (puedes dejarlo vacío)', ''); if (q === null) return;
+  const hoy = PR.d.hoy, f = prompt('Fecha de recogida (AAAA-MM-DD)', hoy); if (f === null) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || f > hoy) { alert('Fecha no válida (no puede ser futura).'); return; }
+  const j = await api5({ accion: 'guardar', e: { guia: x.guia, factura: x.doc, destinatario: x.destinatario, ciudad: x.ciudad, transportadora: 'BODEGA', fecha_salida: x.fecha, fecha_entrega: f, estado: 'ENTREGADO EN BODEGA', bodega: true, recogio: q.trim() } });
+  if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; } PR.d = null; await proCargar();
+}
+async function proBodNo(i) {
+  const x = (PR.bodC || [])[i]; if (!x) return;
+  const j = await api5({ accion: 'guardar', e: { guia: x.guia, factura: x.doc, destinatario: x.destinatario, ciudad: x.ciudad, fecha_salida: x.fecha, bodega: false } });
+  if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; } PR.d = null; await proCargar();
+}
 function proKpi(k) { PR.kf = k; PR.vista = 'det'; pintar(); }
 function proKpiInfo(k, o) {
   if (!k) return null; const { M, MF, d } = o, mes = PR.mes === 'todo' ? 'todos los meses' : 'salidas de ' + PR.mes, ord = (a, b) => b.atr - a.atr;
@@ -1014,6 +1036,7 @@ function proMontar() {
   ];
   xgInit('prc', gc, { rows: T.filter(x => x.est === 'Crítico' || x.est === 'En riesgo').sort((a, b) => b.atr - a.atr), nombre: 'Promesa_criticos' });
   xgInit('prg', gc, { rows: M, nombre: 'Promesa_guias' });
+  if (PR.vista === 'bod') xgInit('prb', [{ k: 'est', t: 'Estado', v: r => r.est }, { k: 'factura', t: 'Factura', v: r => r.factura }, { k: 'guia', t: 'Guía interna', v: r => r.guia }, { k: 'fecha', t: 'Despachada', v: r => r.fecha || '', date: true, al: true }, { k: 'ciudad', t: 'Ciudad', v: r => r.ciudad }, { k: 'destinatario', t: 'Destinatario', v: r => r.destinatario }, { k: 'nota', t: 'Nota del pedido (Siesa)', v: r => r.nota, wrap: true }, { k: 'recogio', t: 'Recogió', v: r => r.recogio }, { k: 'entrega', t: 'Fecha recogida', v: r => r.entrega || '', date: true, al: true }, { k: 'ac', t: '', v: r => '', h: r => r.i == null ? '' : '<a href="#" style="text-decoration:none;white-space:nowrap" onclick="proBodOk(' + r.i + ');return false">✔ Recogió</a> &nbsp; <a href="#" style="text-decoration:none;white-space:nowrap" onclick="proBodNo(' + r.i + ');return false">✖ No es bodega</a>' }], { rows: BOD.rows, nombre: 'Promesa_bodega' });
   { const KD = PR.vista === 'det' ? proKpiInfo(PR.kf, { M, MF: M.filter(x => x.cumpF && !NOEV[x.est] && (x.entrega || x.cumpF === 'No')), d }) : null; if (KD) xgInit('prk', gc, { rows: KD.rows, nombre: 'Promesa_' + KD.t.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 30) }); }
   { const MN = M.filter(x => x.disc); if (MN.length) xgInit('prs', [{ k: 'disc', t: 'Qué revisar', v: r => r.disc }].concat(gc.slice(0, 9)), { rows: MN, nombre: 'Promesa_revisar_Siesa' }); }
   const tpA = PR.vista === 'zona' ? 'z' : PR.vista === 'ciudad' ? 'c' : '', act = tpA ? (PR.abiertas || []).find(z => z.t === tpA && z.id === (PR.sub || {})[tpA]) : null;
@@ -1026,7 +1049,7 @@ function proMontar() {
     ], { rows: Object.values(ciu).sort((a, b) => b.n - a.n), nombre: 'Promesa_tiempos' });
     xgPaint('prp');
   }
-  ['prz', 'prc', 'prd', 'prg'].concat(PR.vista === 'det' ? ['prk'] : []).concat(act ? ['prx' + act.id] : []).concat(M.some(x => x.disc) ? ['prs'] : []).forEach(i => xgPaint(i));
+  ['prz', 'prc', 'prd', 'prg'].concat(PR.vista === 'bod' ? ['prb'] : []).concat(PR.vista === 'det' ? ['prk'] : []).concat(act ? ['prx' + act.id] : []).concat(M.some(x => x.disc) ? ['prs'] : []).forEach(i => xgPaint(i));
 }
 
 /* ---- Guías del Excel sin número de factura: se proponen coincidencias por cliente y fecha para confirmar una a una ---- */
