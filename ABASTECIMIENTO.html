@@ -17360,6 +17360,7 @@ function ocpHtmlEnvio(){
     <div id="ocp-adj-zona">${ocpHtmlAdjuntosCorreo()}</div>
     ${OCP.editable?`<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">
       <button class="btn btn-p btn-sm" style="padding:9px 16px;" id="ocp-btn-enviar" onclick="ocpEnviarOCI()">📨 ${ocpCorreoListo()?(e.enviado_por_erp?'Reenviar':'Enviar')+' correo con los adjuntos':'Abrir correo (y bajar la OC en PDF)'}</button>
+      <button class="btn btn-sm" style="padding:9px 16px;background:#0f766e;color:#fff;" onclick="ocpParaLuis()" title="Prepara el correo para Luis: trae el correo del proveedor y el mensaje listos para copiar y reenviar">👤 Enviar a Luis (él lo reenvía al proveedor)</button>
       <button class="btn btn-g btn-sm" onclick="OCP.d.envio.cuerpo='';document.getElementById('ocp-cuerpo').value=ocpMensajeOCI();ocpCambio()"><i class="ic-sync"></i> Regenerar mensaje</button>
     </div>`:''}
     ${e.enviado_por_erp?`<div class="arte-mu" style="margin-top:8px;color:var(--gr);">✅ Enviado desde el ERP ${arteFmtFecha(e.enviado_erp_en)} a ${ocpEsc(e.enviado_a||'')}${e.enviado_cc?' · CC '+ocpEsc(e.enviado_cc):''}</div>`:''}
@@ -17595,6 +17596,46 @@ async function ocpEnviarOCI(){
     if(typeof toast==='function') toast('✅ Correo enviado con '+adjuntos.length+' adjunto(s)','ok');
     ocpPintar();
   }catch(err){ if(typeof toast==='function') toast('No se envió: '+err.message,'er'); btn.disabled = false; btn.textContent = txt0; }
+}
+/* ===== Correo de la OCI para Luis: él lo copia y lo reenvía al proveedor ===== */
+async function ocpParaLuis(){
+  const g = id=>{ const e = document.getElementById(id); return e ? e.value : ''; };
+  const para = ocpListaCorreos(g('ocp-para')), cc = ocpListaCorreos(ocpCCActual('envio').join(',')), asunto = g('ocp-asunto'), cuerpo = ocpLimpiarCuerpo(g('ocp-cuerpo'));
+  if(!para.length){ if(typeof toast==='function') toast('Escribe primero el correo del proveedor','wa'); return; }
+  let luis = ''; try{ const r = await sb.get('configuracion','clave=eq.oc_correo_luis'); luis = (r && r[0] && r[0].valor) || ''; }catch(e){}
+  OCP.paraLuis = {para, cc, asunto, cuerpo, prov:(OCP.oc&&OCP.oc.proveedor)||'', num:(OCP.oc&&OCP.oc.numero_oc)||'' };
+  let ov = document.getElementById('ocpl-ov'); if(ov) ov.remove();
+  ov = document.createElement('div'); ov.id = 'ocpl-ov'; ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:10000;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow:auto';
+  const E = ocpEsc, L = OCP.paraLuis;
+  const caja = (t, id, v, rows)=>`<div style="margin-top:10px"><div style="display:flex;align-items:center;gap:6px"><b style="font-size:12px">${t}</b><button class="btn btn-g btn-sm" onclick="ocplCopiar('${id}')">📋 Copiar</button></div><${rows?'textarea rows="'+rows+'"':'input'} id="${id}" class="inp" style="width:100%;margin-top:3px;${rows?'':'font-weight:700'}" readonly ${rows?'>'+E(v)+'</textarea>':'value="'+E(v)+'">'}</div>`;
+  ov.innerHTML = `<div style="background:#fff;border-radius:12px;max-width:760px;width:100%;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.35)">
+    <div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px">👤 Correo de ${E(L.num)} para Luis</b><button class="btn btn-g btn-sm" style="margin-left:auto" onclick="document.getElementById('ocpl-ov').remove()">Cerrar</button></div>
+    <div class="arte-mu" style="font-size:12px;margin-top:2px">Luis recibe este correo con la OC adjunta y lo reenvía al proveedor <b>${E(L.prov)}</b>.</div>
+    <div class="fg" style="margin-top:10px"><label class="fl">Correo de Luis</label><input class="inp" id="ocpl-luis" placeholder="luis@ilumax.com.co" value="${E(luis)}" onchange="ocplGuardarLuis(this.value)"></div>
+    <div style="background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px;padding:8px 10px;margin-top:6px"><div style="font-size:12px;font-weight:800;color:#065f46">Correo del proveedor (el que Luis debe copiar)</div>${caja('Para','ocpl-para',L.para.join(', '))}${L.cc.length?caja('CC','ocpl-cc',L.cc.join(', ')):''}</div>
+    ${caja('Asunto para el proveedor','ocpl-asunto',L.asunto)}${caja('Mensaje para el proveedor','ocpl-cuerpo',L.cuerpo,9)}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px"><button class="btn btn-p btn-sm" id="ocpl-btn" style="padding:9px 14px" onclick="ocplAbrir()">📨 Abrir correo a Luis (y bajar la OC en PDF)</button><button class="btn btn-g btn-sm" onclick="ocplCopiarTodo()">📋 Copiar todo (para pegar en un chat)</button></div>
+    <div class="arte-mu" style="font-size:11px;margin-top:6px">Se baja el PDF de la OC (y el Excel si está marcado); adjúntalo en el correo a Luis con «Adjuntar» o arrastrándolo desde Descargas.</div></div>`;
+  document.body.appendChild(ov);
+}
+function ocplCopiar(id){ const e = document.getElementById(id); if(!e) return; const v = e.value; try{ navigator.clipboard.writeText(v).then(()=>{ if(typeof toast==='function') toast('Copiado'); }); }catch(x){ e.select(); document.execCommand('copy'); } }
+async function ocplGuardarLuis(v){ v = String(v||'').trim(); try{ await sb.upsert('configuracion', {clave:'oc_correo_luis', valor:v, tipo:'texto'}, 'clave'); if(typeof toast==='function') toast('Correo de Luis guardado'); }catch(e){ if(typeof toast==='function') toast('No se pudo guardar: '+e.message,'er'); } }
+function ocplTexto(){ const L = OCP.paraLuis; return 'Luis, por favor reenvía la OC '+L.num+' al proveedor '+L.prov+'.\n\nPARA: '+L.para.join(', ')+(L.cc.length?'\nCC: '+L.cc.join(', '):'')+'\nASUNTO: '+L.asunto+'\n\nMENSAJE:\n'+L.cuerpo+'\n\n(Adjunta el PDF de la OC.)'; }
+function ocplCopiarTodo(){ try{ navigator.clipboard.writeText(ocplTexto()).then(()=>{ if(typeof toast==='function') toast('Copiado'); }); }catch(e){} }
+async function ocplAbrir(){
+  const luis = (document.getElementById('ocpl-luis')||{}).value || '', btn = document.getElementById('ocpl-btn'), t0 = btn.textContent; btn.disabled = true;
+  const win = window.open('about:blank','_blank'), bajados = [];
+  try{
+    const env = OCP.d.envio;
+    if(env.incluir_pdf!==false){ btn.textContent = '⏳ Generando PDF…'; await ocpGenerarPdf(); if(env.pdf_nombre) bajados.push(env.pdf_nombre); }
+    if(env.incluir_excel){ btn.textContent = '⏳ Generando Excel…'; const x = await reabastExcelOCBlob(OCP.ocId, 'china'); if(x){ ocpDescargar(x.blob, x.nombre); bajados.push(x.nombre); } }
+    for(const a of (env.adjuntos_extra||[])){ try{ const r = await fetch(a.url); if(r.ok){ ocpDescargar(await r.blob(), a.nombre); bajados.push(a.nombre); } }catch(e){} }
+    const L = OCP.paraLuis, url = 'https://outlook.office.com/mail/deeplink/compose?to='+encodeURIComponent(luis)+'&subject='+encodeURIComponent('OC '+L.num+' para enviar a '+L.prov)+'&body='+encodeURIComponent(ocplTexto());
+    if(win) win.location.href = url; else window.open(url,'_blank');
+    ocpLog('correo','Correo de la OCI preparado para Luis'+(luis?' ('+luis+')':'')+' · proveedor: '+L.para.join(', ')+' · archivos descargados: '+bajados.join(', '));
+    if(typeof toast==='function') toast('📎 Descargado: '+(bajados.join(', ')||'—')+'. Adjúntalo en el correo a Luis.','ok');
+  }catch(err){ if(win) win.close(); if(typeof toast==='function') toast('No se pudo preparar el correo: '+err.message,'er'); }
+  btn.disabled = false; btn.textContent = t0;
 }
 function ocpLimpiarCuerpo(txt){ return String(txt||'').split('\n').filter(l=>!/^\s*-\s*(items|total\s*amount)\s*:/i.test(l)).join('\n'); }
 function ocpHtmlChipsPara(para){
