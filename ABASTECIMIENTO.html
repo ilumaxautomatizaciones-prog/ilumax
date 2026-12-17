@@ -7432,6 +7432,77 @@ function ocmObs(id){
   document.body.appendChild(ov); const t = document.getElementById('ocm-o'); if(t) t.focus();
 }
 function ocmOk(id){ const p = document.getElementById('ocm-p').value, obs = document.getElementById('ocm-o').value.trim(); document.getElementById('ocm-ov').remove(); ocmGuardar(id, {p, obs}); }
+/* ===== Estatus de OC importantes: correo para copiar (Sandra) ===== */
+function ocmCasos(incMedia){
+  const out = [];
+  (REABAST.ordenesCompra||[]).forEach(o=>{
+    const m = ocmDe(o.id); if(!m.p) return; if(m.p==='media' && !incMedia) return;
+    if(['completada','cancelada'].includes(o.estado_general)) return;
+    let celdas = {}, atrasos = [], etapa = '';
+    try{ SEG_COLS.forEach(col=>{ celdas[col.id] = segCelda(o, col); }); atrasos = SEG_COLS.filter(col=>['tarde','curso'].includes(celdas[col.id].st) && celdas[col.id].diff>0.01).map(col=>({lbl:col.lbl, d:Math.ceil(celdas[col.id].diff-0.01)})); const a = segColActual(celdas); etapa = (SEG_COLS.find(c=>c.id===a)||{}).lbl || ''; }catch(e){}
+    let clave = null, llega = null;
+    try{ const K = segFechaClave(o); if(K) clave = {etq:K.etq, f:K.fecha}; }catch(e){}
+    try{ const L = ceLlegada(o); if(L) llega = {f:L.fecha, ya:!!L.llegó, corr:!!L.corregida, est:!!L.estimada}; }catch(e){}
+    let estado = 'Sin estado'; try{ estado = segEstadoOcTxt(o); }catch(e){}
+    out.push({p:m.p, num:o.numero_oc||'', prov:o.proveedor||'', estado, etapa, atrasos, clave, llega, obs:String(m.obs||'').trim(), q:m.q||'', t:String(m.t||'').slice(0,10)});
+  });
+  out.sort((a,b)=> (a.p===b.p?0:a.p==='alta'?-1:1) || String(a.num).localeCompare(String(b.num),undefined,{numeric:true}));
+  return out;
+}
+function ocmFmtF(d){ return d ? d.toLocaleDateString('es-CO',{day:'2-digit',month:'short',year:'numeric'}) : '—'; }
+function ocmCorreoHtml(C){
+  const hoy = new Date().toLocaleDateString('es-CO',{day:'numeric',month:'long',year:'numeric'});
+  const firma = (typeof CU!=='undefined' && CU && CU.nombre) || '';
+  const th = 'style="background:#0f172a;color:#fff;padding:6px 8px;text-align:left;font-size:12px;border:1px solid #0f172a"';
+  const td = 'style="padding:6px 8px;font-size:12px;border:1px solid #cbd5e1;vertical-align:top"';
+  const nA = C.filter(c=>c.p==='alta').length, nM = C.length-nA;
+  const fila = c=>{
+    const dias = d=>{ const n = Math.ceil((d - Date.now())/86400000); return n<0 ? `vencida hace ${-n} d` : n===0 ? 'hoy' : `en ${n} d`; };
+    const att = c.atrasos.length ? `<div style="color:#b91c1c;font-weight:700">Atraso: ${c.atrasos.map(a=>`${reabastEsc(a.lbl)} (+${a.d} d)`).join(', ')}</div>` : '<div style="color:#16a34a">Sin atrasos</div>';
+    const cl = c.clave ? `<div>${reabastEsc(c.clave.etq)}: <b>${ocmFmtF(c.clave.f)}</b> (${dias(c.clave.f)})</div>` : '';
+    const ll = c.llega ? `<div>Llegada a bodega: <b>${c.llega.ya?'ingresada':ocmFmtF(c.llega.f)}</b>${c.llega.ya?'':` (${dias(c.llega.f)})`}${c.llega.est?' <i>estimada</i>':''}${c.llega.corr?' <i>recalculada</i>':''}</div>` : '';
+    return `<tr><td ${td}><b>${c.p==='alta'?'🔴':'🟠'} ${reabastEsc(c.num)}</b></td><td ${td}>${reabastEsc(c.prov)}</td><td ${td}><b>${reabastEsc(c.estado)}</b>${c.etapa?`<div style="color:#475569">Etapa actual: ${reabastEsc(c.etapa)}</div>`:''}${att}${cl}${ll}</td><td ${td}>${c.obs?reabastEsc(c.obs).replace(/\n/g,'<br>'):'<span style="color:#94a3b8">—</span>'}</td></tr>`;
+  };
+  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#0f172a;max-width:860px">
+<p>Hola Sandra, buenas tardes.</p>
+<p>Compartimos el estatus de las órdenes de compra de importación que están marcadas como prioritarias (${nA} importante${nA===1?'':'s'}${nM?` y ${nM} en atención`:''}), con corte al ${hoy}.</p>
+<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;width:100%"><thead><tr><th ${th}>Orden</th><th ${th}>Proveedor</th><th ${th}>Dónde va hoy</th><th ${th}>Observaciones</th></tr></thead><tbody>${C.map(fila).join('')}</tbody></table>
+<p>Quedamos atentos a cualquier comentario.</p>
+<p>Cordialmente,<br><b>${reabastEsc(firma)}</b><br>ILUMAX</p></div>`;
+}
+function ocmCorreo(){
+  let ov = document.getElementById('ocmc-ov'); if(ov) ov.remove();
+  ov = document.createElement('div'); ov.id = 'ocmc-ov'; ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+  ov.innerHTML = `<div style="background:#fff;border-radius:12px;max-width:940px;width:100%;max-height:92vh;display:flex;flex-direction:column;box-shadow:0 10px 40px rgba(0,0,0,.3)">
+    <div style="padding:12px 16px;border-bottom:1px solid #e2e8f0;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <b style="font-size:15px">✉️ Estatus de las OC importantes</b>
+      <label style="font-size:12px;margin-left:12px"><input type="checkbox" id="ocmc-med" checked onchange="ocmCorreoPintar()"> incluir 🟠 atención</label>
+      <span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-sm" onclick="ocmCorreoCopiar()">📋 Copiar correo</button><button class="btn btn-g btn-sm" onclick="ocmCorreoAsunto()">Copiar asunto</button><button class="btn btn-g btn-sm" onclick="ocmCorreoExcel()">⬇ Excel</button><button class="btn btn-g btn-sm" onclick="document.getElementById('ocmc-ov').remove()">Cerrar</button></span></div>
+    <div id="ocmc-body" style="padding:14px 16px;overflow:auto"></div></div>`;
+  document.body.appendChild(ov); ocmCorreoPintar();
+}
+function ocmCorreoPintar(){
+  const med = document.getElementById('ocmc-med'), b = document.getElementById('ocmc-body'); if(!b) return;
+  const C = ocmCasos(!med || med.checked);
+  b.innerHTML = C.length ? ocmCorreoHtml(C) : '<div style="padding:20px;text-align:center;color:#64748b">No hay órdenes activas marcadas como importantes. Márcalas con el ⚑ junto al número de la OC.</div>';
+}
+function ocmAviso(t){ if(typeof toast==='function') toast(t); else alert(t); }
+function ocmCorreoAsunto(){
+  const a = 'Estatus de órdenes de compra prioritarias — '+new Date().toLocaleDateString('es-CO',{day:'2-digit',month:'long',year:'numeric'});
+  try{ navigator.clipboard.writeText(a).then(()=>ocmAviso('Asunto copiado')); }catch(e){ prompt('Copia el asunto:', a); }
+}
+async function ocmCorreoCopiar(){
+  const b = document.getElementById('ocmc-body'); if(!b) return; const h = b.innerHTML, t = b.innerText;
+  try{ await navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([h],{type:'text/html'}),'text/plain':new Blob([t],{type:'text/plain'})})]); ocmAviso('Correo copiado: pégalo en Outlook'); return; }catch(e){}
+  try{ const r = document.createRange(); r.selectNodeContents(b); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand('copy'); s.removeAllRanges(); ocmAviso('Correo copiado: pégalo en Outlook'); }catch(e){ ocmAviso('No se pudo copiar: selecciona el texto manualmente'); }
+}
+function ocmCorreoExcel(){
+  const med = document.getElementById('ocmc-med'), C = ocmCasos(!med || med.checked);
+  const fx = d=> d ? d.toISOString().slice(0,10) : '';
+  const rows = [['Prioridad','Orden','Proveedor','Estado','Etapa actual','Etapas con atraso','Fecha clave','Tipo fecha','Llegada a bodega','Observaciones','Marcó','Fecha marca']].concat(C.map(c=>[c.p==='alta'?'Importante':'Atención', c.num, c.prov, c.estado, c.etapa, c.atrasos.map(a=>a.lbl+' +'+a.d+' d').join('; '), c.clave?fx(c.clave.f):'', c.clave?c.clave.etq:'', c.llega?(c.llega.ya?'Ingresada':fx(c.llega.f)):'', c.obs, c.q, c.t]));
+  const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = [12,12,28,22,18,34,12,16,14,60,16,12].map(w=>({wch:w}));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'OC importantes'); XLSX.writeFile(wb, 'Estatus_OC_importantes_'+new Date().toISOString().slice(0,10)+'.xlsx');
+}
 function segFilas(){
   const f = SEG.f, q = (f.q||'').toLowerCase().trim();
   let ocs = (REABAST.ordenesCompra||[]).filter(o=> f.estado==='todas' ? true : f.estado==='otras' ? !['activa','completada'].includes(o.estado_general) : (o.estado_general||'activa')===f.estado);
@@ -7534,6 +7605,7 @@ function reabastHtmlSeguimiento(){
     ${(()=>{ let c = {venc:0,aviso:0,rojas:0}; try{ c = prodfConteo(); }catch(e){} const t = c.venc + c.aviso;
       if(t) prodfCss(); return `<button class="btn btn-sm ${t?'prodf-btn'+(c.venc?'':' amar'):'btn-g'}" onclick="prodfPanel()" title="Producción vencida y próxima a vencer: registrar nueva fecha de entrega">🚨 Alertas${t?` <span class="bdg">${t}</span>`:''}</button>`; })()}
     ${(()=>{ let n = 0; try{ n = embConteo(); }catch(e){} return `<button class="btn btn-sm ${n?'btn-bl':'btn-g'}" onclick="embPanel()" title="Prealertas de embarque enviadas por Compras">📣 Prealertas${n?` <span class="bdg bpu" style="font-size:9px;">${n}</span>`:''}</button>`; })()}
+    <button class="btn btn-g btn-sm" onclick="ocmCorreo()" title="Correo con el estatus de las OC marcadas como importantes, listo para copiar y enviar">✉️ Estatus importantes</button>
     ${nAdv||f.q?`<button class="btn btn-g btn-sm" onclick="segLimpiar()">✕ Limpiar</button>`:''}
     <span id="seg-count" class="arte-mu" style="font-size:11px;margin-left:auto;"></span>
     ${reabastEsAdmin()?`<button class="btn btn-g btn-sm" onclick="ceAbrir()" title="Carga inicial desde el Excel Seguimiento comercio exterior. Desde ahora los BL se manejan en las pestañas Embarque (BL) y Comercio Exterior; las OC que ya tienen BL en el ERP no las toca el Excel">📥 Excel Com. Ext. (carga inicial)</button>`:''}
