@@ -712,21 +712,35 @@ function proDias(c, zn) {
   if (m.has(t)) return m.get(t); if (m.has(z.ciudad)) return m.get(z.ciudad); if (m.has('ZONA:' + z.zona)) return m.get('ZONA:' + z.zona); return d.dias_defecto;
 }
 /* Entrega en bodega (la recogen empleados u otras personas): no depende de la transportadora y NO se evalua en el cumplimiento.
-   f.bodega = true/false lo decide ella a mano; si viene vacio se detecta por la palabra en transportadora, ciudad, estado, novedad o canal
+   f.bodega = true/false lo decide ella a mano; si viene vacio se detecta por la palabra en transportadora, ciudad, novedad o canal
    (el nombre del cliente solo cuenta si empieza por EMPLEADO/RECOGE/RETIRA: asi no se confunde con «OLIMPICA - BODEGA 945 CEDI»). */
+/* Factura de Siesa: «VE54505», «00000VE54204», «VE 54505» -> VE-54505; lo que no es VE (RE12215…) se deja tal cual */
+function proFac(v) { const t = String(v == null ? '' : v).trim(), m = t.match(/VE\s*-?\s*0*(\d{4,})/i); return m ? 'VE-' + m[1] : t; }
+/* Homecenter no se mide a 3 días: su orden de compra trae la ventana de entrega en la guía («OC 16517597 MIN 22 MAX 24» = entre el 22 y el 24;
+   «… DE ENERO» = enero). Si el día es menor que el de salida, es del mes siguiente. Devuelve {min,max} en ISO o null. */
+function proVentana(salida, texto) {
+  if (!salida || !texto) return null; const t = proUp(texto), mx = t.match(/MAX\s*(\d{1,2})/); if (!mx) return null; const mn = t.match(/MIN\s*(\d{1,2})/);
+  let y = +salida.slice(0, 4), m = +salida.slice(5, 7); const ds = +salida.slice(8, 10), dMax = +mx[1], dMin = mn ? +mn[1] : dMax;
+  if (/ENERO/.test(t) && m !== 1) { if (m === 12) y++; m = 1; } else if (dMax < ds) { m++; if (m > 12) { m = 1; y++; } }
+  const fin = (yy, mm, dd) => { const ult = new Date(Date.UTC(yy, mm, 0)).getUTCDate(); return yy + '-' + ('0' + mm).slice(-2) + '-' + ('0' + Math.min(dd, ult)).slice(-2); };
+  return { min: fin(y, m, dMin), max: fin(y, m, dMax) };
+}
+const NOEV = { 'Bodega': 1, 'Devolución': 1 };
 function proBodegaAuto(f) {
-  const t = [f.transportadora, f.ciudad, f.estado, f.detalle, f.canal].map(proUp).join(' | ');
+  const t = [f.transportadora, f.ciudad, f.detalle, f.canal].map(proUp).join(' | '); /* el estado NO cuenta: «EN BODEGA DESTINO» es de Envía, no una entrega en bodega */
   return /(^|[^A-Z0-9])(BODEGA|RETIRA|RECOGE|RECOGIDA|EMPLEAD)/.test(t) || /^(EMPLEAD|RETIRA|RECOGE)/.test(proUp(f.destinatario));
 }
 function proCalc() {
   if (PR.cal) return PR.cal; const d = PR.d, hoy = d.hoy;
   PR.cal = d.filas.map(f => {
-    const bod = f.bodega === true || (f.bodega == null && proBodegaAuto(f));
+    const bod = f.bodega === true || (f.bodega == null && proBodegaAuto(f)), vh = /SODIMAC|HOMECENTER/.test(proUp(f.destinatario)) ? proVentana(f.salida, f.texto) : null,
+      dev = /^ILUMAX/.test(proUp(f.destinatario)) || /^DEV\b/.test(proUp(f.texto)); /* guía de devolución (va hacia ILUMAX): no es una entrega al cliente */
     const z = proZona(f.ciudad, f.zona), dias = f.promesa != null && f.promesa >= 0 && f.promesa <= 60 ? f.promesa : proDias(f.ciudad, f.zona); let est, atr = 0, lim = '';
-    if (bod) est = 'Bodega';
+    if (dev) est = 'Devolución';
+    else if (bod) est = 'Bodega';
     else if (!f.salida) est = 'Sin fecha de salida';
     else {
-      lim = proSuma(f.salida, dias);
+      lim = vh ? vh.max : proSuma(f.salida, dias);
       if (f.entregado && f.entrega) { if (f.entrega <= lim) est = 'A tiempo'; else { est = 'Tarde'; atr = proDif(lim, f.entrega); } }
       else if (f.entregado) est = 'Entregada (sin fecha)';
       else if (hoy > lim) { est = 'Crítico'; atr = proDif(lim, hoy); }
@@ -734,11 +748,11 @@ function proCalc() {
     }
     /* segunda vista: el plazo contado desde la fecha de FACTURA de Siesa (incluye lo que se demora en salir de la bodega) */
     let limF = '', cumpF = '', esp = '', disc = '';
-    if (!bod) {
-      if (f.fsiesa) { limF = proSuma(f.fsiesa, dias); if (f.entregado && f.entrega) cumpF = f.entrega <= limF ? 'Sí' : 'No'; else if (hoy > limF) cumpF = 'No'; if (f.salida) esp = proDif(f.fsiesa, f.salida); }
+    if (!bod && !dev) {
+      if (f.fsiesa && !vh) { limF = proSuma(f.fsiesa, dias); if (f.entregado && f.entrega) cumpF = f.entrega <= limF ? 'Sí' : 'No'; else if (hoy > limF) cumpF = 'No'; if (f.salida) esp = proDif(f.fsiesa, f.salida); }
       disc = !f.factura ? 'Sin número de factura' : !f.fsiesa ? 'La factura no está en Siesa' : (f.salida && f.salida < f.fsiesa) ? 'Salió antes de la fecha de factura' : '';
     }
-    return Object.assign({}, f, { bod, ciudadN: z.ciudad, zona: z.zona, dias, lim, limF, cumpF, esp, disc, atr, est, mes: f.salida ? f.salida.slice(0, 7) : '' });
+    return Object.assign({}, f, { bod: bod || dev, vent: vh ? vh.min.slice(5) + ' → ' + vh.max.slice(5) : '', ventMin: vh ? vh.min : '', ciudadN: z.ciudad, zona: z.zona, dias, lim, limF, cumpF, esp, disc, atr, est, mes: f.salida ? f.salida.slice(0, 7) : '' });
   }); return PR.cal;
 }
 /* ---- carga de la sábana: detecta las columnas por el nombre del encabezado ---- */
@@ -756,10 +770,11 @@ function proColumnas(H) {
   cols.guia = f(/guia/, /texto|total|nota|valor|accion/);
   cols.estado = n.findIndex(h => /^(estado|estatus|status|situacion)/.test(h)); if (cols.estado < 0) cols.estado = f(/estado|estatus|status|situacion/, /fecha|fec/);
   cols.entrega = ent;
-  cols.salida = f(/(fecha|fec).*(envio|despacho|salida|admision|recog|modif|generac|creac)|fecha$/, /entreg/);
+  cols.salida = f(/(fecha|fec).*(envio|despacho|salida|admision|recog|modif|generac|creac|produc)|fecha$/, /entreg/);
   cols.ciudad = f(/ciudest|ciudad.*dest|destino/); if (cols.ciudad < 0) cols.ciudad = f(/ciudad|municipio/, /orig|remit/);
-  cols.dest = f(/^(nom )?destinatario|^cliente|^nombre cliente/, /dir|tel/);
-  cols.factura = f(/factura|num documentos|^documento/);
+  cols.dest = f(/^(nom |nombre )?destinatario|^cliente|^nombre cliente/, /dir|tel|ced/);
+  cols.factura = f(/factura|num(ero)? documentos?|^documento/);
+  cols.texto = f(/^texto guia/); cols.estim = f(/dia estimado|fecha estimada/);
   cols.transp = f(/transportadora|operador|empresa/);
   cols.detalle = f(/novedad|observ|detalle|comentario|motivo/);
   cols.prom = f(/^promesa entrega/); cols.zona = f(/^zonas?$/); cols.canal = f(/^canal/); cols.valor = f(/^valor( total)?$/);
@@ -782,13 +797,13 @@ function proLeer(inp) {
           const M = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, raw: true, defval: '' }); let h0 = -1, C = null;
           for (let i = 0; i < Math.min(M.length, 25); i++) { const c = proColumnas(M[i]); if (c.guia >= 0 && M[i].filter(x => String(x).trim() !== '').length >= 3) { h0 = i; C = c; break; } }
           if (h0 < 0) { if (!errH) errH = (M[0] || []).slice(0, 12).join(' | '); return; }
-          ok++; const H = M[h0], nom = i => i >= 0 ? String(H[i]).trim() : '—'; modos.push(C.estado < 0 && C.entrega < 0 ? 'guias' : 'sabana');
+          ok++; const H = M[h0], nom = i => i >= 0 ? String(H[i]).trim() : '—'; modos.push(C.estado < 0 && C.entrega < 0 ? 'guias' : (C.zona < 0 && C.canal < 0 && C.prom < 0 && C.valor < 0) ? 'envia' : 'sabana');
           map = 'Guía = «' + nom(C.guia) + '» · Estado = «' + nom(C.estado) + '» · Fecha entrega = «' + nom(C.entrega) + '» · Fecha salida = «' + nom(C.salida) + '» · Ciudad = «' + nom(C.ciudad) + '» · Destinatario = «' + nom(C.dest) + '» · Factura = «' + nom(C.factura) + '»';
           M.slice(h0 + 1).forEach(r => {
             const g = String(r[C.guia] == null ? '' : r[C.guia]).replace(/\D/g, ''); if (g.length < 6 || g.length > 16) return; if (C.estado >= 0 && /anulad/i.test(String(r[C.estado]))) return;
             const estado = C.estado >= 0 ? String(r[C.estado]).trim() : '', fe = C.entrega >= 0 ? proFecha(r[C.entrega]) : '';
             const entregado = !!fe || (/entreg/i.test(proN(estado)) && !/(no|sin|pendiente|intento).*entreg|devol|reexp|rechaz/i.test(proN(estado)));
-            seen.set(g.replace(/^0+/, ''), { guia: g, ciudad: C.ciudad >= 0 ? String(r[C.ciudad]).trim() : '', destinatario: C.dest >= 0 ? String(r[C.dest]).trim() : '', factura: C.factura >= 0 ? String(r[C.factura]).trim().replace(/^([A-Za-z]+)[\s]+(\d)/, '$1-$2') : '', transportadora: C.transp >= 0 ? String(r[C.transp]).trim() : '', fecha_salida: C.salida >= 0 ? proFecha(r[C.salida]) : '', fecha_entrega: fe, estado, entregado, detalle: C.detalle >= 0 ? String(r[C.detalle]).trim() : '', prom: C.prom >= 0 && isFinite(Number(r[C.prom])) && String(r[C.prom]).trim() !== '' ? Math.round(Number(r[C.prom])) : null, zona: C.zona >= 0 ? String(r[C.zona]).trim().replace(/^#N\/A$/i, '') : '', canal: C.canal >= 0 ? String(r[C.canal]).trim() : '', valor: C.valor >= 0 && isFinite(Number(r[C.valor])) ? Math.round(Number(r[C.valor])) : null });
+            seen.set(g.replace(/^0+/, ''), { guia: g, ciudad: C.ciudad >= 0 ? String(r[C.ciudad]).trim() : '', destinatario: C.dest >= 0 ? String(r[C.dest]).trim() : '', factura: C.factura >= 0 ? proFac(r[C.factura]) : '', texto: C.texto >= 0 ? String(r[C.texto]).trim().replace(/^SIN TEXTO GUIA$/i, '') : '', estimada: C.estim >= 0 ? proFecha(r[C.estim]) : '', transportadora: C.transp >= 0 ? String(r[C.transp]).trim() : (modos[modos.length - 1] === 'envia' ? 'ENVIA' : ''), fecha_salida: C.salida >= 0 ? proFecha(r[C.salida]) : '', fecha_entrega: fe, estado, entregado, detalle: C.detalle >= 0 ? String(r[C.detalle]).trim() : '', prom: C.prom >= 0 && isFinite(Number(r[C.prom])) && String(r[C.prom]).trim() !== '' ? Math.round(Number(r[C.prom])) : null, zona: C.zona >= 0 ? String(r[C.zona]).trim().replace(/^#N\/A$/i, '') : '', canal: C.canal >= 0 ? String(r[C.canal]).trim() : '', valor: C.valor >= 0 && isFinite(Number(r[C.valor])) ? Math.round(Number(r[C.valor])) : null });
           });
         });
         if (ok) nombres.push(f.name);
@@ -798,7 +813,7 @@ function proLeer(inp) {
       PR.items = null;
       PR.res = envuelto ? '<div class="err">Este .xls es solo la «carcasa» que crea Excel al guardar como página web: los datos están en la carpeta <b>…_archivos</b> que lo acompaña. Ábrelo en Excel y usa <b>Guardar como → Libro de Excel (.xlsx)</b>, o selecciona a la vez el .xls y el archivo <b>sheet001.htm</b> de esa carpeta.</div>'
         : '<div class="err">No encontré una columna de guía en el archivo. Encabezados de la primera hoja: ' + esc(errH || '(vacía)') + '</div>';
-    } else { PR.items = [...seen.values()]; PR.arch = nombres.join(' + ').slice(0, 180); PR.map = map; PR.modo = modos.every(m => m === 'guias') ? 'guias' : 'sabana'; PR.res = ''; }
+    } else { PR.items = [...seen.values()]; PR.arch = nombres.join(' + ').slice(0, 180); PR.map = map; PR.modo = modos.every(m => m === 'guias') ? 'guias' : modos.some(m => m === 'sabana') ? 'sabana' : 'envia'; PR.res = ''; }
     pintar();
   });
 }
@@ -852,7 +867,7 @@ const proPct = (a, b) => b ? Math.round(1000 * a / b) / 10 : '';
 function proPintar() {
   const d = PR.d;
   const carga = '<div class="card"><h2>📥 Seguimiento de entregas (sábana de Vale / transportadora)</h2><div class="cb"><div class="bar" style="margin-top:0"><input type="file" id="prfile" accept=".xlsx,.xls,.csv,.htm,.html" multiple onchange="proLeer(this)">'
-    + (PR.items ? '<span style="font-size:12px;font-weight:700">' + fm(PR.items.length) + ' guías en «' + esc(PR.arch) + '» · ' + (PR.modo === 'guias' ? '📦 guías de Envía (crear entregas)' : '📋 sábana con estados (actualizar)') + '</span><button class="btn" onclick="proSubir()">' + (PR.modo === 'guias' ? 'Crear las entregas nuevas' : 'Cargar seguimiento') + '</button>' : '') + '</div>'
+    + (PR.items ? '<span style="font-size:12px;font-weight:700">' + fm(PR.items.length) + ' guías en «' + esc(PR.arch) + '» · ' + (PR.modo === 'guias' ? '📦 guías de Envía (crear entregas)' : PR.modo === 'envia' ? '📦 guías de Envía con estado (crea las nuevas y actualiza estado y entrega)' : '📋 sábana con estados (actualizar)') + '</span><button class="btn" onclick="proSubir()">' + (PR.modo === 'guias' ? 'Crear las entregas nuevas' : PR.modo === 'envia' ? 'Cargar guías de Envía' : 'Cargar seguimiento') + '</button>' : '') + '</div>'
     + (PR.items ? '<div class="hint">Columnas detectadas: ' + esc(PR.map) + '</div>' : '') + '<div id="prres">' + PR.res + '</div></div>'
     + '<div class="hint"><b>1.</b> Descarga las guías de Envía y súbelas aquí: se crean las entregas nuevas con su fecha de salida, cliente, ciudad y factura (las que ya estaban no se tocan). <b>2.</b> Cuando Vale actualice la sábana, súbela: las guías cambian de estado y fecha de entrega (no se duplican). <b>3.</b> Lo que no sale por Envía (bodega, otra mensajería) o hay que corregir se registra abajo, en «Registrar o corregir una entrega».</div></div>';
   if (!PR.f) PR.f = PRF0();
@@ -861,15 +876,15 @@ function proPintar() {
   const V = T.filter(x => PR.mes === 'todo' || x.mes === PR.mes || x.est === 'Crítico' || x.est === 'En riesgo');
   const M = T.filter(x => PR.mes === 'todo' || x.mes === PR.mes), c = e => M.filter(x => x.est === e).length, ev = c('A tiempo') + c('Tarde');
   const crit = T.filter(x => x.est === 'Crítico').length, ries = T.filter(x => x.est === 'En riesgo').length;
-  const MF = M.filter(x => x.cumpF && x.est !== 'Bodega' && (x.entrega || x.cumpF === 'No')), okF = MF.filter(x => x.cumpF === 'Sí').length, evF = MF.length;
-  const MN = M.filter(x => x.est !== 'Bodega'), nSie = MN.filter(x => x.fsiesa).length, nDis = MN.filter(x => x.disc).length;
+  const MF = M.filter(x => x.cumpF && !NOEV[x.est] && (x.entrega || x.cumpF === 'No')), okF = MF.filter(x => x.cumpF === 'Sí').length, evF = MF.length;
+  const MN = M.filter(x => !NOEV[x.est]), nSie = MN.filter(x => x.fsiesa).length, nDis = MN.filter(x => x.disc).length;
   const kp = (l, v, s) => '<div class="kpi"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + (s || '') + '</div></div>';
   const sel = '<div class="bar"><label style="font-size:11px;color:#64748b">Mes de salida</label><select class="sel" onchange="PR.mes=this.value;pintar()">' + meses.map(m => '<option value="' + m + '"' + (m === PR.mes ? ' selected' : '') + '>' + m + '</option>').join('') + '<option value="todo"' + (PR.mes === 'todo' ? ' selected' : '') + '>Todo</option></select><span style="font-size:11px;color:#64748b;margin-left:12px">Promesa por defecto: <b>' + d.dias_defecto + ' días hábiles</b></span>' + (d.admin ? '<button class="btn g sm" onclick="proDiasDef()">Cambiar</button>' : '') + '</div>';
   const kpis = '<div class="kpis">' + kp('Cumplimiento de la promesa', ev ? pct(c('A tiempo'), ev) : '—', fm(c('A tiempo')) + ' de ' + fm(ev) + ' entregas a tiempo')
     + kp('Críticos (vencidos sin entregar)', fm(crit), 'hoy, de todos los meses') + kp('En riesgo (vencen hoy o mañana)', fm(ries), 'hoy')
     + kp('Entregadas tarde', fm(c('Tarde')), 'del mes seleccionado') + kp('Despachadas sin seguimiento', fm(d.sinSeguimiento), 'salieron en los últimos 30 días y no están en la sábana')
     + kp('Cumplimiento desde la factura (Siesa)', evF ? pct(okF, evF) : '—', fm(okF) + ' de ' + fm(evF) + ' · mismo plazo contado desde la fecha de factura')
-    + kp('Entregas en bodega', fm(c('Bodega')), 'las recogen en bodega: no se evalúan') + '</div>';
+    + kp('Fuera de la medición', fm(c('Bodega') + c('Devolución')), fm(c('Bodega')) + ' entregas en bodega (las recogen) y ' + fm(c('Devolución')) + ' guías de devolución: no se evalúan') + '</div>';
   const det = '';
   const F = PR.f, inp = (k, t, ty, w) => '<label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">' + t + '<input type="' + (ty || 'text') + '" value="' + esc(F[k] || '') + '" oninput="PR.f.' + k + '=this.value" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;width:' + (w || 150) + 'px"' + (k === 'guia' && F.edit ? ' readonly' : '') + '></label>';
   const op = (v, l, cur) => '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + l + '</option>';
@@ -896,7 +911,7 @@ function proPintar() {
       + mias.map(a => '<button class="ctab' + (act && act.id === a.id ? ' on' : '') + '" title="' + esc(a.k) + '" onclick="PR.sub.' + tp + '=\'' + a.id + '\';pintar()">📍 ' + esc(a.k.replace(/ \(.*\)$/, '')) + '<span class="x" title="Cerrar" onclick="event.stopPropagation();proCerrar(\'' + a.id + '\')">✖</span></button>').join('') + '</div>';
     if (!act) return bar + lista;
     const Z = proSelFiltro(act, M), n = e => Z.filter(r => r.est === e).length;
-    return bar + '<div class="card fl"><div class="cb"><div style="font-weight:700;margin-bottom:6px">' + esc(act.k) + ' <span style="font-size:12px;font-weight:400;color:#64748b">· ' + fm(Z.length) + ' guías del periodo</span></div><div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px"><span>🔴 Críticos: <b>' + fm(n('Crítico')) + '</b></span><span>🟠 En riesgo: <b>' + fm(n('En riesgo')) + '</b></span><span>🔵 En ruta: <b>' + fm(n('En ruta')) + '</b></span><span>🟢 A tiempo: <b>' + fm(n('A tiempo')) + '</b></span><span>🔴 Tarde: <b>' + fm(n('Tarde')) + '</b></span><span style="color:#64748b">Bodega (no se evalúa): ' + fm(n('Bodega')) + '</span></div></div>' + xgBar('prx' + act.id) + '<div class="tw" id="xg_prx' + act.id + '"></div></div>';
+    return bar + '<div class="card fl"><div class="cb"><div style="font-weight:700;margin-bottom:6px">' + esc(act.k) + ' <span style="font-size:12px;font-weight:400;color:#64748b">· ' + fm(Z.length) + ' guías del periodo</span></div><div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px"><span>🔴 Críticos: <b>' + fm(n('Crítico')) + '</b></span><span>🟠 En riesgo: <b>' + fm(n('En riesgo')) + '</b></span><span>🔵 En ruta: <b>' + fm(n('En ruta')) + '</b></span><span>🟢 A tiempo: <b>' + fm(n('A tiempo')) + '</b></span><span>🔴 Tarde: <b>' + fm(n('Tarde')) + '</b></span><span style="color:#64748b">Bodega / devolución (no se evalúan): ' + fm(n('Bodega') + n('Devolución')) + '</span></div></div>' + xgBar('prx' + act.id) + '<div class="tw" id="xg_prx' + act.id + '"></div></div>';
   };
   const cuerpo = PR.vista === 'cargar' ? carga + form
     : PR.vista === 'zona' ? sub('z', '🗺️ Todas las zonas', card('Cumplimiento por zona', 'prz', 'Haz clic en el nombre de una zona para abrir su carpeta con las guías.', true))
@@ -910,7 +925,7 @@ function proPintar() {
 function proMontar() {
   const d = PR.d; if (!d) return; const T = proCalc(), M = T.filter(x => PR.mes === 'todo' || x.mes === PR.mes);
   const col = p => p === '' ? '' : p >= 90 ? 'background:#dcfce7;color:#166534' : p >= 75 ? 'background:#fef3c7;color:#92400e' : 'background:#fee2e2;color:#991b1b';
-  const agr = (L, kf) => { const o = {}; L.filter(x => x.est !== 'Bodega').forEach(x => { const k = kf(x); const r = o[k] || (o[k] = { k, n: 0, ok: 0, tarde: 0, crit: 0, riesgo: 0, ruta: 0, atr: 0, okF: 0, nF: 0 }); r.n++; if (x.cumpF && (x.entrega || x.cumpF === 'No')) { r.nF++; if (x.cumpF === 'Sí') r.okF++; } if (x.est === 'A tiempo') r.ok++; else if (x.est === 'Tarde') { r.tarde++; r.atr += x.atr; } else if (x.est === 'Crítico') r.crit++; else if (x.est === 'En riesgo') r.riesgo++; else if (x.est === 'En ruta') r.ruta++; }); return Object.values(o).map(r => Object.assign(r, { p: proPct(r.ok, r.ok + r.tarde), pF: proPct(r.okF, r.nF), atrP: r.tarde ? Math.round(10 * r.atr / r.tarde) / 10 : '' })); };
+  const agr = (L, kf) => { const o = {}; L.filter(x => !NOEV[x.est]).forEach(x => { const k = kf(x); const r = o[k] || (o[k] = { k, n: 0, ok: 0, tarde: 0, crit: 0, riesgo: 0, ruta: 0, atr: 0, okF: 0, nF: 0 }); r.n++; if (x.cumpF && (x.entrega || x.cumpF === 'No')) { r.nF++; if (x.cumpF === 'Sí') r.okF++; } if (x.est === 'A tiempo') r.ok++; else if (x.est === 'Tarde') { r.tarde++; r.atr += x.atr; } else if (x.est === 'Crítico') r.crit++; else if (x.est === 'En riesgo') r.riesgo++; else if (x.est === 'En ruta') r.ruta++; }); return Object.values(o).map(r => Object.assign(r, { p: proPct(r.ok, r.ok + r.tarde), pF: proPct(r.okF, r.nF), atrP: r.tarde ? Math.round(10 * r.atr / r.tarde) / 10 : '' })); };
   const cols = (t, tp) => [
     { k: 'k', t: t, v: r => r.k, al: true, h: r => '<a href="#" style="font-weight:700;color:#1d4ed8;text-decoration:none" title="Ver el detalle: críticos, en riesgo y en ruta" onclick="proSel(\'' + tp + '\',\'' + encodeURIComponent(r.k) + '\');return false">▸ ' + esc(r.k) + '</a>' },
     { k: 'n', t: 'Guías', v: r => r.n, num: true, sum: true },
@@ -925,7 +940,7 @@ function proMontar() {
   ];
   xgInit('prz', cols('Zona (departamento)', 'z'), { rows: agr(M, x => x.zona || '(sin ciudad)').sort((a, b) => b.crit - a.crit || (a.p === '' ? 1 : b.p === '' ? -1 : a.p - b.p)), nombre: 'Promesa_por_zona' });
   xgInit('prd', cols('Ciudad', 'c'), { rows: agr(M, x => x.ciudadN ? x.ciudadN + ' (' + x.zona + ')' : '(sin ciudad)'), nombre: 'Promesa_por_ciudad' });
-  const pill = e => e === 'Bodega' ? '<span class="pill" style="background:#e2e8f0;color:#475569">Bodega (no se evalúa)</span>' : '<span class="pill ' + (e === 'A tiempo' ? 'p-ok' : e === 'Crítico' || e === 'Tarde' ? 'p-rd' : e === 'En riesgo' ? 'p-or' : 'p-bl') + '">' + e + '</span>';
+  const pill = e => NOEV[e] ? '<span class="pill" style="background:#e2e8f0;color:#475569">' + e + ' (no se evalúa)</span>' : '<span class="pill ' + (e === 'A tiempo' ? 'p-ok' : e === 'Crítico' || e === 'Tarde' ? 'p-rd' : e === 'En riesgo' ? 'p-or' : 'p-bl') + '">' + e + '</span>';
   const gc = [
     { k: 'guia', t: 'Guía', v: r => r.guia }, { k: 'factura', t: 'Factura', v: r => r.factura },
     { k: 'destinatario', t: 'Cliente', v: r => r.destinatario, wrap: true }, { k: 'ciudadN', t: 'Ciudad', v: r => r.ciudadN }, { k: 'zona', t: 'Zona', v: r => r.zona },
@@ -934,14 +949,14 @@ function proMontar() {
     { k: 'est', t: 'Estado', v: r => r.est, h: r => pill(r.est) }, { k: 'estado', t: 'Estado transportadora', v: r => r.estado }, { k: 'detalle', t: 'Novedad', v: r => r.detalle, wrap: true },
     { k: 'fsiesa', t: 'Factura en Siesa (fecha)', v: r => r.fsiesa || '', date: true, al: true }, { k: 'vsiesa', t: 'Valor factura Siesa', v: r => r.vsiesa == null ? '' : r.vsiesa, num: true },
     { k: 'esp', t: 'Factura → salida (días háb.)', v: r => r.esp, num: true }, { k: 'limF', t: 'Debía llegar (desde factura)', v: r => r.limF, date: true, al: true }, { k: 'cumpF', t: 'Cumple desde factura', v: r => r.cumpF },
-    { k: 'recogio', t: 'Recogió (bodega)', v: r => r.recogio }, { k: 'transportadora', t: 'Transportadora', v: r => r.transportadora },
+    { k: 'vent', t: 'Ventana Homecenter (mín → máx)', v: r => r.vent }, { k: 'estimada', t: 'Entrega estimada por Envía', v: r => r.estimada || '', date: true, al: true }, { k: 'recogio', t: 'Recogió (bodega)', v: r => r.recogio }, { k: 'transportadora', t: 'Transportadora', v: r => r.transportadora },
     { k: 'ed', t: '', v: r => '', h: r => '<a href="#" title="Corregir esta guía" style="text-decoration:none" onclick="proEditar(\'' + esc(r.guia) + '\');return false">✏️</a>' }
   ];
   xgInit('prc', gc, { rows: T.filter(x => x.est === 'Crítico' || x.est === 'En riesgo').sort((a, b) => b.atr - a.atr), nombre: 'Promesa_criticos' });
   xgInit('prg', gc, { rows: M, nombre: 'Promesa_guias' });
   { const MN = M.filter(x => x.disc); if (MN.length) xgInit('prs', [{ k: 'disc', t: 'Qué revisar', v: r => r.disc }].concat(gc.slice(0, 9)), { rows: MN, nombre: 'Promesa_revisar_Siesa' }); }
   const tpA = PR.vista === 'zona' ? 'z' : PR.vista === 'ciudad' ? 'c' : '', act = tpA ? (PR.abiertas || []).find(z => z.t === tpA && z.id === (PR.sub || {})[tpA]) : null;
-  if (act) { const pr = { 'Crítico': 0, 'En riesgo': 1, 'En ruta': 2, 'Tarde': 3, 'A tiempo': 4, 'Bodega': 5 }; xgInit('prx' + act.id, gc, { rows: proSelFiltro(act, M).sort((a, b) => (pr[a.est] == null ? 9 : pr[a.est]) - (pr[b.est] == null ? 9 : pr[b.est]) || b.atr - a.atr), nombre: 'Promesa_' + act.k.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 30) }); }
+  if (act) { const pr = { 'Crítico': 0, 'En riesgo': 1, 'En ruta': 2, 'Tarde': 3, 'A tiempo': 4, 'Bodega': 5, 'Devolución': 6 }; xgInit('prx' + act.id, gc, { rows: proSelFiltro(act, M).sort((a, b) => (pr[a.est] == null ? 9 : pr[a.est]) - (pr[b.est] == null ? 9 : pr[b.est]) || b.atr - a.atr), nombre: 'Promesa_' + act.k.replace(/[^A-Za-z0-9]+/g, '_').slice(0, 30) }); }
   if (d.admin) {
     const ciu = {}; T.forEach(x => { if (x.ciudadN) { const k = x.ciudadN; ciu[k] = ciu[k] || { k, zona: x.zona, n: 0 }; ciu[k].n++; } });
     const mp = new Map(d.promesa.map(x => [x.clave, x.dias]));
