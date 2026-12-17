@@ -1119,6 +1119,7 @@ function proDashHtml(M, agr) {
   /* 6-7. quién tiene más críticos y en riesgo */
   const top = (L, tipo) => hbar(L.filter(r => r.crit + r.riesgo > 0).sort((a, b) => (b.crit + b.riesgo) - (a.crit + a.riesgo) || b.crit - a.crit).slice(0, 10).map(r => ({ k: r.k, v: r.crit + r.riesgo, txt: fm(r.crit + r.riesgo), tip: r.k + '\n' + fm(r.crit) + ' críticas · ' + fm(r.riesgo) + ' en riesgo\n' + fm(r.n) + ' guías del periodo' })), CL['Crítico'], tipo);
   const CI = agr(M, x => x.ciudadN ? x.ciudadN + ' (' + x.zona + ')' : '(sin ciudad)'), CU = agr(M, x => x.clienteN);
+  window._prM = M;
   /* 0. lo que va bien: entregado, a tiempo y quién cumple mejor */
   const nOk = cn['A tiempo'], nTa = cn['Tarde'], nEnt = nOk + nTa, GV = CL['A tiempo'];
   const mej = (L, mn) => L.filter(r => r.p !== '' && r.ok + r.tarde >= mn).sort((a, b) => b.p - a.p || (b.ok + b.tarde) - (a.ok + a.tarde)).slice(0, 8).map(r => ({ k: r.k, v: r.p, txt: r.p + '%', tip: r.k + '\n' + r.p + '% a tiempo (' + fm(r.ok) + ' de ' + fm(r.ok + r.tarde) + ' entregadas)' }));
@@ -1131,7 +1132,8 @@ function proDashHtml(M, agr) {
     + '<div class="dbg" style="margin-bottom:14px">'
     + card('✅ Zonas que mejor cumplen', 'Mayor % a tiempo entre las ya entregadas (mínimo 5 entregadas).', hbar(mej(Z, 5), GV, 'z', 100))
     + card('✅ Clientes que mejor cumplen', 'Mayor % a tiempo entre las ya entregadas (mínimo 5 entregadas).', hbar(mej(CU, 5), GV, 'cl', 100)) + '</div>';
-  return css + bien + card('Estado de las guías del periodo', fm(nT) + ' guías evaluables (sin bodega, devoluciones ni muestras). Pasa el cursor para ver el detalle.', barra)
+  const bcor = '<div style="display:flex;justify-content:flex-end;margin-bottom:10px"><button class="btn" onclick="proCorreo()" title="Arma el correo del cierre para Envía: copiar, descargar y Excel">✉️ Correo a Envía (cierre)</button></div>';
+  return css + bcor + bien + card('Estado de las guías del periodo', fm(nT) + ' guías evaluables (sin bodega, devoluciones ni muestras). Pasa el cursor para ver el detalle.', barra)
     + '<div class="dbg">'
     + card('Cumplimiento por zona', 'De menor a mayor % a tiempo. Toca una zona para abrir sus guías.', cump(Z, 'z'))
     + card('Cumplimiento por canal', 'De menor a mayor % a tiempo. Toca un canal para abrir sus guías.', cump(CN, 'n'))
@@ -1144,6 +1146,76 @@ function proDashHtml(M, agr) {
 const PRO_KK = { 'A tiempo': 'ok', 'Tarde': 'tarde', 'En ruta': 'ruta', 'En riesgo': 'ries', 'Crítico': 'crit' };
 const PRO_BK = [['1 día', 1, 1], ['2 días', 2, 2], ['3 días', 3, 3], ['4-5 días', 4, 5], ['6-10 días', 6, 10], ['11 días o más', 11, 999]];
 const proLunes = f => { const d = new Date(f + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return d.toISOString().slice(0, 10); };
+/* ===== Correo a Envía con el cierre: vista previa, copiar, descargar y Excel ===== */
+const PRO_FIRMA = { nombre: 'Valentina', cargo: 'ILUMAX', correo: 'auxiliarsiu@ilumax.com.co' };
+function proCorreoDatos() {
+  const M = window._prM || [], ev = M.filter(x => !NOEV[x.est]), c = e => ev.filter(x => x.est === e).length;
+  const ok = c('A tiempo'), ta = c('Tarde'), ven = c('Crítico'), pl = c('En ruta') + c('En riesgo'), ent = ok + ta;
+  const fs = ev.map(x => x.salida).filter(Boolean).sort(), f1 = fs[0] || '', f2 = fs[fs.length - 1] || '', hoy = (PR.d && PR.d.hoy) || new Date().toISOString().slice(0, 10);
+  const fd = f => f ? f.slice(8, 10) + '/' + f.slice(5, 7) + '/' + f.slice(0, 4) : '';
+  const mesN = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const mes = f1 && f1.slice(0, 7) === f2.slice(0, 7) ? mesN[Number(f1.slice(5, 7)) - 1] + ' ' + f1.slice(0, 4) : (fd(f1) + ' al ' + fd(f2));
+  const ci = {}; ev.forEach(x => { const o = ci[x.ciudadN || '(sin ciudad)'] || (ci[x.ciudadN || '(sin ciudad)'] = { ok: 0, ta: 0, ve: 0 }); if (x.est === 'A tiempo') o.ok++; else if (x.est === 'Tarde') o.ta++; else if (x.est === 'Crítico') o.ve++; });
+  const ciudades = Object.entries(ci).map(([k, o]) => ({ k, ...o, ent: o.ok + o.ta, p: o.ok + o.ta ? o.ok / (o.ok + o.ta) : null })).filter(r => r.ent >= 10).sort((a, b) => a.p - b.p || b.ent - a.ent);
+  const bk = PRO_BK.map(([l, a, b]) => ({ l, ta: ev.filter(x => x.est === 'Tarde' && x.atr >= a && x.atr <= b).length, ve: ev.filter(x => x.est === 'Crítico' && x.atr >= a && x.atr <= b).length }));
+  return { M, ev, ok, ta, ven, pl, ent, f1, f2, hoy, fd, mes, ciudades, bk, fuera: M.length - ev.length };
+}
+function proCorreoHtml(D) {
+  const pc = (a, b) => b ? (100 * a / b).toFixed(1).replace('.', ',') + ' %' : '—', nE = D.ev.length;
+  const tile = (t, v, s, col, bg) => '<td width="25%" style="padding:4px"><table width="100%" cellpadding="0" cellspacing="0" style="background:' + bg + ';border-radius:8px"><tr><td style="padding:10px 12px;font-family:Arial"><div style="font-size:11px;color:#475569;text-transform:uppercase;font-weight:bold">' + t + '</div><div style="font-size:26px;font-weight:bold;color:' + col + '">' + v + '</div><div style="font-size:11px;color:#64748b">' + s + '</div></td></tr></table></td>';
+  const th = a => 'style="background:#1F3864;color:#fff;padding:6px 8px;font-size:12px;text-align:' + a + ';font-family:Arial"', td = a => 'style="padding:6px 8px;font-size:12px;border-bottom:1px solid #e2e8f0;font-family:Arial;text-align:' + a + '"';
+  const rowsB = D.bk.map(b => '<tr><td ' + td('left') + '>' + b.l + '</td><td ' + td('right') + '>' + fm(b.ta) + '</td><td ' + td('right') + '>' + fm(b.ve) + '</td></tr>').join('');
+  const rowsC = D.ciudades.slice(0, 8).map(r => '<tr><td ' + td('left') + '>' + esc(r.k) + '</td><td ' + td('right') + '>' + fm(r.ent) + '</td><td ' + td('right') + '>' + fm(r.ta) + '</td><td ' + td('right') + '>' + fm(r.ve) + '</td><td ' + td('right') + '><b>' + pc(r.ok, r.ent) + '</b></td></tr>').join('');
+  return '<div style="max-width:680px;margin:0 auto;background:#fff;font-family:Arial,sans-serif;color:#0f172a">'
+    + '<div style="background:#1F3864;color:#fff;padding:18px 22px"><div style="font-size:11px;letter-spacing:1px;text-transform:uppercase;opacity:.8">ILUMAX · Logística</div><div style="font-size:20px;font-weight:bold;margin-top:2px">Cierre de ' + esc(D.mes) + ' · Promesa de entrega Envía</div><div style="font-size:12px;opacity:.85;margin-top:3px">Guías despachadas del ' + D.fd(D.f1) + ' al ' + D.fd(D.f2) + ' · corte ' + D.fd(D.hoy) + '</div></div>'
+    + '<div style="padding:18px 22px;font-size:14px;line-height:1.55"><p style="margin:0 0 12px">Buenas tardes, equipo Envía:</p>'
+    + '<p style="margin:0 0 12px">Esperamos se encuentren muy bien. Compartimos el cierre de nuestro seguimiento a la promesa de entrega de las guías despachadas con ustedes. Tomamos como promesa la fecha estimada de entrega que Envía informa en cada guía (salvo los clientes con promesa propia pactada) y contamos el atraso en días hábiles (lunes a sábado, sin festivos).</p>'
+    + '<table width="100%" cellpadding="0" cellspacing="0"><tr>' + tile('Despachadas', fm(D.M.length), fm(nE) + ' evaluables', '#1F3864', '#eff6ff') + tile('A tiempo', fm(D.ok), pc(D.ok, nE) + ' de las evaluables', '#15803d', '#f0fdf4') + tile('Entregadas tarde', fm(D.ta), pc(D.ta, nE) + ' de las evaluables', '#b45309', '#fffbeb') + tile('Pendientes vencidas', fm(D.ven), pc(D.ven, nE) + ' de las evaluables', '#dc2626', '#fef2f2') + '</tr></table>'
+    + '<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:6px"><tr><td style="padding:4px"><div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px 14px;font-size:13px"><b>Cumplimiento de la promesa sobre las guías entregadas: <span style="color:' + (D.ent && D.ok / D.ent >= 0.9 ? '#15803d' : '#dc2626') + ';font-size:18px">' + pc(D.ok, D.ent) + '</span></b><br><span style="color:#64748b;font-size:12px">' + fm(D.ok) + ' a tiempo de ' + fm(D.ent) + ' entregadas · ' + fm(D.pl) + ' guías siguen en tránsito dentro de su plazo · ' + fm(D.fuera) + ' fuera de medición (bodega, devoluciones y otros)</span></div></td></tr></table>'
+    + '<div style="font-size:14px;font-weight:bold;margin:16px 0 6px;color:#1F3864">Guías en incumplimiento por días hábiles de atraso</div><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr><th ' + th('left') + '>Atraso</th><th ' + th('right') + '>Entregadas tarde</th><th ' + th('right') + '>Pendientes vencidas</th></tr>' + rowsB + '</table>'
+    + (rowsC ? '<div style="font-size:14px;font-weight:bold;margin:16px 0 6px;color:#1F3864">Ciudades con menor cumplimiento (mínimo 10 entregadas)</div><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr><th ' + th('left') + '>Ciudad</th><th ' + th('right') + '>Entregadas</th><th ' + th('right') + '>Tarde</th><th ' + th('right') + '>Pend. vencidas</th><th ' + th('right') + '>Cumplimiento</th></tr>' + rowsC + '</table>' : '')
+    + '<p style="margin:16px 0 8px"><b>Les solicitamos:</b></p><ol style="margin:0 0 12px;padding-left:20px"><li>Priorizar la entrega de las ' + fm(D.ven) + ' guías pendientes con fecha estimada vencida, empezando por las de mayor atraso.</li><li>Revisar las causas del incumplimiento, en especial en las ciudades con menor cumplimiento, y compartirnos un plan de acción con fechas.</li><li>Agendar una reunión de seguimiento esta semana o la próxima, para acordar cómo mejorar el servicio en lo que resta de la temporada y desde enero.</li></ol>'
+    + '<p style="margin:0 0 12px">Adjuntamos el Excel con el resumen, el cumplimiento por ciudad y el detalle guía por guía para su validación. Si encuentran alguna diferencia con su información, con gusto la revisamos.</p><p style="margin:0 0 14px">Quedamos atentos.</p>'
+    + '<p style="margin:0">Cordialmente,<br><br><b>' + esc(PRO_FIRMA.nombre) + '</b><br>' + esc(PRO_FIRMA.cargo) + '<br>' + esc(PRO_FIRMA.correo) + '</p></div></div>';
+}
+function proAviso(t) { const d = document.createElement('div'); d.textContent = t; d.style.cssText = 'position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:#0f172a;color:#fff;padding:9px 16px;border-radius:8px;font-size:13px;z-index:99999'; document.body.appendChild(d); setTimeout(() => d.remove(), 2600); }
+function proCorreo() {
+  const D = proCorreoDatos(); if (!D.ev.length) { alert('No hay guías evaluables en este periodo.'); return; }
+  let ov = $('prcor'); if (ov) ov.remove();
+  ov = document.createElement('div'); ov.id = 'prcor'; ov.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:9990;display:flex;align-items:flex-start;justify-content:center;padding:18px;overflow:auto';
+  const asunto = 'ILUMAX – Cierre de ' + D.mes + ': cumplimiento de la fecha estimada de entrega';
+  ov.innerHTML = '<div style="background:#f1f5f9;border-radius:12px;max-width:760px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.35)"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 14px;background:#fff;border-radius:12px 12px 0 0;border-bottom:1px solid #e2e8f0;position:sticky;top:0">'
+    + '<b style="font-size:14px;margin-right:auto">✉️ Correo a Envía · cierre de ' + esc(D.mes) + '</b>'
+    + '<button class="btn" onclick="proCorreoCopiar()">📋 Copiar correo</button><button class="btn g" onclick="proCorreoAsunto()">Copiar asunto</button><button class="btn g" onclick="proCorreoDescargar()">⬇ Descargar correo (.html)</button><button class="btn g" onclick="proCorreoExcel()">⬇ Excel del cierre</button><button class="btn g" onclick="$(\'prcor\').remove()">✖ Cerrar</button></div>'
+    + '<div style="padding:8px 14px;font-size:12px;color:#475569"><b>Asunto:</b> <span id="prcor_as">' + esc(asunto) + '</span><br>Copia el correo, pégalo en Outlook, adjunta el Excel y envíalo. Usa el periodo y los filtros que tengas en la pantalla.</div>'
+    + '<div id="prcor_cu" style="padding:0 14px 14px">' + proCorreoHtml(D) + '</div></div>';
+  document.body.appendChild(ov);
+}
+async function proCorreoCopiar() {
+  const el = $('prcor_cu'), html = el.innerHTML, txt = el.innerText;
+  try { await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([txt], { type: 'text/plain' }) })]); proAviso('Correo copiado: pégalo en Outlook (Ctrl+V)'); return; } catch (e) { }
+  try { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand('copy'); s.removeAllRanges(); proAviso('Correo copiado: pégalo en Outlook (Ctrl+V)'); } catch (e) { alert('No se pudo copiar. Usa «Descargar correo» y ábrelo para copiarlo.'); }
+}
+function proCorreoAsunto() { const t = $('prcor_as').textContent; try { navigator.clipboard.writeText(t); proAviso('Asunto copiado'); } catch (e) { } }
+function proCorreoDescargar() {
+  const D = proCorreoDatos(), h = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Cierre ' + esc(D.mes) + ' - Promesa de entrega Envía</title></head><body style="margin:0;background:#f1f5f9">' + $('prcor_cu').innerHTML + '</body></html>';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([h], { type: 'text/html' })); a.download = 'Correo_Envia_Cierre_' + D.mes.replace(/[^A-Za-z0-9]+/g, '_') + '.html'; document.body.appendChild(a); a.click(); a.remove();
+}
+function proCorreoExcel() {
+  const D = proCorreoDatos(), nE = D.ev.length, wb = XLSX.utils.book_new();
+  const res = [['Cierre de ' + D.mes + ' · Promesa de entrega Envía'], ['Guías despachadas del ' + D.fd(D.f1) + ' al ' + D.fd(D.f2) + ' · corte ' + D.fd(D.hoy)], [], ['Indicador', 'Guías', '% sobre evaluables'],
+    ['Guías despachadas', D.M.length, ''], ['Fuera de medición', D.fuera, ''], ['Guías evaluables', nE, ''], ['Entregadas a tiempo', D.ok, nE ? D.ok / nE : 0], ['Entregadas tarde', D.ta, nE ? D.ta / nE : 0], ['Pendientes con fecha vencida', D.ven, nE ? D.ven / nE : 0], ['Pendientes dentro del plazo', D.pl, nE ? D.pl / nE : 0], [],
+    ['Cumplimiento (a tiempo ÷ entregadas)', D.ent ? D.ok / D.ent : 0], [], ['Atraso (días hábiles)', 'Entregadas tarde', 'Pendientes vencidas']].concat(D.bk.map(b => [b.l, b.ta, b.ve]));
+  const w1 = XLSX.utils.aoa_to_sheet(res); w1['!cols'] = [{ wch: 44 }, { wch: 18 }, { wch: 20 }];
+  [7, 8, 9, 10].forEach(r => { const c = w1['C' + r]; if (c) c.z = '0.0%'; }); if (w1['B13']) w1['B13'].z = '0.0%';
+  XLSX.utils.book_append_sheet(wb, w1, 'Resumen');
+  const ciu = {}; D.ev.forEach(x => { const k = x.ciudadN || '(sin ciudad)', o = ciu[k] || (ciu[k] = { ok: 0, ta: 0, ve: 0, pl: 0, mx: 0 }); if (x.est === 'A tiempo') o.ok++; else if (x.est === 'Tarde') o.ta++; else if (x.est === 'Crítico') o.ve++; else o.pl++; o.mx = Math.max(o.mx, x.atr || 0); });
+  const w2 = XLSX.utils.json_to_sheet(Object.entries(ciu).map(([k, o]) => ({ Ciudad: k, Evaluables: o.ok + o.ta + o.ve + o.pl, 'A tiempo': o.ok, Tarde: o.ta, 'Pendientes vencidas': o.ve, 'Pendientes en plazo': o.pl, '% cumplimiento (entregadas)': o.ok + o.ta ? o.ok / (o.ok + o.ta) : '', 'Atraso máx. (días háb.)': o.mx })).sort((a, b) => (a['% cumplimiento (entregadas)'] === '' ? 2 : a['% cumplimiento (entregadas)']) - (b['% cumplimiento (entregadas)'] === '' ? 2 : b['% cumplimiento (entregadas)'])));
+  w2['!cols'] = [{ wch: 28 }, { wch: 11 }, { wch: 10 }, { wch: 9 }, { wch: 18 }, { wch: 18 }, { wch: 24 }, { wch: 20 }]; XLSX.utils.book_append_sheet(wb, w2, 'Por ciudad');
+  const w3 = XLSX.utils.json_to_sheet(D.M.slice().sort((a, b) => (b.atr || 0) - (a.atr || 0)).map(x => ({ Guía: x.guia, Factura: x.factura, Ciudad: x.ciudadN || '', Destinatario: x.destinatario || '', 'Fecha salida': x.salida || '', 'Fecha límite': x.lim || '', 'Fecha entrega': x.entrega || '', 'Estado Envía': x.estado || '', Clasificación: NOEV[x.est] ? 'Fuera de medición' : x.est === 'A tiempo' ? 'Entregada a tiempo' : x.est === 'Tarde' ? 'Entregada tarde' : x.est === 'Crítico' ? 'Pendiente vencida' : 'Pendiente en plazo', 'Días hábiles de atraso': x.atr || 0, Detalle: x.detalle || '' })));
+  w3['!cols'] = [{ wch: 14 }, { wch: 11 }, { wch: 22 }, { wch: 36 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 24 }, { wch: 20 }, { wch: 12 }, { wch: 50 }] ; XLSX.utils.book_append_sheet(wb, w3, 'Detalle');
+  XLSX.writeFile(wb, 'Cierre_Promesa_Envia_' + D.mes.replace(/[^A-Za-z0-9]+/g, '_') + '.xlsx');
+}
 function proDashKpi(k, kk) { PR.kk = kk; PR.kf = k; PR.from = 'dash'; PR.vista = 'det'; pintar(); }
 /* resumen que va bajo la explicación de cada detalle: cuántas guías son, dónde se concentran y cuánto atraso llevan */
 function proResumen(rows, nPer) {
