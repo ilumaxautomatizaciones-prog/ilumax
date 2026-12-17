@@ -751,7 +751,8 @@ function proCalc() {
   if (PR.cal) return PR.cal; const d = PR.d, hoy = d.hoy;
   /* La zona sale de la ciudad: se aprende de las guías que ya la traen (matriz de Vale) y se aplica a las que vienen sin zona (p. ej. la descarga de Envía) */
   const cz = {}; d.filas.forEach(f => { const z = proUp(f.zona); if (z) { const k = proCiu(f.ciudad); if (k) { cz[k] = cz[k] || {}; cz[k][z] = (cz[k][z] || 0) + 1; } } });
-  const zc = {}; Object.keys(cz).forEach(k => { zc[k] = Object.keys(cz[k]).sort((a, b) => cz[k][b] - cz[k][a])[0]; });
+  const zc = {}; (d.zonas || []).forEach(x => { const k = proCiu(x.ciudad); if (k) zc[k] = proUp(x.zona); }); Object.keys(cz).forEach(k => { zc[k] = Object.keys(cz[k]).sort((a, b) => cz[k][b] - cz[k][a])[0]; });
+  PR.zonasList = [...new Set(Object.values(zc).concat(['CENTRO DEL PAIS', 'COSTA ATLANTICA', 'SUR OCCIDENTE', 'EJE CAFETERO', 'ORIENTE', 'SANTANDERES']))].filter(Boolean).sort();
   PR.cal = d.filas.map(f => {
     const bod = f.bodega === true || (f.bodega == null && proBodegaAuto(f)), vh = /SODIMAC|HOMECENTER/.test(proUp(f.destinatario)) ? proVentana(f.salida, f.texto) : null,
       dev = /^ILUMAX/.test(proUp(f.destinatario)) || /^DEV\b/.test(proUp(f.texto)); /* guía de devolución (va hacia ILUMAX): no es una entrega al cliente */
@@ -876,6 +877,11 @@ async function proDiasCiudad(el) {
   if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; }
   const P = PR.d.promesa.filter(x => x.clave !== el.dataset.k.toUpperCase()); if (v !== '') P.push({ clave: el.dataset.k.toUpperCase(), dias: Number(v) }); PR.d.promesa = P; PR.cal = null; proPintarTodo();
 }
+async function proZonaSet(el) {
+  const c = decodeURIComponent(el.dataset.c), v = el.value; if (!v) return;
+  const j = await api5({ accion: 'zona', ciudad: c, zona: v }); if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; }
+  PR.d.zonas = (PR.d.zonas || []).filter(x => proCiu(x.ciudad) !== proCiu(c)).concat([{ ciudad: c, zona: v }]); PR.cal = null; pintar();
+}
 async function proCliAdd() {
   const t = proUp($('pcli_t').value.trim()), v = $('pcli_d').value.trim(), tp = $('pcli_k').value; if (!t || v === '' || isNaN(Number(v))) { alert('Escribe el nombre (o parte del nombre) y los días'); return; }
   const k = tp + ':' + t, j = await api5({ accion: 'promesa', claves: [{ clave: k, dias: Number(v) }] }); if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; }
@@ -946,8 +952,11 @@ function proPintar() {
     const Z = proSelFiltro(act, M), n = e => Z.filter(r => r.est === e).length;
     return bar + '<div class="card fl"><div class="cb"><div style="font-weight:700;margin-bottom:6px">' + esc(act.k) + ' <span style="font-size:12px;font-weight:400;color:#64748b">· ' + fm(Z.length) + ' guías del periodo</span></div><div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px"><span>🔴 Críticos: <b>' + fm(n('Crítico')) + '</b></span><span>🟠 En riesgo: <b>' + fm(n('En riesgo')) + '</b></span><span>🔵 En ruta: <b>' + fm(n('En ruta')) + '</b></span><span>🟢 A tiempo: <b>' + fm(n('A tiempo')) + '</b></span><span>🔴 Tarde: <b>' + fm(n('Tarde')) + '</b></span><span style="color:#64748b">Bodega / devolución (no se evalúan): ' + fm(n('Bodega') + n('Devolución') + n(OTRO)) + '</span></div></div>' + xgBar('prx' + act.id) + '<div class="tw" id="xg_prx' + act.id + '"></div></div>';
   };
+  const sz = {}; T.filter(x => !x.zona && x.ciudadN).forEach(x => { sz[x.ciudadN] = (sz[x.ciudadN] || 0) + 1; });
+  const szL = Object.keys(sz).sort((a, b) => sz[b] - sz[a]);
+  const sinZ = szL.length ? '<div class="card"><h2>📍 Ciudades sin zona (' + szL.length + ')</h2><div class="cb"><div class="hint" style="margin:0 0 8px">Escoge la zona de cada ciudad: se guarda y vale para todas las guías de esa ciudad, hoy y en las próximas cargas.</div><table><thead><tr><th>Ciudad</th><th>Guías</th><th>Zona</th></tr></thead><tbody>' + szL.slice(0, 40).map(c => '<tr><td>' + esc(c) + '</td><td style="text-align:right">' + sz[c] + '</td><td><select class="sel" data-c="' + encodeURIComponent(c) + '" onchange="proZonaSet(this)"><option value="">— escoger —</option>' + (PR.zonasList || []).map(z => '<option>' + esc(z) + '</option>').join('') + '</select></td></tr>').join('') + '</tbody></table>' + (szL.length > 40 ? '<div class="hint">Se muestran las 40 con más guías.</div>' : '') + '</div></div>' : '';
   const cuerpo = PR.vista === 'cargar' ? carga + form
-    : PR.vista === 'zona' ? sub('z', '🗺️ Todas las zonas', card('Cumplimiento por zona', 'prz', 'Haz clic en el nombre de una zona para abrir su carpeta con las guías.', true))
+    : PR.vista === 'zona' ? sinZ + sub('z', '🗺️ Todas las zonas', card('Cumplimiento por zona', 'prz', 'Haz clic en el nombre de una zona para abrir su carpeta con las guías.', true))
     : PR.vista === 'crit' ? card('🚨 Críticos y en riesgo', 'prc')
     : PR.vista === 'ciudad' ? sub('c', '🏙️ Todas las ciudades', card('Cumplimiento por ciudad', 'prd', 'Haz clic en una ciudad para abrir su carpeta con las guías.', true))
     : PR.vista === 'guias' ? card('Todas las guías', 'prg', 'Toca ✏️ para corregir una guía; el formulario está en «Cargar y registrar».')
