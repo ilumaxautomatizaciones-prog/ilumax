@@ -710,11 +710,13 @@ const proUp = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUp
 const proCiu = c => proUp(String(c || '').split('-')[0]).replace(/[.,]/g, ' ').replace(/\bD\s*C\b/g, '').replace(/\s+/g, ' ').trim();
 function proZona(c, zn) { const t = proUp(c), i = t.indexOf('-'), zo = proUp(zn); return { ciudad: proCiu(c), zona: zo || (i > 0 ? t.slice(i + 1).trim() : '') }; }
 /* Clientes o canales con promesa propia (p. ej. Homecenter, hard discount, citas: 7 días). Claves guardadas: «CLI:texto» (el cliente contiene el texto) y «CAN:texto» (el canal contiene el texto) */
-function proDiasCli(f) {
-  const t = proUp(f.destinatario), cn = proUp(f.canal);
-  for (const x of PR.d.promesa) { if (x.clave.startsWith('CLI:') && t.includes(x.clave.slice(4))) return x.dias; if (x.clave.startsWith('CAN:') && cn && cn.includes(x.clave.slice(4))) return x.dias; }
+const proRotulo = k => k.startsWith('CIT:') ? 'Cliente con cita' : k.startsWith('CLI:') ? 'Cliente' : 'Canal';
+function proRegla(f) {
+  const t = proUp((f.destinatario || '') + ' ' + (f.csiesa || '')), cn = proUp(f.canal);
+  for (const x of PR.d.promesa) { if ((x.clave.startsWith('CLI:') || x.clave.startsWith('CIT:')) && t.includes(x.clave.slice(4))) return x; if (x.clave.startsWith('CAN:') && cn && cn.includes(x.clave.slice(4))) return x; }
   return null;
 }
+function proDiasCli(f) { const r = proRegla(f); return r ? r.dias : null; }
 function proDias(c, zn) {
   const d = PR.d, m = new Map(d.promesa.map(x => [x.clave, x.dias])), t = proUp(c), z = proZona(c, zn);
   if (m.has(t)) return m.get(t); if (m.has(z.ciudad)) return m.get(z.ciudad); if (m.has('ZONA:' + z.zona)) return m.get('ZONA:' + z.zona); return d.dias_defecto;
@@ -756,7 +758,7 @@ function proCalc() {
   PR.cal = d.filas.map(f => {
     const bod = f.bodega === true || (f.bodega == null && proBodegaAuto(f)), vh = /SODIMAC|HOMECENTER/.test(proUp(f.destinatario)) ? proVentana(f.salida, f.texto) : null,
       dev = /^ILUMAX/.test(proUp(f.destinatario)) || /^DEV\b/.test(proUp(f.texto)); /* guía de devolución (va hacia ILUMAX): no es una entrega al cliente */
-    const z = proZona(f.ciudad, f.zona); if (!z.zona) z.zona = zc[z.ciudad] || ''; const dc = proDiasCli(f), dias = dc != null ? dc : f.promesa != null && f.promesa >= 0 && f.promesa <= 60 ? f.promesa : proDias(f.ciudad, f.zona); let est, atr = 0, lim = '';
+    const z = proZona(f.ciudad, f.zona); if (!z.zona) z.zona = zc[z.ciudad] || ''; const rg = proRegla(f), dc = rg ? rg.dias : null, dias = dc != null ? dc : f.promesa != null && f.promesa >= 0 && f.promesa <= 60 ? f.promesa : proDias(f.ciudad, f.zona); let est, atr = 0, lim = '';
     const otro = proOtroDoc(f.factura);
     if (dev) est = 'Devolución';
     else if (otro) est = OTRO;
@@ -775,7 +777,7 @@ function proCalc() {
       if (f.fsiesa && !vh) { limF = proSuma(f.fsiesa, dias); if (f.entregado && f.entrega) cumpF = f.entrega <= limF ? 'Sí' : 'No'; else if (hoy > limF) cumpF = 'No'; if (f.salida) esp = proDif(f.fsiesa, f.salida); }
       disc = !f.factura ? 'Sin número de factura' : !f.fsiesa ? 'La factura no está en Siesa' : (f.salida && f.salida < f.fsiesa) ? 'Salió antes de la fecha de factura' : '';
     }
-    return Object.assign({}, f, { semana: proSemana(f.salida), bod: bod || dev || otro, vent: vh ? vh.min.slice(5) + ' → ' + vh.max.slice(5) : '', ventMax: vh ? vh.max : '', ciudadN: z.ciudad, zona: z.zona, dias, lim, limF, cumpF, esp, disc, atr, est, mes: f.salida ? f.salida.slice(0, 7) : '' });
+    return Object.assign({}, f, { regla: rg ? proRotulo(rg.clave) + ': ' + rg.clave.slice(4) + ' (' + rg.dias + ' d)' : '', semana: proSemana(f.salida), bod: bod || dev || otro, vent: vh ? vh.min.slice(5) + ' → ' + vh.max.slice(5) : '', ventMax: vh ? vh.max : '', ciudadN: z.ciudad, zona: z.zona, dias, lim, limF, cumpF, esp, disc, atr, est, mes: f.salida ? f.salida.slice(0, 7) : '' });
   }); return PR.cal;
 }
 /* ---- carga de la sábana: detecta las columnas por el nombre del encabezado ---- */
@@ -884,8 +886,8 @@ async function proZonaSet(el) {
 }
 async function proCliAdd() {
   const t = proUp($('pcli_t').value.trim()), v = $('pcli_d').value.trim(), tp = $('pcli_k').value; if (!t || v === '' || isNaN(Number(v))) { alert('Escribe el nombre (o parte del nombre) y los días'); return; }
-  const k = tp + ':' + t, j = await api5({ accion: 'promesa', claves: [{ clave: k, dias: Number(v) }] }); if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; }
-  PR.d.promesa = PR.d.promesa.filter(x => x.clave !== k).concat([{ clave: k, dias: Number(v) }]); PR.cal = null; proPintarTodo();
+  const ks = t.split(/[;\n]/).map(z => z.trim()).filter(Boolean).map(z => tp + ':' + z), j = await api5({ accion: 'promesa', claves: ks.map(k => ({ clave: k, dias: Number(v) })) }); if (!j.ok) { alert(j.error || 'No se pudo guardar'); return; }
+  PR.d.promesa = PR.d.promesa.filter(x => !ks.includes(x.clave)).concat(ks.map(k => ({ clave: k, dias: Number(v) }))); PR.cal = null; proPintarTodo();
 }
 async function proCliDel(k) {
   k = decodeURIComponent(k); const j = await api5({ accion: 'promesa', claves: [{ clave: k, dias: null }] }); if (!j.ok) { alert(j.error || 'No se pudo quitar'); return; }
@@ -964,9 +966,9 @@ function proPintar() {
     : PR.vista === 'bod' ? '<div class="card"><h2>🏬 Entregas en bodega</h2><div class="cb"><div style="font-size:12px;color:#334155">Facturas de los últimos 30 días cuya <b>nota del pedido en Siesa</b> dice que el cliente recoge o retira (palabras «recoge», «retira», «bodega») y que no tienen guía de Envía cargada. Confirma con <b>✔ Recogió</b> cuando tengas la planilla firmada, o <b>✖ No es bodega</b> si es un envío normal (queda en el seguimiento de Envía).</div></div>' + xgBar('prb') + '<div class="tw" id="xg_prb"></div></div>'
     : PR.vista === 'siesa' ? sie
     : PR.vista === 'det' && KD ? '<div class="card"><h2>🔎 ' + KD.t + ' — ' + fm(KD.rows.length) + ' guías</h2><div class="cb"><div style="font-size:12px;color:#334155">' + KD.q + '</div></div>' + xgBar('prk') + '<div class="tw" id="xg_prk"></div><div class="hint">Periodo: ' + (PR.mes === 'todo' ? 'todos los meses' : 'guías que salieron en ' + PR.mes) + '. Cambia el mes arriba para ver otro periodo.</div></div>'
-    : (() => { const R = d.promesa.filter(x => /^(CLI|CAN):/.test(x.clave)).sort((a, b) => a.clave.localeCompare(b.clave));
-      const cli = '<div class="card"><h2>🏷️ Clientes y canales con promesa propia</h2><div class="cb"><div class="bar" style="margin-top:0;align-items:flex-end;flex-wrap:wrap;gap:10px"><label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">Aplica a<select class="sel" id="pcli_k"><option value="CLI">Cliente (el nombre contiene…)</option><option value="CAN">Canal (contiene…)</option></select></label><label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">Texto<input id="pcli_t" placeholder="Ej.: SODIMAC, JERONIMO MARTINS, FERROELECTRICA X" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;width:300px"></label><label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">Días hábiles<input id="pcli_d" type="number" min="0" max="60" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;width:90px"></label><button class="btn" onclick="proCliAdd()">Agregar</button></div>'
-        + (R.length ? '<table style="margin-top:10px"><thead><tr><th>Aplica a</th><th>Texto</th><th>Días hábiles</th><th></th></tr></thead><tbody>' + R.map(x => '<tr><td>' + (x.clave.startsWith('CLI') ? 'Cliente' : 'Canal') + '</td><td>' + esc(x.clave.slice(4)) + '</td><td style="text-align:right"><b>' + x.dias + '</b></td><td><a href="#" onclick="proCliDel(\'' + encodeURIComponent(x.clave) + '\');return false">✖ Quitar</a></td></tr>').join('') + '</tbody></table>' : '<div class="hint">Aún no hay reglas.</div>') + '</div><div class="hint">Estas reglas mandan sobre el tiempo de la ciudad y sobre el de la matriz. Para Homecenter, si la guía trae su ventana de entrega (MIN/MAX), la fecha límite sigue siendo la MAX; los 7 días aplican cuando no la trae.</div></div>';
+    : (() => { const R = d.promesa.filter(x => /^(CLI|CAN|CIT):/.test(x.clave)).sort((a, b) => a.clave.localeCompare(b.clave));
+      const cli = '<div class="card"><h2>🏷️ Clientes y canales con promesa propia</h2><div class="cb"><div class="bar" style="margin-top:0;align-items:flex-end;flex-wrap:wrap;gap:10px"><label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">Aplica a<select class="sel" id="pcli_k"><option value="CIT">Cliente con cita (el nombre contiene…)</option><option value="CLI">Cliente (el nombre contiene…)</option><option value="CAN">Canal (contiene…)</option></select></label><label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">Texto<input id="pcli_t" placeholder="Ej.: SODIMAC; JERONIMO MARTINS (varios separados por ;)" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;width:300px"></label><label style="display:flex;flex-direction:column;font-size:11px;color:#64748b;gap:2px">Días hábiles<input id="pcli_d" type="number" min="0" max="60" style="padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font-size:13px;width:90px"></label><button class="btn" onclick="proCliAdd()">Agregar</button></div>'
+        + (R.length ? '<table style="margin-top:10px"><thead><tr><th>Aplica a</th><th>Texto</th><th>Días hábiles</th><th></th></tr></thead><tbody>' + R.map(x => '<tr><td>' + proRotulo(x.clave) + '</td><td>' + esc(x.clave.slice(4)) + '</td><td style="text-align:right"><b>' + x.dias + '</b></td><td><a href="#" onclick="proCliDel(\'' + encodeURIComponent(x.clave) + '\');return false">✖ Quitar</a></td></tr>').join('') + '</tbody></table>' : '<div class="hint">Aún no hay reglas.</div>') + '</div><div class="hint">Estas reglas mandan sobre el tiempo de la ciudad y sobre el de la matriz. Para Homecenter, si la guía trae su ventana de entrega (MIN/MAX), la fecha límite sigue siendo la MAX; los 7 días aplican cuando no la trae.</div></div>';
       return cli + card('⏱ Tiempo de promesa por ciudad (días hábiles)', 'prp', 'Déjalo vacío para usar el tiempo por defecto. Los festivos no se descuentan.'); })();
   return sel + kpis + hojas + cuerpo;
 }
@@ -1034,7 +1036,7 @@ function proMontar() {
   const gc = [
     { k: 'guia', t: 'Guía', v: r => r.guia }, { k: 'factura', t: 'Factura', v: r => r.factura },
     { k: 'destinatario', t: 'Cliente', v: r => r.destinatario, wrap: true }, { k: 'ciudadN', t: 'Ciudad', v: r => r.ciudadN }, { k: 'zona', t: 'Zona', v: r => r.zona },
-    { k: 'salida', t: 'Salió', v: r => r.salida || '', date: true, al: true }, { k: 'dias', t: 'Promesa (días háb.)', v: r => r.dias, num: true }, { k: 'lim', t: 'Debía llegar', v: r => r.lim, date: true, al: true },
+    { k: 'salida', t: 'Salió', v: r => r.salida || '', date: true, al: true }, { k: 'dias', t: 'Promesa (días háb.)', v: r => r.dias, num: true }, { k: 'regla', t: 'Promesa propia (cliente/canal)', v: r => r.regla || '' }, { k: 'lim', t: 'Debía llegar', v: r => r.lim, date: true, al: true },
     { k: 'entrega', t: 'Entregó', v: r => r.entrega || '', date: true, al: true }, { k: 'atr', t: 'Días de atraso', v: r => r.atr, num: true },
     { k: 'est', t: 'Estado', v: r => r.est, h: r => pill(r.est) }, { k: 'estado', t: 'Estado transportadora', v: r => r.estado }, { k: 'detalle', t: 'Novedad', v: r => r.detalle, wrap: true },
     { k: 'fsiesa', t: 'Factura en Siesa (fecha)', v: r => r.fsiesa || '', date: true, al: true }, { k: 'vsiesa', t: 'Valor factura Siesa', v: r => r.vsiesa == null ? '' : r.vsiesa, num: true },
