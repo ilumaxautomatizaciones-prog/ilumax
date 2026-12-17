@@ -705,6 +705,9 @@ async function proCargar() {
 const proHab = f => { const d = new Date(f + 'T12:00:00Z').getUTCDay(); return d !== 0 && d !== 6; };
 function proSuma(f, n) { let d = new Date(f + 'T12:00:00Z'); while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (proHab(d.toISOString().slice(0, 10))) n--; } return d.toISOString().slice(0, 10); }
 function proDif(a, b) { if (a === b) return 0; const s = a < b ? 1 : -1; let d = new Date((s > 0 ? a : b) + 'T12:00:00Z'), fin = (s > 0 ? b : a), n = 0; while (d.toISOString().slice(0, 10) < fin) { d.setUTCDate(d.getUTCDate() + 1); if (proHab(d.toISOString().slice(0, 10))) n++; } return s * n; }
+/* Envía cuenta lunes a sábado y descuenta festivos: los días de la guía se calculan así para que coincidan con su "Día estimado de entrega" */
+const PRO_FEST = new Set(['2026-01-01', '2026-01-12', '2026-03-23', '2026-04-02', '2026-04-03', '2026-05-01', '2026-05-18', '2026-06-08', '2026-06-15', '2026-06-29', '2026-07-20', '2026-08-07', '2026-08-17', '2026-10-12', '2026-11-02', '2026-11-16', '2026-12-08', '2026-12-25']);
+function proDiasEnvia(a, b) { let d = new Date(a + 'T12:00:00Z'), n = 0; while (d.toISOString().slice(0, 10) < b) { d.setUTCDate(d.getUTCDate() + 1); const x = d.toISOString().slice(0, 10); if (d.getUTCDay() !== 0 && !PRO_FEST.has(x)) n++; } return n; }
 const proUp = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
 /* «BOGOTA D.C», «BOGOTÁ», «BOGOTA-D.C.» son la misma ciudad: se limpia el departamento y el D.C para agrupar */
 const proCiu = c => proUp(String(c || '').split('-')[0]).replace(/[.,]/g, ' ').replace(/\bD\s*C\b/g, '').replace(/\s+/g, ' ').trim();
@@ -758,14 +761,14 @@ function proCalc() {
   PR.cal = d.filas.map(f => {
     const bod = f.bodega === true || (f.bodega == null && proBodegaAuto(f)), vh = /SODIMAC|HOMECENTER/.test(proUp(f.destinatario)) ? proVentana(f.salida, f.texto) : null,
       dev = /^ILUMAX/.test(proUp(f.destinatario)) || /^DEV\b/.test(proUp(f.texto)); /* guía de devolución (va hacia ILUMAX): no es una entrega al cliente */
-    const z = proZona(f.ciudad, f.zona); if (!z.zona) z.zona = zc[z.ciudad] || ''; const rg = proRegla(f), dc = rg ? rg.dias : null, dias = dc != null ? dc : f.promesa != null && f.promesa >= 0 && f.promesa <= 60 ? f.promesa : proDias(f.ciudad, f.zona); let est, atr = 0, lim = '';
+    const z = proZona(f.ciudad, f.zona); if (!z.zona) z.zona = zc[z.ciudad] || ''; const rg = proRegla(f), dc = rg ? rg.dias : null, dEnv = !rg && f.promesa == null && f.estimada && f.salida && f.estimada >= f.salida ? proDiasEnvia(f.salida, f.estimada) : null, dias = dc != null ? dc : f.promesa != null && f.promesa >= 0 && f.promesa <= 60 ? f.promesa : dEnv != null ? dEnv : proDias(f.ciudad, f.zona); let est, atr = 0, lim = '';
     const otro = proOtroDoc(f.factura);
     if (dev) est = 'Devolución';
     else if (otro) est = OTRO;
     else if (bod) est = 'Bodega';
     else if (!f.salida) est = 'Sin fecha de salida';
     else {
-      lim = vh ? vh.max : proSuma(f.salida, dias);
+      lim = vh ? vh.max : dc != null ? proSuma(f.salida, dc) : f.estimada && f.estimada >= f.salida ? f.estimada : proSuma(f.salida, dias); /* promesa propia (cliente/canal/cita): se cuenta aquí; el resto usa la fecha estimada de Envía tal cual */
       if (f.entregado && f.entrega) { if (f.entrega <= lim) est = 'A tiempo'; else { est = 'Tarde'; atr = proDif(lim, f.entrega); } }
       else if (f.entregado) est = 'Entregada (sin fecha)';
       else if (hoy > lim) { est = 'Crítico'; atr = proDif(lim, hoy); }
