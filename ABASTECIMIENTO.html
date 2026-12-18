@@ -6897,7 +6897,29 @@ function ocEsRama(o){ return !!(o && /-\d+$/.test(String(o.numero_oc||''))); }
 function ocRamaBase(o){ const n = String(o.numero_oc||'').replace(/-\d+$/,''); return (REABAST.ordenesCompra||[]).find(x=>x.numero_oc===n) || null; }
 function ocRamaBotonMover(o){
   if(!ocEsRama(o) || !ocRamaBase(o) || !(reabastEsAdmin() || (typeof reabastPuedeAprobar==='function' && reabastPuedeAprobar()) || ocPuedeMover())) return '';
-  return ` <button class="btn btn-bl btn-xs" style="margin-left:8px;" onclick="event.stopPropagation();ocRamaMoverAbrir('${o.id}')">📦 Pasar ítems de ${reabastEsc(ocRamaBase(o).numero_oc)} a esta rama</button>`+ocMoverBoton(o);
+  return ` <button class="btn btn-bl btn-xs" style="margin-left:8px;" onclick="event.stopPropagation();ocRamaMoverAbrir('${o.id}')">📦 Pasar ítems de ${reabastEsc(ocRamaBase(o).numero_oc)} a esta rama</button>`+ocMoverBoton(o)
+    +` <button class="btn btn-g btn-xs" title="Cambiar el número después de la rayita (-1, -2, -3…)" onclick="event.stopPropagation();ocRamaRenombrar('${o.id}')">✏️ Cambiar número (-${String(o.numero_oc).match(/-(\d+)$/)[1]})</button>`;
+}
+// Cambia el consecutivo de una parcial (136-2 → 136-3): actualiza la OC, el Panel de compras, los parciales y los BL de Comercio Exterior que la nombran
+async function ocRamaRenombrar(ocId){
+  const o = (REABAST.ordenesCompra||[]).find(x=>x.id===ocId); if(!o || !ocEsRama(o)) return;
+  const base = ocFamiliaNum(o), viejo = o.numero_oc, m = String(viejo).match(/-(\d+)$/);
+  const v = prompt('Número después de la rayita para '+base+'-…\n(Ahora es '+viejo+'. Escribe solo el número: 1, 2, 3…)', m?m[1]:''); if(v==null) return;
+  const n = String(v).trim().replace(/^-/,''); if(!/^\d{1,3}$/.test(n) || Number(n)<1){ alert('Escribe solo un número entero (1, 2, 3…).'); return; }
+  const nuevo = base+'-'+Number(n); if(nuevo===viejo) return;
+  if((REABAST.ordenesCompra||[]).some(x=>x.id!==o.id && String(x.numero_oc||'').trim().toUpperCase()===nuevo.toUpperCase())){ alert('Ya existe la OC '+nuevo+'. Elige otro número.'); return; }
+  if(!confirm('¿Cambiar '+viejo+' por '+nuevo+'?\n\nSe actualiza también en el Panel de compras, en los parciales y en los BL de Comercio Exterior.')) return;
+  try{
+    await sbReabast.patch('ordenes_compra','id=eq.'+o.id,{numero_oc:nuevo});
+    try{ await sbReabast.patch('panel_compras','oi=eq.'+encodeURIComponent(viejo),{oi:nuevo}); (REABAST.panelCompras||[]).forEach(f=>{ if(f.oi===viejo) f.oi = nuevo; }); }catch(e){ console.warn('panel_compras', e.message); }
+    try{ await sbReabast.patch('oc_parciales','oc_destino_id=eq.'+o.id,{oc_destino:nuevo}); await sbReabast.patch('oc_parciales','oc_origen_id=eq.'+o.id,{oc_origen:nuevo}); (typeof PARC!=='undefined' && PARC.rows||[]).forEach(x=>{ if(x.oc_destino_id===o.id) x.oc_destino = nuevo; if(x.oc_origen_id===o.id) x.oc_origen = nuevo; }); }catch(e){ console.warn('oc_parciales', e.message); }
+    try{ await cblCargar(true); const bls = (CBL.bls||[]).filter(b=>(b.items||[]).some(it=>String(it.ocId)===String(o.id) || ceNum(it.oc)===ceNum(viejo))); if(bls.length){ bls.forEach(b=>(b.items||[]).forEach(it=>{ if(String(it.ocId)===String(o.id) || ceNum(it.oc)===ceNum(viejo)){ it.oc = nuevo; it.ocId = o.id; } })); await cblGuardar(bls); } }catch(e){ console.warn('BL', e.message); }
+    o.numero_oc = nuevo;
+    try{ if(typeof ocnAgregar==='function') ocnAgregar(o.id, [{tipo:'condiciones', campo:'Número de OC', antes:viejo, despues:nuevo, motivo:'Cambio del consecutivo de la parcial', origen:'edición de la OC'}]).catch(()=>{}); }catch(e){}
+    if(typeof toast==='function') toast('OC '+viejo+' ahora es '+nuevo,'ok');
+    try{ reabastRepintarOC(); reabastPintar(); }catch(e){}
+    try{ reabastAbrirDetalleOC(o.id); }catch(e){}
+  }catch(e){ if(typeof toast==='function') toast('No se pudo cambiar el número: '+e.message,'er'); }
 }
 async function ocRepararRama(o){
   const tpl = OC_ETAPAS_POR_ID.produccion; if(!tpl || !ocEsRama(o) || o.estado_general==='cancelada') return;
