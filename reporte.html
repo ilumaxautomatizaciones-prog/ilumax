@@ -356,6 +356,7 @@ async function cargarPro(force) {
   PRO.cargando = false; pintarPro();
 }
 const PRO_COLS = [
+  { k: 'alerta', t: 'Alerta', v: r => proAl(r.guia) ? '🚩 Sí' : 'No' },
   { k: 'est', t: 'Estado', v: r => r.est, h: r => '<b style="color:' + (r.est === 'Crítico' ? '#dc2626' : r.est === 'Tarde' ? '#b45309' : r.est === 'A tiempo' ? '#16a34a' : r.est === 'En ruta' ? '#2563eb' : '#ea580c') + '">' + esc(r.est) + '</b>' },
   { k: 'guia', t: 'Guía', v: r => r.guia, mono: 1 }, { k: 'factura', t: 'Factura', v: r => r.factura || '', mono: 1 },
   { k: 'cli', t: 'Cliente', v: r => r.clienteN, wrap: 1 }, { k: 'ciu', t: 'Ciudad', v: r => r.ciudadN || r.ciudad || '' }, { k: 'zona', t: 'Zona', v: r => r.zona || '' },
@@ -371,8 +372,21 @@ function proBase() {
 /* Todo lo que se ve en el dashboard es clicable: la selección (PRO.f) filtra la tabla de abajo y se puede quitar con la ✕ */
 function proClick(el) { const t = el.dataset.t, v = el.dataset.v; PRO.f = PRO.f && PRO.f.t === t && PRO.f.v === v ? null : { t, v, l: el.dataset.l || v }; pintarPro(); const x = document.getElementById('pro_tab'); if (x) x.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 function proQuitar() { PRO.f = null; pintarPro(); }
+/* alertas marcadas por Sandra (se guardan en el servidor; solo admin o Sandra) */
+const proGk = g => String(g == null ? '' : g).replace(/\D/g, '').replace(/^0+/, '');
+const proAl = g => !!(PRO.d && PRO.d.alertas && PRO.d.alertas[proGk(g)]);
+async function proAlerta(g) {
+  const k = token(); if (!k || !PRO.d) return; const key = proGk(g), on = !proAl(g); PRO.d.alertas = PRO.d.alertas || {};
+  const ant = PRO.d.alertas[key]; if (on) PRO.d.alertas[key] = { por: ACC && ACC.nombre || '', ts: new Date().toISOString() }; else delete PRO.d.alertas[key];
+  const sc = document.getElementById('pro_body'), y = sc ? sc.scrollTop : 0; pintarPro(); const b2 = document.getElementById('pro_body'); if (b2) b2.scrollTop = y;
+  try {
+    const r = await fetch(API_PRO + '?k=' + encodeURIComponent(k), { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ alerta: { guia: g, on } }) });
+    const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || 'Error'); PRO.d.alertas = d.alertas || {};
+  } catch (e) { if (ant) PRO.d.alertas[key] = ant; else delete PRO.d.alertas[key]; pintarPro(); alert('No se pudo guardar la alerta: ' + e.message); }
+}
 function proSel(x, f) {
   if (!f) return true;
+  if (f.t === 'alerta') return proAl(x.guia);
   if (f.t === 'est') return x.est === f.v;
   if (f.t === 'bk') { const b = PRO_BK2[+f.v]; return x.est === 'Crítico' && x.atr >= b[1] && x.atr <= b[2]; }
   if (f.t === 'ciu') return (x.ciudadN || x.ciudad || '(sin dato)') === f.v;
@@ -395,12 +409,12 @@ function pintarPro() {
   const barras = (L, col, t, lab) => { const m = Math.max(1, ...L.map(x => x[1])); return L.length ? L.map(x => { const v = x[2] != null ? x[2] : x[0], sel = on(t, v); return '<div data-t="' + t + '" data-v="' + esc(v) + '" data-l="' + esc(lab + ': ' + x[0]) + '" onclick="proClick(this)" title="Toca para ver estas guías" style="display:flex;align-items:center;gap:8px;margin:2px -6px;padding:2px 6px;border-radius:6px;cursor:pointer;font-size:12px;' + (sel ? 'background:#fef9c3;outline:2px solid #0f172a' : '') + '" onmouseover="this.style.background=\'#fef9c3\'" onmouseout="this.style.background=\'' + (sel ? '#fef9c3' : '') + '\'"><div style="width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + esc(x[0]) + '">' + esc(x[0]) + '</div><div style="flex:1;background:#f1f5f9;border-radius:4px;height:14px"><div style="width:' + Math.max(x[1] ? 3 : 0, 100 * x[1] / m) + '%;height:100%;background:' + col + ';border-radius:4px"></div></div><b style="width:28px;text-align:right">' + x[1] + '</b></div>'; }).join('') : '<div style="color:#64748b;font-size:12px">Sin casos.</div>'; };
   const rr = {}; C.forEach(x => { const k = x.resp || 'Sin clasificar'; rr[k] = (rr[k] || 0) + 1; });
   let rows = F && F.t === 'tarde' ? B.tarde.slice() : B.crit.concat(B.ries).filter(x => proSel(x, F));
-  rows.sort((a, b) => (a.est === b.est ? 0 : a.est === 'Crítico' ? -1 : 1) || b.atr - a.atr);
+  rows.sort((a, b) => (proAl(b.guia) - proAl(a.guia)) || (a.est === b.est ? 0 : a.est === 'Crítico' ? -1 : 1) || b.atr - a.atr);
   const chip = F ? '<span style="background:#0f172a;color:#fff;border-radius:14px;padding:4px 6px 4px 12px;font-size:12px;font-weight:700">Mostrando: ' + esc(F.l) + ' · ' + rows.length + ' guía' + (rows.length === 1 ? '' : 's') + ' <span style="cursor:pointer;padding:0 6px" onclick="proQuitar()" title="Quitar filtro">✕</span></span>' : '<span style="font-size:12px;color:#64748b">Mostrando todas las críticas y en riesgo. Toca un indicador o una barra para ver solo esas guías.</span>';
   el.innerHTML = '<div class="bar"><b style="font-size:15px">📦 Promesa de entrega · lo más crítico</b><span style="font-size:12px;color:#64748b">Corte: ' + corte + '</span><button class="btn" style="margin-left:auto" onclick="cargarPro(true)">↻ Actualizar</button></div>'
-    + '<div class="kpis">' + kp('Críticas', nC, '2 o más días de atraso y sin entregar', '#dc2626', 'est', 'Crítico', 'Críticas') + kp('En riesgo', B.ries.length, '1 día de atraso o vencen hoy/mañana', '#ea580c', 'est', 'En riesgo', 'En riesgo') + kp('Atraso promedio', prom + ' d', 'de las críticas', '#0f172a', 'est', 'Crítico', 'Críticas (atraso promedio ' + prom + ' d)') + kp('Mayor atraso', may + ' d', 'la guía más vieja', '#0f172a', 'may', may, 'Mayor atraso (' + may + ' d)') + kp('Cumplimiento', cump, 'de lo entregado (' + (B.ok + B.ta) + ' guías) · toca para ver las tardías', '#16a34a', 'tarde', '1', 'Entregadas tarde') + '</div>'
+    + '<div class="kpis">' + kp('Críticas', nC, '2 o más días de atraso y sin entregar', '#dc2626', 'est', 'Crítico', 'Críticas') + kp('En riesgo', B.ries.length, '1 día de atraso o vencen hoy/mañana', '#ea580c', 'est', 'En riesgo', 'En riesgo') + kp('Atraso promedio', prom + ' d', 'de las críticas', '#0f172a', 'est', 'Crítico', 'Críticas (atraso promedio ' + prom + ' d)') + kp('Mayor atraso', may + ' d', 'la guía más vieja', '#0f172a', 'may', may, 'Mayor atraso (' + may + ' d)') + kp('🚩 En alerta', B.T.filter(x => proAl(x.guia) && (x.est === 'Crítico' || x.est === 'En riesgo')).length, 'las que marcó Sandra · toca para verlas', '#7f1d1d', 'alerta', '1', 'En alerta') + kp('Cumplimiento', cump, 'de lo entregado (' + (B.ok + B.ta) + ' guías) · toca para ver las tardías', '#16a34a', 'tarde', '1', 'Entregadas tarde') + '</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">'
-    + '<div class="card" style="margin:0"><h2>¿Cuántos días de atraso llevan las críticas?</h2><div style="padding:10px 14px">' + barras(bk, '#dc2626', 'bk', 'Atraso') + '</div></div>'
+    + '<div class="card" style="margin:0"><h2>¿Cuántos días de atraso llevan las críticas?</h2><div style="padding:10px 14px">' + barras(bk.filter(b => b[1] > 0), '#dc2626', 'bk', 'Atraso') + '</div></div>'
     + '<div class="card" style="margin:0"><h2>Ciudades con más críticas</h2><div style="padding:10px 14px">' + barras(top(x => x.ciudadN || x.ciudad, 8), '#ea580c', 'ciu', 'Ciudad') + '</div></div>'
     + '<div class="card" style="margin:0"><h2>Clientes con más críticas</h2><div style="padding:10px 14px">' + barras(top(x => x.clienteN, 8), '#b45309', 'cli', 'Cliente') + '</div></div>'
     + '<div class="card" style="margin:0"><h2>Asesores con más críticas</h2><div style="padding:10px 14px">' + barras(top(x => x.ejec || '(sin asesor)', 8), '#7c3aed', 'ase', 'Asesor') + '</div></div>'
@@ -434,13 +448,13 @@ function proCuerpo() {
     + kv('Notas del pedido', r.pnota) + kv('Estado en la transportadora', r.estado) + kv('Detalle', r.detalle) + kv('Guía', r.guia) + kv('Factura', r.factura) + kv('Cliente', r.clienteN) + kv('Ciudad', (r.ciudadN || r.ciudad || '') + (r.zona ? ' · ' + r.zona : ''))
     + kv('Canal', r.canalN) + kv('Ejecutivo', r.ejec) + kv('Transportadora', r.transportadora) + kv('Salida', r.salida ? hgFecha(r.salida) : '') + kv('Fecha límite', r.lim ? hgFecha(r.lim) : '') + kv('Promesa aplicada', r.regla || (r.dias ? r.dias + ' días hábiles' : '')) + kv('Valor de la factura', r.vsiesa ? '$ ' + Number(r.vsiesa).toLocaleString('es-CO') : '') + '</div>';
   const fila = (r, i) => { const open = !!PRO.ex[r.guia], bg = i % 2 ? '#f1f5f9' : '#fff', at = r.est === 'Crítico' ? '+' + r.atr + ' d' : r.est === 'Tarde' ? '+' + r.atr + ' d (entregada)' : (r.est === 'A tiempo' ? 'entregada a tiempo' : r.est === 'En ruta' ? 'en ruta' : r.atr ? '+' + r.atr + ' d (vencida)' : 'vence pronto');
-    return '<tr data-g="' + esc(r.guia) + '" onclick="proEx(this.dataset.g)" style="cursor:pointer;background:' + bg + '" title="Toca para ' + (open ? 'ocultar' : 'ver') + ' el detalle"><td style="text-align:left;width:22px;color:#64748b">' + (open ? '▾' : '▸') + '</td>'
+    const al = proAl(r.guia); return '<tr data-g="' + esc(r.guia) + '" onclick="proEx(this.dataset.g)" style="cursor:pointer;background:' + (al ? '#fee2e2' : bg) + ';' + (al ? 'box-shadow:inset 4px 0 0 #b91c1c' : '') + '" title="Toca para ' + (open ? 'ocultar' : 'ver') + ' el detalle"><td style="text-align:left;width:22px;color:#64748b">' + (open ? '▾' : '▸') + '</td><td style="text-align:center;width:34px"><span data-g="' + esc(r.guia) + '" onclick="event.stopPropagation();proAlerta(this.dataset.g)" title="' + (al ? 'Quitar la alerta' : 'Marcar como alerta') + '" style="cursor:pointer;font-size:17px;' + (al ? '' : 'filter:grayscale(1);opacity:.35') + '">🚩</span></td>'
       + '<td style="text-align:left;white-space:normal;min-width:210px"><b>' + esc(r.clienteN) + '</b><br><span style="color:#64748b">' + esc(r.ciudadN || r.ciudad || '') + (r.zona ? ' · ' + esc(r.zona) : '') + '</span></td>'
       + '<td style="text-align:left;font-family:monospace">' + esc(r.guia) + '<br><span style="color:#64748b">' + esc(r.factura || '') + '</span></td><td style="text-align:left">' + (r.lim ? dmy(r.lim) : '') + '</td>'
       + '<td style="text-align:left;color:' + col(r) + ';font-weight:700">' + esc(at) + '</td><td style="text-align:left;white-space:normal;min-width:280px;max-width:480px"><b>' + esc(r.resp || '') + '</b>' + (rec(r.causal, 150) ? '<br><span style="color:#334155">' + esc(rec(r.causal, 150)) + '</span>' : '') + '</td><td style="text-align:left;white-space:normal;min-width:220px;max-width:360px">' + (r.nota ? '<span style="display:block;background:#fef9c3;border-radius:6px;padding:4px 8px">💬 ' + esc(rec(r.nota, 300)) + '</span>' : '<span style="color:#94a3b8">—</span>') + '</td></tr>'
-      + (open ? '<tr><td colspan="7" style="padding:0;white-space:normal">' + det(r) + '</td></tr>' : ''); };
-  box.innerHTML = '<table><thead><tr>' + ['', 'Cliente · ciudad', 'Guía · factura', 'Fecha límite', 'Atraso', 'Responsable · causal', 'Notas de Valentina'].map(t => '<th style="text-align:left;position:sticky;top:0;z-index:3;background:#0f172a">' + t + '</th>').join('') + '</tr></thead><tbody>'
-    + (V.slice(0, LIM).map(fila).join('') || '<tr><td colspan="7" style="text-align:center;padding:20px;color:#64748b">Sin resultados</td></tr>') + '</tbody></table><div class="foot" style="padding:6px 0">' + V.length + ' guía' + (V.length === 1 ? '' : 's') + (V.length > LIM ? ' · se muestran las ' + LIM + ' con más atraso; usa el buscador o los filtros de arriba' : '') + ' · toca una guía para ver todo su detalle</div>';
+      + (open ? '<tr><td colspan="8" style="padding:0;white-space:normal">' + det(r) + '</td></tr>' : ''); };
+  box.innerHTML = '<table><thead><tr>' + ['', '🚩', 'Cliente · ciudad', 'Guía · factura', 'Fecha límite', 'Atraso', 'Responsable · causal', 'Notas de Valentina'].map(t => '<th style="text-align:left;position:sticky;top:0;z-index:3;background:#0f172a">' + t + '</th>').join('') + '</tr></thead><tbody>'
+    + (V.slice(0, LIM).map(fila).join('') || '<tr><td colspan="8" style="text-align:center;padding:20px;color:#64748b">Sin resultados</td></tr>') + '</tbody></table><div class="foot" style="padding:6px 0">' + V.length + ' guía' + (V.length === 1 ? '' : 's') + (V.length > LIM ? ' · se muestran las ' + LIM + ' con más atraso; usa el buscador o los filtros de arriba' : '') + ' · toca una guía para ver todo su detalle</div>';
   box.scrollTop = sc0;
 }
 /* ---- copiar lo que se ve (tabla filtrada) para pegar en un correo o chat: como tabla o como imagen ---- */
@@ -454,7 +468,7 @@ function proCopiaHtml(max) {
   const col = r => r.est === 'Crítico' ? '#b91c1c' : r.est === 'Tarde' ? '#b45309' : r.est === 'A tiempo' ? '#16a34a' : r.est === 'En ruta' ? '#2563eb' : '#ea580c';
   const rec = (t, n) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n).replace(/\s+\S*$/, '') + '…' : t; };
   const fila = (r, i) => { const bg = i % 2 ? '#f1f5f9' : '#ffffff', fl = r.lim ? dmy(r.lim) : '', at = r.est === 'Crítico' ? '+' + r.atr + ' d' : r.est === 'Tarde' ? '+' + r.atr + ' d (entregada)' : (r.est === 'A tiempo' ? 'entregada a tiempo' : r.est === 'En ruta' ? 'en ruta' : r.atr ? '+' + r.atr + ' d (vencida)' : 'vence pronto'), cz = rec(r.causal, 150), gz = rec(r.nota, 150);
-    return '<tr><td ' + td(200, bg) + '><b>' + esc(r.clienteN) + '</b><br><span style="color:#64748b">' + esc(r.ciudadN || r.ciudad || '') + (r.zona ? ' · ' + esc(r.zona) : '') + '</span></td>'
+    return '<tr><td ' + td(200, bg) + '><b>' + (proAl(r.guia) ? '🚩 ' : '') + esc(r.clienteN) + '</b><br><span style="color:#64748b">' + esc(r.ciudadN || r.ciudad || '') + (r.zona ? ' · ' + esc(r.zona) : '') + '</span></td>'
       + '<td ' + td(105, bg) + '>' + esc(r.guia) + '<br><span style="color:#64748b">' + esc(r.factura || '') + '</span></td>'
       + '<td ' + td(85, bg) + '>' + esc(fl) + '</td><td ' + td(70, bg, 'color:' + col(r) + ';font-weight:bold') + '>' + esc(at) + '</td>'
       + '<td ' + td(320, bg, 'color:#334155') + '><b>' + esc(r.resp || '') + '</b>' + (cz ? '<br>' + esc(cz) : '') + (gz ? '<br><b>Gestión:</b> ' + esc(gz) : '') + '</td></tr>'; };
