@@ -343,7 +343,7 @@ function proCalc() {
 
   return { PR, proCalc, reset(d) { PR.d = d; PR.cal = null; } };
 })();
-const PRO = { d: null, cargando: false, ver: 'crit', err: '' };
+const PRO = { d: null, cargando: false, f: null, err: '' };
 const PRO_BK2 = [['1 día', 1, 1], ['2 días', 2, 2], ['3 días', 3, 3], ['4-5 días', 4, 5], ['6-10 días', 6, 10], ['11 días o más', 11, 999]];
 async function cargarPro(force) {
   if (PRO.cargando) return; if (PRO.d && !force) { pintarPro(); return; }
@@ -356,39 +356,56 @@ async function cargarPro(force) {
   PRO.cargando = false; pintarPro();
 }
 const PRO_COLS = [
-  { k: 'est', t: 'Estado', v: r => r.est, h: r => '<b style="color:' + (r.est === 'Crítico' ? '#dc2626' : '#ea580c') + '">' + esc(r.est) + '</b>' },
+  { k: 'est', t: 'Estado', v: r => r.est, h: r => '<b style="color:' + (r.est === 'Crítico' ? '#dc2626' : r.est === 'Tarde' ? '#b45309' : '#ea580c') + '">' + esc(r.est) + '</b>' },
   { k: 'guia', t: 'Guía', v: r => r.guia, mono: 1 }, { k: 'factura', t: 'Factura', v: r => r.factura || '', mono: 1 },
   { k: 'cli', t: 'Cliente', v: r => r.clienteN, wrap: 1 }, { k: 'ciu', t: 'Ciudad', v: r => r.ciudadN || r.ciudad || '' }, { k: 'zona', t: 'Zona', v: r => r.zona || '' },
   { k: 'canal', t: 'Canal', v: r => r.canalN || '' }, { k: 'ejec', t: 'Ejecutivo', v: r => r.ejec || '' },
   { k: 'salida', t: 'Salida', v: r => r.salida || '', date: 1, h: r => r.salida ? hgFecha(r.salida) : '' }, { k: 'lim', t: 'Fecha límite', v: r => r.lim || '', date: 1, h: r => r.lim ? hgFecha(r.lim) : '' },
-  { k: 'atr', t: 'Días de atraso', v: r => r.est === 'Crítico' ? r.atr : '', num: 1, h: r => r.est === 'Crítico' ? '<b style="color:#b91c1c">+' + r.atr + ' d</b>' : '<span style="color:#ea580c">vence pronto</span>' },
+  { k: 'atr', t: 'Días de atraso', v: r => r.est === 'Crítico' || r.est === 'Tarde' ? r.atr : '', num: 1, h: r => r.est === 'Crítico' ? '<b style="color:#b91c1c">+' + r.atr + ' d</b>' : r.est === 'Tarde' ? '<b style="color:#b45309">+' + r.atr + ' d (entregada)</b>' : '<span style="color:#ea580c">vence pronto</span>' },
   { k: 'resp', t: 'Responsable', v: r => r.resp || '' }, { k: 'causal', t: 'Causal / nota', v: r => r.causal || r.nota || '', wrap: 1 }];
 function proBase() {
-  const T = PROM.proCalc(), crit = T.filter(x => x.est === 'Crítico'), ries = T.filter(x => x.est === 'En riesgo');
-  const ok = T.filter(x => x.est === 'A tiempo').length, ta = T.filter(x => x.est === 'Tarde').length;
-  return { T, crit, ries, ok, ta };
+  const T = PROM.proCalc(), crit = T.filter(x => x.est === 'Crítico'), ries = T.filter(x => x.est === 'En riesgo'), tarde = T.filter(x => x.est === 'Tarde');
+  const ok = T.filter(x => x.est === 'A tiempo').length, ta = tarde.length;
+  return { T, crit, ries, tarde, ok, ta };
+}
+/* Todo lo que se ve en el dashboard es clicable: la selección (PRO.f) filtra la tabla de abajo y se puede quitar con la ✕ */
+function proClick(el) { const t = el.dataset.t, v = el.dataset.v; PRO.f = PRO.f && PRO.f.t === t && PRO.f.v === v ? null : { t, v, l: el.dataset.l || v }; pintarPro(); const x = document.getElementById('pro_tab'); if (x) x.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+function proQuitar() { PRO.f = null; pintarPro(); }
+function proSel(x, f) {
+  if (!f) return true;
+  if (f.t === 'est') return x.est === f.v;
+  if (f.t === 'bk') { const b = PRO_BK2[+f.v]; return x.est === 'Crítico' && x.atr >= b[1] && x.atr <= b[2]; }
+  if (f.t === 'ciu') return (x.ciudadN || x.ciudad || '(sin dato)') === f.v;
+  if (f.t === 'cli') return (x.clienteN || '(sin dato)') === f.v;
+  if (f.t === 'resp') return (x.resp || 'Sin clasificar') === f.v;
+  if (f.t === 'may') return x.est === 'Crítico' && x.atr === +f.v;
+  return true;
 }
 function pintarPro() {
   const el = document.getElementById('pro'); if (!el) return;
   if (PRO.err) { el.innerHTML = '<div class="err">⚠️ ' + esc(PRO.err) + '<br><br><button class="btn" onclick="cargarPro(true)">Reintentar</button></div>'; return; }
   if (!PRO.d) { el.innerHTML = '<div class="warn">Cargando promesa de entrega…</div>'; return; }
   const B = proBase(), C = B.crit, nC = C.length, prom = nC ? Math.round(C.reduce((s, x) => s + (x.atr || 0), 0) / nC) : 0, may = nC ? Math.max.apply(null, C.map(x => x.atr || 0)) : 0;
-  const cump = B.ok + B.ta ? (100 * B.ok / (B.ok + B.ta)).toFixed(1) + '%' : '—', corte = dmy(PRO.d.hoy);
-  const kp = (l, v, s, col) => '<div class="kpi"><div class="l">' + l + '</div><div class="v" style="color:' + col + '">' + v + '</div><div class="s">' + s + '</div></div>';
-  const bk = PRO_BK2.map(b => [b[0], C.filter(x => x.atr >= b[1] && x.atr <= b[2]).length]), mx = Math.max(1, ...bk.map(b => b[1]));
+  const cump = B.ok + B.ta ? (100 * B.ok / (B.ok + B.ta)).toFixed(1) + '%' : '—', corte = dmy(PRO.d.hoy), F = PRO.f;
+  const on = (t, v) => F && F.t === t && F.v === String(v);
+  const kp = (l, v, s, col, t, vv, lab) => '<div class="kpi" style="cursor:pointer;' + (on(t, vv) ? 'outline:2px solid #0f172a;' : '') + '" data-t="' + t + '" data-v="' + vv + '" data-l="' + esc(lab) + '" onclick="proClick(this)" title="Toca para ver estas guías"><div class="l">' + l + '</div><div class="v" style="color:' + col + '">' + v + '</div><div class="s">' + s + '</div></div>';
+  const bk = PRO_BK2.map((b, i) => [b[0], C.filter(x => x.atr >= b[1] && x.atr <= b[2]).length, i]), mx = Math.max(1, ...bk.map(b => b[1]));
   const top = (f, n) => { const o = {}; C.forEach(x => { const k = f(x) || '(sin dato)'; o[k] = (o[k] || 0) + 1; }); return Object.keys(o).map(k => [k, o[k]]).sort((a, b) => b[1] - a[1]).slice(0, n); };
-  const barras = (L, col) => { const m = Math.max(1, ...L.map(x => x[1])); return L.length ? L.map(x => '<div style="display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px"><div style="width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + esc(x[0]) + '">' + esc(x[0]) + '</div><div style="flex:1;background:#f1f5f9;border-radius:4px;height:14px"><div style="width:' + Math.max(3, 100 * x[1] / m) + '%;height:100%;background:' + col + ';border-radius:4px"></div></div><b style="width:28px;text-align:right">' + x[1] + '</b></div>').join('') : '<div style="color:#64748b;font-size:12px">Sin casos.</div>'; };
+  const barras = (L, col, t, lab) => { const m = Math.max(1, ...L.map(x => x[1])); return L.length ? L.map(x => { const v = x[2] != null ? x[2] : x[0], sel = on(t, v); return '<div data-t="' + t + '" data-v="' + esc(v) + '" data-l="' + esc(lab + ': ' + x[0]) + '" onclick="proClick(this)" title="Toca para ver estas guías" style="display:flex;align-items:center;gap:8px;margin:2px -6px;padding:2px 6px;border-radius:6px;cursor:pointer;font-size:12px;' + (sel ? 'background:#fef9c3;outline:2px solid #0f172a' : '') + '" onmouseover="this.style.background=\'#fef9c3\'" onmouseout="this.style.background=\'' + (sel ? '#fef9c3' : '') + '\'"><div style="width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="' + esc(x[0]) + '">' + esc(x[0]) + '</div><div style="flex:1;background:#f1f5f9;border-radius:4px;height:14px"><div style="width:' + Math.max(x[1] ? 3 : 0, 100 * x[1] / m) + '%;height:100%;background:' + col + ';border-radius:4px"></div></div><b style="width:28px;text-align:right">' + x[1] + '</b></div>'; }).join('') : '<div style="color:#64748b;font-size:12px">Sin casos.</div>'; };
   const rr = {}; C.forEach(x => { const k = x.resp || 'Sin clasificar'; rr[k] = (rr[k] || 0) + 1; });
+  let rows = F && F.t === 'tarde' ? B.tarde.slice() : B.crit.concat(B.ries).filter(x => proSel(x, F));
+  rows.sort((a, b) => (a.est === b.est ? 0 : a.est === 'Crítico' ? -1 : 1) || b.atr - a.atr);
+  const chip = F ? '<span style="background:#0f172a;color:#fff;border-radius:14px;padding:4px 6px 4px 12px;font-size:12px;font-weight:700">Mostrando: ' + esc(F.l) + ' · ' + rows.length + ' guía' + (rows.length === 1 ? '' : 's') + ' <span style="cursor:pointer;padding:0 6px" onclick="proQuitar()" title="Quitar filtro">✕</span></span>' : '<span style="font-size:12px;color:#64748b">Mostrando todas las críticas y en riesgo. Toca un indicador o una barra para ver solo esas guías.</span>';
   el.innerHTML = '<div class="bar"><b style="font-size:15px">📦 Promesa de entrega · lo más crítico</b><span style="font-size:12px;color:#64748b">Corte: ' + corte + '</span><button class="btn" style="margin-left:auto" onclick="cargarPro(true)">↻ Actualizar</button></div>'
-    + '<div class="kpis">' + kp('Críticas', nC, 'fecha de entrega vencida y sin entregar', '#dc2626') + kp('En riesgo', B.ries.length, 'vencen hoy o mañana', '#ea580c') + kp('Atraso promedio', prom + ' d', 'de las críticas', '#0f172a') + kp('Mayor atraso', may + ' d', 'la guía más vieja', '#0f172a') + kp('Cumplimiento', cump, 'de lo ya entregado (' + (B.ok + B.ta) + ' guías)', '#16a34a') + '</div>'
+    + '<div class="kpis">' + kp('Críticas', nC, 'fecha de entrega vencida y sin entregar', '#dc2626', 'est', 'Crítico', 'Críticas') + kp('En riesgo', B.ries.length, 'vencen hoy o mañana', '#ea580c', 'est', 'En riesgo', 'En riesgo') + kp('Atraso promedio', prom + ' d', 'de las críticas', '#0f172a', 'est', 'Crítico', 'Críticas (atraso promedio ' + prom + ' d)') + kp('Mayor atraso', may + ' d', 'la guía más vieja', '#0f172a', 'may', may, 'Mayor atraso (' + may + ' d)') + kp('Cumplimiento', cump, 'de lo entregado (' + (B.ok + B.ta) + ' guías) · toca para ver las tardías', '#16a34a', 'tarde', '1', 'Entregadas tarde') + '</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">'
-    + '<div class="card" style="margin:0"><h2>¿Cuántos días de atraso llevan las críticas?</h2><div style="padding:10px 14px">' + barras(bk, '#dc2626') + '</div></div>'
-    + '<div class="card" style="margin:0"><h2>Ciudades con más críticas</h2><div style="padding:10px 14px">' + barras(top(x => x.ciudadN || x.ciudad, 8), '#ea580c') + '</div></div>'
-    + '<div class="card" style="margin:0"><h2>Clientes con más críticas</h2><div style="padding:10px 14px">' + barras(top(x => x.clienteN, 8), '#b45309') + '</div></div>'
-    + '<div class="card" style="margin:0"><h2>¿De quién es el retraso?</h2><div style="padding:10px 14px">' + barras(Object.keys(rr).map(k => [k, rr[k]]).sort((a, b) => b[1] - a[1]), '#2563eb') + '</div></div></div>'
-    + '<div class="card" style="margin-bottom:10px;padding:10px 12px"><div style="font-weight:800;margin-bottom:6px">🚨 Guías críticas y en riesgo <span style="font-weight:400;font-size:12px;color:#64748b">· de mayor a menor atraso; filtra desde el ▾ de cada columna</span></div>'
-    + '<div class="bar"><button class="btn" onclick="hgCols(event,\'pro\')">▦ Columnas</button><button class="btn" onclick="hgLimpiar(\'pro\')">✖ Quitar filtros y orden</button><button class="btn" onclick="proExcel()">⬇ Excel de esta vista</button></div><div class="card tw" id="hg_pro"></div></div>';
-  const g = HGS.pro; g.rows = B.crit.concat(B.ries).sort((a, b) => (a.est === b.est ? 0 : a.est === 'Crítico' ? -1 : 1) || b.atr - a.atr); g.cols = PRO_COLS; HG = g; hgPaint();
+    + '<div class="card" style="margin:0"><h2>¿Cuántos días de atraso llevan las críticas?</h2><div style="padding:10px 14px">' + barras(bk, '#dc2626', 'bk', 'Atraso') + '</div></div>'
+    + '<div class="card" style="margin:0"><h2>Ciudades con más críticas</h2><div style="padding:10px 14px">' + barras(top(x => x.ciudadN || x.ciudad, 8), '#ea580c', 'ciu', 'Ciudad') + '</div></div>'
+    + '<div class="card" style="margin:0"><h2>Clientes con más críticas</h2><div style="padding:10px 14px">' + barras(top(x => x.clienteN, 8), '#b45309', 'cli', 'Cliente') + '</div></div>'
+    + '<div class="card" style="margin:0"><h2>¿De quién es el retraso?</h2><div style="padding:10px 14px">' + barras(Object.keys(rr).map(k => [k, rr[k]]).sort((a, b) => b[1] - a[1]), '#2563eb', 'resp', 'Responsable') + '</div></div></div>'
+    + '<div class="card" id="pro_tab" style="margin-bottom:10px;padding:10px 12px"><div style="font-weight:800;margin-bottom:6px">🚨 Guías <span style="font-weight:400;font-size:12px;color:#64748b">· de mayor a menor atraso; también puedes filtrar desde el ▾ de cada columna</span></div>'
+    + '<div class="bar">' + chip + '</div><div class="bar"><button class="btn" onclick="hgCols(event,\'pro\')">▦ Columnas</button><button class="btn" onclick="hgLimpiar(\'pro\')">✖ Quitar filtros y orden</button><button class="btn" onclick="proExcel()">⬇ Excel de esta vista</button></div><div class="card tw" id="hg_pro"></div></div>';
+  const g = HGS.pro; g.rows = rows; g.cols = PRO_COLS; HG = g; hgPaint();
 }
 async function proExcel() {
   try {
