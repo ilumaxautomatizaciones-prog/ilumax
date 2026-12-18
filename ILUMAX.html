@@ -36022,6 +36022,7 @@ function cmPintar(){
       <button class="btn btn-g btn-sm" onclick="cmPersAdd()">+ Colaborador</button>
       <button class="btn btn-g btn-sm" onclick="cmExcel()">⬇ Excel</button>
       <button class="btn btn-bl btn-sm" onclick="cmCorreoAbrir()">✉️ Correo del mes</button>
+      <button class="btn btn-p btn-sm" onclick="cmaAbrir()" title="Sube el Excel aprobado por Gerencia y envía a cada colaborador su correo y su Excel">📬 Comisiones aprobadas</button>
       <button class="btn btn-g btn-sm" onclick="document.getElementById('cm-imp-file').click()">📥 Subir puntos del mes</button><input type="file" id="cm-imp-file" accept=".xlsx,.xls" style="display:none" onchange="cmImportarPuntos(this)">
       <button class="btn btn-g btn-sm" onclick="document.getElementById('cm-rec-file').click()">📥 Subir recaudo (ppto vs ejecución)</button><input type="file" id="cm-rec-file" accept=".xlsx,.xls" style="display:none" onchange="cmImportarRecaudo(this)">
       <span class="arte-mu" style="font-size:11px;">${E(CM.fuente)} · ppto: ${E(CM.pptoFuente||'Mi equipo')}</span>
@@ -36324,6 +36325,214 @@ async function cmCorreoCopiar(){
     toast('📋 Correo copiado — pégalo en Outlook (Ctrl+V) y adjunta el Excel','ok');
   }catch(e){ toast('No pude copiar automáticamente: selecciona el texto y copia con Ctrl+C','wa'); }
 }
+// ═══ Comisiones aprobadas por Gerencia: correo + Excel individual por colaborador ═══
+// Se sube el Excel que aprobó Gerencia (mismo formato que «⬇ Excel»), se arma el correo de cada persona (solo con SUS datos),
+// y se copia o se envía con su propio Excel adjunto. Cindy va en copia en todos, menos en el de Johanna.
+const CMA = {pers:[], mes:'', anio:'', reglas:{}, correos:{}, sel:-1, nota:'', env:{}, aviso:''};
+const cmaN = s=>String(s==null?'':s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+let cmaCache = false;
+const cmaV = c=>{ let v = c && c.value; if(v instanceof Date) return v; if(v && typeof v==='object'){ if('result' in v) v = v.result; else if(('formula' in v || 'sharedFormula' in v) && !v.richText) v = cmaCache ? 0 : null;   /* ExcelJS no trae el resultado cuando vale 0 */ else if(v.richText) v = v.richText.map(t=>t.text).join(''); else if(v.text!=null) v = v.text; else v = null; } if(v && typeof v==='object' && !(v instanceof Date)) v = null; return v==null?null:v; };
+const cmaNum = v=>{ const n = typeof v==='number' ? v : parseFloat(v); return isFinite(n) ? n : null; };
+const cmaEsJo = n=>/^johanna/.test(cmaN(n)), cmaEsCi = n=>/^cindy/.test(cmaN(n));
+function cmaParse(wb){
+  const rs = wb.getWorksheet('Resumen'); if(!rs) throw new Error('El archivo no tiene la hoja «Resumen». Sube el Excel de comisiones que aprobó Gerencia.');
+  const t1 = String(cmaV(rs.getCell('A1'))||''), mm = t1.match(/([A-Za-zÁÉÍÓÚáéíóú]+)\s+(\d{4})\s*$/);
+  const out = {mes:mm?mm[1]:'', anio:mm?mm[2]:'', pers:[], reglas:{}, sinValor:0};
+  cmaCache = false; rs.eachRow(r=>r.eachCell(x=>{ const v = x.value; if(v && typeof v==='object' && typeof v.result==='number') cmaCache = true; }));
+  const rg = wb.getWorksheet('Reglas'); if(rg){ out.reglas = {minPago:cmaNum(cmaV(rg.getCell('C3'))), tope:cmaNum(cmaV(rg.getCell('C4'))), umbralPts:cmaNum(cmaV(rg.getCell('C5')))}; }
+  let h = 0; for(let r=1;r<=12;r++){ if(cmaN(cmaV(rs.getCell(r,2)))==='colaborador'){ h = r; break; } } if(!h) throw new Error('No encontré la tabla de colaboradores en «Resumen».');
+  const col = {}; rs.getRow(h).eachCell((c,i)=>{ const t = cmaN(cmaV(c)); if(t==='cargo') col.cargo=i; else if(t.startsWith('salario variable')) col.base=i; else if(t==='ajuste') col.aj=i; else if(t.startsWith('total a pagar')) col.pago=i; else if(t==='comentario') col.com=i; });
+  for(let r=h+1;r<=h+40;r++){
+    const nom = cmaV(rs.getCell(r,2)); if(!nom || cmaN(nom)==='total') break;
+    const s = wb.worksheets.find(w=>w.name===nom) || wb.worksheets.find(w=>cmaN(w.name)===cmaN(nom)); if(!s) continue;
+    const p = {nombre:String(nom).trim(), cargo:String(cmaV(rs.getCell(r,col.cargo||3))||''), items:[], pts:[], clientes:[], premio:0, ptsCuentan:0, extra:0, base:null, total:null, cumpl:null, pago:null, obs:'', aj:0};
+    let modo = '';
+    for(let i=1;i<=70;i++){
+      const b = cmaV(s.getCell(i,2)), bn = cmaN(b), G = cmaNum(cmaV(s.getCell(i,7)));
+      if(bn==='item'){ modo = 'items'; continue; }
+      if(modo==='items'){ if(bn==='total'){ p.cumpl = G; modo = ''; continue; } if(b){ p.items.push({n:String(b), peso:cmaNum(cmaV(s.getCell(i,3))), ppto:cmaNum(cmaV(s.getCell(i,4))), real:cmaNum(cmaV(s.getCell(i,5))), cump:cmaNum(cmaV(s.getCell(i,6))), res:G}); } continue; }
+      if(bn.startsWith('premio excelencia')) p.premio = G||0;
+      else if(bn.startsWith('puntos adicionales (')) p.ptsCuentan = G||0;
+      else if(bn.startsWith('puntos extra manuales')) p.extra = G||0;
+      else if(bn.startsWith('total cumplimiento')) p.total = G;
+      else if(bn.startsWith('salario variable base')) p.base = G;
+      else if(bn.startsWith('ajuste')) p.aj = G||0;
+      else if(bn.startsWith('total a pagar definitivo')) p.pago = G;
+      else if(bn==='observacion') p.obs = String(cmaV(s.getCell(i,3))||'');
+      else if(bn==='puntos % adicionales'){ modo = 'pts'; continue; }
+      if(modo==='pts'){ if(bn.startsWith('total puntos')){ modo = ''; continue; } if(b){ p.pts.push({n:String(b), pct:cmaNum(cmaV(s.getCell(i,5))), cant:cmaNum(cmaV(s.getCell(i,6)))||0, tot:G||0}); } }
+    }
+    let cli = false;
+    for(let i=1;i<=400;i++){ const a = cmaV(s.getCell(i,9)); if(!cli){ if(cmaN(a).startsWith('cliente')) cli = true; continue; } if(a==null) break; if(cmaN(a)==='sin ventas en el mes') break; p.clientes.push({cliente:String(a), fact:cmaNum(cmaV(s.getCell(i,10)))||0, venta:cmaNum(cmaV(s.getCell(i,11)))||0, nuevo:String(cmaV(s.getCell(i,12))||'')}); if(cmaN(a)==='total') break; }
+    const pr = col.pago ? cmaNum(cmaV(rs.getCell(r,col.pago))) : null; if(pr!=null) p.pago = pr;
+    if(col.com) p.obs = p.obs || String(cmaV(rs.getCell(r,col.com))||'');
+    if(p.pago==null || p.cumpl==null) out.sinValor++;
+    out.pers.push(p);
+  }
+  if(!out.pers.length) throw new Error('No encontré las hojas de los colaboradores.');
+  return out;
+}
+async function cmaAbrir(){
+  const o = document.getElementById('cm-apr-ov') || document.body.appendChild(Object.assign(document.createElement('div'), {id:'cm-apr-ov', className:'ov'}));
+  try{ CMA.correos = (await cmCfg('com_correos')) || {}; }catch(e){ CMA.correos = CMA.correos||{}; }
+  o.classList.add('on'); cmaPintar();
+}
+async function cmaSubir(inp){
+  const f = inp.files && inp.files[0]; if(!f) return; inp.value = '';
+  try{
+    await ppCargarExcelJS(); const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await f.arrayBuffer());
+    const d = cmaParse(wb); CMA.pers = d.pers; CMA.mes = d.mes; CMA.anio = d.anio; CMA.reglas = d.reglas; CMA.sel = -1; CMA.env = {};
+    CMA.aviso = d.sinValor ? '⚠️ '+d.sinValor+' colaborador(es) sin valores calculados. Abre el Excel en Excel, guárdalo (Ctrl+G) y vuélvelo a subir.' : '';
+    try{ CMA.env = (await cmCfg('com_enviados_'+CMA.anio+'_'+cmaN(CMA.mes))) || {}; }catch(e){}
+    toast('✅ Leí '+d.pers.length+' colaboradores de «'+f.name+'»','ok');
+  }catch(e){ console.error(e); toast('No pude leer el Excel: '+e.message,'er'); }
+  cmaPintar();
+}
+function cmaCorreoDe(n){ return (CMA.correos||{})[n]||''; }
+async function cmaGuardarCorreo(clave, v){ CMA.correos = CMA.correos||{}; CMA.correos[clave] = String(v||'').trim(); await cmSave('com_correos', CMA.correos); }
+function cmaCCde(p){ if(cmaEsJo(p.nombre) || cmaEsCi(p.nombre)) return ''; return ocpListaCorreos(CMA.correos.__cc||'').join(','); }
+const cmaPct = (x,d)=>x==null?'—':cmPct(x,d);
+function cmaPrimerNombre(n){ return String(n).trim().split(/\s+/)[0]; }
+// Estructura del correo de UNA persona (con eso se arma el texto y el HTML)
+function cmaModelo(p, nota){
+  const R = CMA.reglas||{}, mes = CMA.mes+' '+CMA.anio, L = [];
+  const its = p.items.map(x=>{ const esPct = x.ppto!=null && x.ppto<1000 && x.real!=null && x.real<1000; return {t:x.n.replace(/\s*\(.*\)\s*$/,''), det:esPct?(x.n.match(/\((.*)\)/)||[,''])[1]:(x.ppto!=null?'presupuesto '+cmMoney(x.ppto)+' · real '+cmMoney(x.real):''), peso:x.peso, cump:x.cump}; });
+  const umb = R.umbralPts, minP = R.minPago;
+  const alcanza = umb!=null && p.cumpl!=null && p.cumpl>=umb-1e-9;
+  const det = p.pts.filter(x=>x.cant>0).map(x=>{ let cuenta = alcanza; if(!alcanza && p.ptsCuentan>0) cuenta = Math.abs(x.tot-p.ptsCuentan)<1e-9; return {n:x.n, cant:x.cant, tot:x.tot, cuenta}; });
+  const reglas = [];
+  reglas.push(minP>0 ? 'No se paga comisión con un cumplimiento menor a '+cmPct(minP,0)+'.' : 'Gerencia aprobó que la comisión se pague de forma proporcional al cumplimiento, sin aplicar un cumplimiento mínimo.');
+  if(umb!=null) reglas.push('Los puntos adicionales solo cuentan desde un cumplimiento ponderado de '+cmPct(umb,0)+(p.ptsCuentan>0&&!alcanza?' (en tu caso se reconoce lo que indica el detalle).':'.'));
+  reglas.push('El pago es tu salario variable base × tu cumplimiento total (cumplimiento ponderado + premio + puntos que cuentan).');
+  if(p.obs && !/^pago proporcional|^bajo el/i.test(p.obs)) reglas.push('Observación: '+p.obs);
+  return {mes, nombre:p.nombre, saludo:'Hola '+cmaPrimerNombre(p.nombre), its, cumpl:p.cumpl, premio:p.premio, ptsCuentan:p.ptsCuentan, extra:p.extra, total:p.total, base:p.base, aj:p.aj, pago:p.pago, det, reglas, nota:(nota||'').trim()};
+}
+function cmaTexto(m){
+  const l = [m.saludo+',', '', 'Te compartimos la liquidación de tu comisión de '+m.mes+', aprobada por Gerencia.', ''];
+  if(m.nota) l.push(m.nota, '');
+  l.push('CUMPLIMIENTO');
+  m.its.forEach(x=>l.push('• '+x.t+(x.peso!=null?' (peso '+cmaPct(x.peso,0)+')':'')+': '+cmaPct(x.cump)+(x.det?' — '+x.det:'')));
+  l.push('• Cumplimiento ponderado: '+cmaPct(m.cumpl), '• Premio por excelencia: '+cmaPct(m.premio), '• Puntos adicionales que cuentan: '+cmaPct(m.ptsCuentan));
+  if(m.extra) l.push('• Puntos extra manuales: '+cmaPct(m.extra));
+  l.push('• Total cumplimiento: '+cmaPct(m.total), '');
+  if(m.det.length){ l.push('DETALLE DE PUNTOS ADICIONALES'); m.det.forEach(x=>l.push('• '+x.n+': '+x.cant+' → '+cmaPct(x.tot)+(x.cuenta?' (cuenta)':' (no cuenta: no llegaste al mínimo de cumplimiento)'))); l.push(''); }
+  l.push('PAGO', '• Salario variable base: '+cmMoney(m.base)); if(m.aj) l.push('• Ajuste: '+cmMoney(m.aj)); l.push('• TOTAL A PAGAR: '+cmMoney(m.pago), '', 'POR QUÉ SE PAGÓ ASÍ'); m.reglas.forEach(x=>l.push('• '+x));
+  l.push('', 'En el Excel adjunto está tu detalle completo y tus ventas por cliente.', '', 'Cordialmente,', 'Duvier Trujillo', 'IT - ILUMAX', '3104705959 | analistadata@ilumax.com.co');
+  return l.join('\n');
+}
+function cmaHtml(m){
+  const E = reabastEsc, td = (v,a)=>`<td style="border:1px solid #d1d5db;padding:4px 8px;text-align:${a||'right'};">${v}</td>`, th = (v,a)=>`<th style="border:1px solid #d1d5db;padding:4px 8px;background:#f3f4f6;text-align:${a||'right'};">${v}</th>`;
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111827;line-height:1.5;">
+<p>${E(m.saludo)},</p><p>Te compartimos la liquidación de tu comisión de <b>${E(m.mes)}</b>, aprobada por Gerencia.</p>
+${m.nota?`<p>${E(m.nota).replace(/\n/g,'<br>')}</p>`:''}
+<table style="border-collapse:collapse;font-size:13px;margin:6px 0 10px;"><thead><tr>${th('Ítem','left')}${th('Peso')}${th('Cumplimiento')}${th('Detalle','left')}</tr></thead><tbody>
+${m.its.map(x=>`<tr>${td(E(x.t),'left')}${td(x.peso!=null?cmaPct(x.peso,0):'')}${td(cmaPct(x.cump))}${td(E(x.det),'left')}</tr>`).join('')}
+<tr>${td('<b>Cumplimiento ponderado</b>','left')}${td('')}${td('<b>'+cmaPct(m.cumpl)+'</b>')}${td('','left')}</tr>
+<tr>${td('Premio por excelencia','left')}${td('')}${td(cmaPct(m.premio))}${td('','left')}</tr>
+<tr>${td('Puntos adicionales que cuentan','left')}${td('')}${td(cmaPct(m.ptsCuentan))}${td('','left')}</tr>
+${m.extra?`<tr>${td('Puntos extra manuales','left')}${td('')}${td(cmaPct(m.extra))}${td('','left')}</tr>`:''}
+<tr>${td('<b>Total cumplimiento</b>','left')}${td('')}${td('<b>'+cmaPct(m.total)+'</b>')}${td('','left')}</tr></tbody></table>
+${m.det.length?`<p style="margin:8px 0 4px;"><b>Detalle de puntos adicionales</b></p><ul style="margin:0 0 8px 18px;padding:0;">${m.det.map(x=>`<li>${E(x.n)}: ${x.cant} → ${cmaPct(x.tot)} ${x.cuenta?'<b style="color:#16a34a;">(cuenta)</b>':'<span style="color:#b45309;">(no cuenta: no llegaste al mínimo de cumplimiento)</span>'}</li>`).join('')}</ul>`:''}
+<p style="margin:8px 0 4px;"><b>Pago</b></p><table style="border-collapse:collapse;font-size:13px;margin-bottom:10px;"><tbody>
+<tr>${td('Salario variable base','left')}${td(cmMoney(m.base))}</tr>${m.aj?`<tr>${td('Ajuste','left')}${td(cmMoney(m.aj))}</tr>`:''}
+<tr>${td('<b>TOTAL A PAGAR</b>','left')}${td('<b>'+cmMoney(m.pago)+'</b>')}</tr></tbody></table>
+<p style="margin:8px 0 4px;"><b>Por qué se pagó así</b></p><ul style="margin:0 0 10px 18px;padding:0;">${m.reglas.map(x=>`<li>${E(x)}</li>`).join('')}</ul>
+<p>En el Excel adjunto está tu detalle completo y tus ventas por cliente.</p>
+<p>Cordialmente,<br>Duvier Trujillo<br>IT - ILUMAX<br>3104705959 | analistadata@ilumax.com.co</p></div>`;
+}
+async function cmaExcelBlob(p){
+  await ppCargarExcelJS();
+  const m = cmaModelo(p, ''), wb = new ExcelJS.Workbook(); wb.creator = 'ILUMAX';
+  const ws = wb.addWorksheet('Liquidación', {views:[{showGridLines:false}]});
+  [3,46,10,20,20,16,16].forEach((w,i)=>ws.getColumn(i+1).width = w);
+  const F = (b,sz,col)=>({name:'Arial', bold:!!b, size:sz||10, color:col?{argb:col}:undefined}), M = '$#,##0', P = '0.0%';
+  const put = (r,c,v,fmt,font,fill,al)=>{ const x = ws.getCell(r,c); x.value = v; x.font = font||F(); if(fmt) x.numFmt = fmt; if(fill) x.fill = {type:'pattern',pattern:'solid',fgColor:{argb:fill}}; if(al) x.alignment = al; return x; };
+  const hd = (r,c,v)=>put(r,c,v,null,F(1,10,'FFFFFFFF'),'FF0F172A',{horizontal:'center',wrapText:true});
+  put(2,2,'Liquidación de comisiones — '+m.mes, null, F(1,14)); put(3,2,p.nombre+' · '+p.cargo, null, F(1,12));
+  put(4,2,'ILUMAX · Aprobado por Gerencia. '+(CMA.reglas.minPago>0?'No se paga bajo '+cmPct(CMA.reglas.minPago,0)+' de cumplimiento.':'Pago proporcional al cumplimiento, sin mínimo.')+' Puntos adicionales desde '+cmPct(CMA.reglas.umbralPts||0.85,0)+'.', null, {name:'Arial',italic:true,size:9,color:{argb:'FF475569'}});
+  ['Ítem','Peso','Presupuesto','Real','% Cumplimiento','Resultado'].forEach((t,j)=>hd(6,2+j,t));
+  let r = 7;
+  p.items.forEach(x=>{ const esPct = x.ppto!=null && x.ppto<1000; [x.n,x.peso,x.ppto,x.real,x.cump,x.res].forEach((v,j)=>put(r,2+j,v,[null,P,esPct?'0.0':M,esPct?'0.0':M,P,P][j])); r++; });
+  const ln = (lab,v,fmt,b,fill)=>{ put(r,2,lab,null,F(b),fill); const x = put(r,7,v,fmt,F(b),fill); r++; return x; };
+  ln('Cumplimiento ponderado (venta + recaudo)', p.cumpl, P, 1); ln('Premio excelencia (según tabla)', p.premio, P); ln('Puntos adicionales que cuentan', p.ptsCuentan, P); ln('Puntos extra manuales', p.extra, P); ln('Total cumplimiento (ponderado + premio + puntos)', p.total, P, 1); r++;
+  ln('Salario variable base', p.base, M); ln('Total a pagar definitivo', p.pago, M, 1, 'FFDCFCE7'); if(p.aj) ln('Ajuste ± ($)', p.aj, M); r++;
+  put(r,2,'Puntos adicionales — detalle',null,F(1,10,'FFFFFFFF'),'FF0F172A'); ['%','Cantidad','% que suma','¿Cuenta?'].forEach((t,j)=>hd(r,3+j,t)); r++;
+  m.det.forEach(x=>{ const pt = p.pts.find(y=>y.n===x.n)||{}; put(r,2,x.n); put(r,3,pt.pct,P); put(r,4,x.cant,'0.##'); put(r,5,x.tot,P); put(r,6,x.cuenta?'Sí':'No (menor al mínimo)',null,F(),x.cuenta?'FFDCFCE7':'FFFEF3C7'); r++; });
+  r++; ws.mergeCells(r,2,r+3,7); put(r,2,'Cómo se calculó: '+m.reglas.join(' '), null, F(0,10), null, {wrapText:true,vertical:'top'});
+  const cs = wb.addWorksheet('Ventas por cliente', {views:[{showGridLines:false,state:'frozen',ySplit:1}]});
+  [58,10,20,10].forEach((w,i)=>cs.getColumn(i+1).width = w);
+  ['Cliente (ventas del mes, sin IVA)','Facturas','Venta sin IVA','¿Nuevo?'].forEach((t,j)=>{ const x = cs.getCell(1,1+j); x.value = t; x.font = F(1,10,'FFFFFFFF'); x.fill = {type:'pattern',pattern:'solid',fgColor:{argb:'FF0F172A'}}; });
+  p.clientes.forEach((c,i)=>{ [c.cliente,c.fact,c.venta,c.nuevo].forEach((v,j)=>{ const x = cs.getCell(2+i,1+j); x.value = v; x.font = F(cmaN(c.cliente)==='total'); if(j===2) x.numFmt = M; }); });
+  const buf = await wb.xlsx.writeBuffer();
+  return {blob:new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), nombre:'Comisiones_'+CMA.anio+'-'+cmaN(CMA.mes)+'_'+p.nombre.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9]+/g,'_')+'.xlsx'};
+}
+function cmaPintar(){
+  const o = document.getElementById('cm-apr-ov'); if(!o) return; const E = reabastEsc, mes = CMA.mes?CMA.mes+' '+CMA.anio:'';
+  const sel = CMA.sel>=0 ? CMA.pers[CMA.sel] : null;
+  const filas = CMA.pers.map((p,i)=>{ const cc = cmaCCde(p), env = CMA.env[p.nombre];
+    return `<tr style="${i===CMA.sel?'background:#eff6ff;':''}"><td style="text-align:left"><b>${E(p.nombre)}</b><br><span class="arte-mu" style="font-size:10.5px;">${E(p.cargo)}</span></td><td style="text-align:right;font-weight:700;">${cmMoney(p.pago)}</td>
+    <td><input class="inp" style="width:220px;padding:3px 6px;font-size:12px;" placeholder="correo@ilumax.com.co" value="${E(cmaCorreoDe(p.nombre))}" onchange="cmaGuardarCorreo(${JSON.stringify(p.nombre).replace(/"/g,'&quot;')},this.value)"></td>
+    <td style="text-align:left;font-size:11px;">${cmaEsJo(p.nombre)?'<span class="arte-mu">sin copia</span>':cmaEsCi(p.nombre)?'<span class="arte-mu">—</span>':cc?E(cc):'<span style="color:#b45309;">falta correo de Cindy</span>'}</td>
+    <td style="text-align:left;font-size:11px;">${env?'<span style="color:#16a34a;">✔ enviado '+E(String(env).slice(0,16).replace('T',' '))+'</span>':'<span class="arte-mu">pendiente</span>'}</td>
+    <td style="white-space:nowrap;"><button class="btn btn-g btn-xs" onclick="CMA.sel=${i};cmaPintar()">👁 Ver</button> <button class="btn btn-g btn-xs" onclick="cmaCopiar(${i})">📋 Copiar</button> <button class="btn btn-g btn-xs" onclick="cmaBajar(${i})">⬇ Excel</button> <button class="btn btn-p btn-xs" onclick="cmaEnviar(${i})">✉️ Enviar</button></td></tr>`; }).join('');
+  const m = sel ? cmaModelo(sel, CMA.nota) : null;
+  o.innerHTML = `<div class="mo" style="max-width:1120px;"><div class="mh"><div class="mt">📬 Comisiones aprobadas por Gerencia${mes?' — '+E(mes):''}</div><button class="mx" onclick="document.getElementById('cm-apr-ov').classList.remove('on')">✕</button></div>
+  <div class="mb"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+    <button class="btn btn-bl btn-sm" onclick="document.getElementById('cma-file').click()">📥 Subir el Excel aprobado</button><input type="file" id="cma-file" accept=".xlsx" style="display:none" onchange="cmaSubir(this)">
+    <label style="font-size:12px;">Copia (Cindy) en todos, menos Johanna: <input class="inp" style="width:230px;padding:3px 6px;font-size:12px;" placeholder="correo de Cindy" value="${E((CMA.correos||{}).__cc||'')}" onchange="cmaGuardarCorreo('__cc',this.value).then(cmaPintar)"></label>
+    ${CMA.pers.length?'<button class="btn btn-g btn-sm" onclick="cmaEnviarTodos()">✉️ Enviar a todos los pendientes</button>':''}</div>
+  ${CMA.aviso?`<div class="alert" style="font-size:12px;margin-bottom:8px;">${E(CMA.aviso)}</div>`:''}
+  ${CMA.pers.length?`<div class="tw"><table style="font-size:12px;"><thead><tr><th style="text-align:left">Colaborador</th><th>A pagar</th><th>Correo</th><th style="text-align:left">Con copia a</th><th style="text-align:left">Estado</th><th></th></tr></thead><tbody>${filas}</tbody></table></div>
+  <div class="arte-mu" style="font-size:11px;margin:6px 0;">Cada correo y cada Excel llevan solo los datos de esa persona. Se envía uno por uno, a un solo destinatario (más la copia a Cindy cuando aplica).</div>
+  ${sel?`<label style="font-size:11.5px;">Nota adicional para ${E(sel.nombre)} (opcional)<br><textarea class="inp" rows="2" style="width:100%;" oninput="CMA.nota=this.value;cmaVer()">${E(CMA.nota)}</textarea></label>
+  <div class="arte-mu" style="font-size:11px;margin-top:6px;"><b>Asunto:</b> ${E(cmaAsunto(sel))}</div>
+  <div id="cma-prev" style="border:1px solid var(--b2);border-radius:8px;padding:12px;margin-top:6px;background:#fff;max-height:42vh;overflow:auto;">${cmaHtml(m)}</div>`:'<div class="arte-mu" style="font-size:12px;">Pulsa «👁 Ver» en una persona para ver su correo.</div>'}`
+  :'<div class="arte-mu" style="padding:14px;">Sube el Excel que aprobó Gerencia (el mismo formato del botón «⬇ Excel»). Si lo editaron en Excel, vale tal cual. Armo un correo y un Excel por persona.</div>'}</div>
+  <div class="mf"><button class="btn btn-g" onclick="document.getElementById('cm-apr-ov').classList.remove('on')">Cerrar</button></div></div>`;
+}
+function cmaVer(){ const p = CMA.sel>=0?CMA.pers[CMA.sel]:null, e = document.getElementById('cma-prev'); if(p&&e) e.innerHTML = cmaHtml(cmaModelo(p, CMA.nota)); }
+const cmaAsunto = p=>'Comisiones '+CMA.mes+' '+CMA.anio+' — '+p.nombre;
+async function cmaCopiar(i){
+  CMA.sel = i; cmaPintar(); const el = document.getElementById('cma-prev'), html = el.innerHTML;
+  try{
+    if(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write){ await navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([html],{type:'text/html'}), 'text/plain':new Blob([el.innerText],{type:'text/plain'})})]); }
+    else { const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand('copy'); s.removeAllRanges(); }
+    toast('📋 Correo de '+CMA.pers[i].nombre+' copiado. Pégalo en Outlook y adjunta su Excel (⬇ Excel)','ok');
+  }catch(e){ toast('No pude copiar automáticamente: selecciona el texto y copia con Ctrl+C','wa'); }
+}
+async function cmaBajar(i){ try{ const x = await cmaExcelBlob(CMA.pers[i]); ocpDescargar(x.blob, x.nombre); }catch(e){ toast('No pude generar el Excel: '+e.message,'er'); } }
+async function cmaEnvio1(i){
+  const p = CMA.pers[i], para = ocpListaCorreos(cmaCorreoDe(p.nombre)); if(para.length!==1) throw new Error('Falta un correo válido para '+p.nombre);
+  const cc = cmaCCde(p), x = await cmaExcelBlob(p); let url = '', nombreSt = '';
+  if(ocpMetodoCorreo()==='outlook'){ url = URL.createObjectURL(x.blob); }
+  else { nombreSt = 'cm_'+(crypto.randomUUID?crypto.randomUUID():Date.now()+''+Math.random().toString(36).slice(2))+'.xlsx'; url = await ocSubirAdjunto(new File([x.blob], nombreSt, {type:x.blob.type})); nombreSt = url.split('/').pop(); }
+  try{ await ocpEnviarCorreoServidor({para:para[0], cc, asunto:cmaAsunto(p), cuerpo:cmaTexto(cmaModelo(p, CMA.nota)), adjuntos:[{url, nombre:x.nombre}]}); }
+  finally{
+    if(url.startsWith('blob:')) URL.revokeObjectURL(url);
+    else if(nombreSt) fetch(`${SB_REABAST_URL}/storage/v1/object/oc-adjuntos/${nombreSt}`, {method:'DELETE', headers:{apikey:SB_REABAST_KEY, Authorization:'Bearer '+SB_REABAST_KEY}}).catch(()=>{});   // el Excel de cada persona no queda guardado
+  }
+  CMA.env[p.nombre] = new Date().toISOString(); await cmSave('com_enviados_'+CMA.anio+'_'+cmaN(CMA.mes), CMA.env);
+}
+async function cmaListo(){ try{ await ocpCargarCC(); }catch(e){} if(!ocpCorreoListo()){ toast('Primero conecta el correo (Outlook o Gmail) en el paso «Enviar OCI» de cualquier orden de compra','wa'); return false; } return true; }
+async function cmaEnviar(i){
+  const p = CMA.pers[i]; if(!ocpListaCorreos(cmaCorreoDe(p.nombre)).length){ toast('Escribe el correo de '+p.nombre,'wa'); return; }
+  const cc = cmaCCde(p); if(!cc && !cmaEsJo(p.nombre) && !cmaEsCi(p.nombre) && !confirm('No hay correo de Cindy para la copia. ¿Enviar a '+p.nombre+' sin copia?')) return;
+  if(!(await cmaListo())) return;
+  if(!confirm('Enviar a '+p.nombre+' ('+cmaCorreoDe(p.nombre)+')'+(cc?' con copia a '+cc:'')+' su liquidación de '+CMA.mes+' ('+cmMoney(p.pago)+') con su Excel?')) return;
+  try{ await cmaEnvio1(i); toast('📧 Enviado a '+p.nombre,'ok'); }catch(e){ console.error(e); toast('No se pudo enviar a '+p.nombre+': '+e.message,'er'); }
+  cmaPintar();
+}
+async function cmaEnviarTodos(){
+  const idx = CMA.pers.map((p,i)=>i).filter(i=>!CMA.env[CMA.pers[i].nombre] && ocpListaCorreos(cmaCorreoDe(CMA.pers[i].nombre)).length===1);
+  if(!idx.length){ toast('No hay pendientes con correo','wa'); return; }
+  if(!(await cmaListo())) return;
+  const sinCC = !ocpListaCorreos(CMA.correos.__cc||'').length;
+  if(!confirm('Voy a enviar '+idx.length+' correos individuales (uno por persona, con su Excel)'+(sinCC?' SIN copia a Cindy (falta su correo)':' con copia a Cindy, menos Johanna')+':\n\n'+idx.map(i=>'• '+CMA.pers[i].nombre+' — '+cmMoney(CMA.pers[i].pago)).join('\n')+'\n\n¿Enviar?')) return;
+  let ok = 0, mal = [];
+  for(const i of idx){ try{ await cmaEnvio1(i); ok++; }catch(e){ mal.push(CMA.pers[i].nombre+': '+e.message); } cmaPintar(); }
+  toast('📧 Enviados '+ok+' de '+idx.length+(mal.length?' · fallaron: '+mal.join(' | '):''), mal.length?'wa':'ok');
+}
+
 function cmNuevosAct(){ const ex = ((CM.man||{})._noNuevo)||{}, o = {}; Object.keys(CM.nuevos||{}).forEach(k=>{ if(!ex[k]) o[k] = CM.nuevos[k]; }); return o; }
 async function cmNoNuevo(cli, quitar){
   CM.man = CM.man||{}; CM.man._noNuevo = CM.man._noNuevo||{};
