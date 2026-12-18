@@ -36384,9 +36384,35 @@ async function cmaSubir(inp){
     const d = cmaParse(wb); CMA.pers = d.pers; CMA.mes = d.mes; CMA.anio = d.anio; CMA.reglas = d.reglas; CMA.sel = -1; CMA.env = {};
     CMA.aviso = d.sinValor ? '⚠️ '+d.sinValor+' colaborador(es) sin valores calculados. Abre el Excel en Excel, guárdalo (Ctrl+G) y vuélvelo a subir.' : '';
     try{ CMA.env = (await cmCfg('com_enviados_'+CMA.anio+'_'+cmaN(CMA.mes))) || {}; }catch(e){}
+    await cmaAutoCorreos();
     toast('✅ Leí '+d.pers.length+' colaboradores de «'+f.name+'»','ok');
   }catch(e){ console.error(e); toast('No pude leer el Excel: '+e.message,'er'); }
   cmaPintar();
+}
+// Completa los correos que faltan con los de la tabla de usuarios (solo si el nombre coincide y es único)
+async function cmaAutoCorreos(){
+  try{
+    const us = await sb.get('usuarios','activo=eq.true&select=nombre,email'), m = {};
+    (us||[]).forEach(u=>{ const k = cmaN(u.nombre); if(!k||!u.email) return; (m[k] = m[k]||[]).push(String(u.email).trim()); });
+    let n = 0; CMA.correos = CMA.correos||{};
+    CMA.pers.forEach(p=>{ const c = m[cmaN(p.nombre)]; if(!CMA.correos[p.nombre] && c && c.length===1){ CMA.correos[p.nombre] = c[0]; n++; } });
+    const ci = CMA.pers.find(p=>cmaEsCi(p.nombre)); if(!CMA.correos.__cc && ci){ const c = m[cmaN(ci.nombre)]; if(c && c.length===1){ CMA.correos.__cc = c[0]; n++; } }
+    if(n){ await cmSave('com_correos', CMA.correos); toast('Completé '+n+' correo(s) desde la tabla de usuarios. Revisa los que falten.','ok'); }
+  }catch(e){ console.warn('cmaAutoCorreos', e); }
+}
+// Borrador .eml para Outlook clásico: al abrirlo (doble clic) sale la ventana de redactar con Para, Cc, asunto, cuerpo y el Excel adjunto; tú revisas y le das Enviar
+async function cmaEml(i){
+  try{
+    const p = CMA.pers[i], para = ocpListaCorreos(cmaCorreoDe(p.nombre)); if(para.length!==1){ toast('Escribe primero el correo de '+p.nombre,'wa'); return; }
+    const cc = cmaCCde(p), x = await cmaExcelBlob(p), html = cmaHtml(cmaModelo(p, CMA.nota)), buf = await x.blob.arrayBuffer();
+    const b64 = (str)=>str.replace(/(.{76})/g,'$1\r\n'), u8 = t=>btoa(unescape(encodeURIComponent(t))), cod = t=>/^[\x20-\x7e]*$/.test(t)?t:'=?UTF-8?B?'+u8(t)+'?=';
+    const bd = '----=_ILUMAX_'+Date.now().toString(36);
+    const eml = ['X-Unsent: 1','To: '+para[0]].concat(cc?['Cc: '+cc]:[]).concat(['Subject: '+cod(cmaAsunto(p)),'MIME-Version: 1.0','Content-Type: multipart/mixed; boundary="'+bd+'"','',
+      '--'+bd,'Content-Type: text/html; charset="utf-8"','Content-Transfer-Encoding: base64','',b64(u8('<html><body>'+html+'</body></html>')),'',
+      '--'+bd,'Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; name="'+x.nombre+'"','Content-Transfer-Encoding: base64','Content-Disposition: attachment; filename="'+x.nombre+'"','',b64(ocpABase64(buf)),'','--'+bd+'--','']).join('\r\n');
+    ocpDescargar(new Blob([eml],{type:'message/rfc822'}), 'Borrador_'+x.nombre.replace(/\.xlsx$/,'')+'.eml');
+    toast('📨 Borrador de '+p.nombre+' descargado: ábrelo con doble clic (se abre en Outlook) y dale Enviar','ok');
+  }catch(e){ console.error(e); toast('No pude armar el borrador: '+e.message,'er'); }
 }
 function cmaCorreoDe(n){ return (CMA.correos||{})[n]||''; }
 async function cmaGuardarCorreo(clave, v){ CMA.correos = CMA.correos||{}; CMA.correos[clave] = String(v||'').trim(); await cmSave('com_correos', CMA.correos); }
@@ -36474,7 +36500,7 @@ function cmaPintar(){
     <td><input class="inp" style="width:220px;padding:3px 6px;font-size:12px;" placeholder="correo@ilumax.com.co" value="${E(cmaCorreoDe(p.nombre))}" onchange="cmaGuardarCorreo(${JSON.stringify(p.nombre).replace(/"/g,'&quot;')},this.value)"></td>
     <td style="text-align:left;font-size:11px;">${cmaEsJo(p.nombre)?'<span class="arte-mu">sin copia</span>':cmaEsCi(p.nombre)?'<span class="arte-mu">—</span>':cc?E(cc):'<span style="color:#b45309;">falta correo de Cindy</span>'}</td>
     <td style="text-align:left;font-size:11px;">${env?'<span style="color:#16a34a;">✔ enviado '+E(String(env).slice(0,16).replace('T',' '))+'</span>':'<span class="arte-mu">pendiente</span>'}</td>
-    <td style="white-space:nowrap;"><button class="btn btn-g btn-xs" onclick="CMA.sel=${i};cmaPintar()">👁 Ver</button> <button class="btn btn-g btn-xs" onclick="cmaCopiar(${i})">📋 Copiar</button> <button class="btn btn-g btn-xs" onclick="cmaBajar(${i})">⬇ Excel</button> <button class="btn btn-p btn-xs" onclick="cmaEnviar(${i})">✉️ Enviar</button></td></tr>`; }).join('');
+    <td style="white-space:nowrap;"><button class="btn btn-g btn-xs" onclick="CMA.sel=${i};cmaPintar()">👁 Ver</button> <button class="btn btn-g btn-xs" onclick="cmaCopiar(${i})">📋 Copiar</button> <button class="btn btn-g btn-xs" onclick="cmaBajar(${i})">⬇ Excel</button> <button class="btn btn-g btn-xs" title="Borrador para Outlook clásico: se abre con doble clic, ya con el Excel adjunto" onclick="cmaEml(${i})">📨 Borrador Outlook</button> <button class="btn btn-p btn-xs" onclick="cmaEnviar(${i})">✉️ Enviar</button></td></tr>`; }).join('');
   const m = sel ? cmaModelo(sel, CMA.nota) : null;
   o.innerHTML = `<div class="mo" style="max-width:1120px;"><div class="mh"><div class="mt">📬 Comisiones aprobadas por Gerencia${mes?' — '+E(mes):''}</div><button class="mx" onclick="document.getElementById('cm-apr-ov').classList.remove('on')">✕</button></div>
   <div class="mb"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
