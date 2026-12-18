@@ -1651,7 +1651,10 @@ function cxpTipoDoc(d) {
 const cxpDCruce = d => { const t = cxpTipoDoc(d); return (t || '—') + '-' + String(d.consec > 0 ? d.consec : 0).padStart(8, '0') + '-' + String(d.cuota || 0).padStart(2, '0'); };
 function plMas(seq, tipo, cons, cuenta, nit, m, notas) {
   let s = plPut(PL_TM, 0, plSeq(seq), 7); s = plPut(s, 21, tipo, 2); s = plPut(s, 24, cons, 8, 1); s = plPut(s, 32, cuenta, 8); s = plPut(s, 52, nit, 15);
-  const v = Math.abs(m.monto), db = m.monto < 0 ? v : 0, cr = m.monto > 0 ? v : 0;
+  // Con documento de cuenta por pagar elegido se aplica el SALDO ABIERTO del documento en Siesa (no lo que descontó el cliente): así el documento queda en 0.
+  // La diferencia con lo que pagó el cliente queda como descuadre del recibo, para contabilizarla a mano (impuesto, ajuste al peso, etc.).
+  const sd = m.doc ? Math.round(((m.doc.cr || 0) - (m.doc.db || 0)) * 100) / 100 : 0;
+  const v = m.doc && Math.abs(sd) > 0.004 ? Math.abs(sd) : Math.abs(m.monto), db = m.doc && Math.abs(sd) > 0.004 ? (sd > 0 ? v : 0) : (m.monto < 0 ? v : 0), cr = m.doc && Math.abs(sd) > 0.004 ? (sd < 0 ? v : 0) : (m.monto > 0 ? v : 0);
   s = plPut(s, 105, plAmt(db), 21); s = plPut(s, 126, plAmt(cr), 21); s = plPut(s, 189, plAmt(db), 21); s = plPut(s, 210, plAmt(cr), 21);
   s = plPut(s, 315, plTxt(notas), 255); s = plPut(s, 593, m.consec, 8, 1);
   // Cruce con el documento abierto de la cuenta por pagar (sucursal, tipo, cuota, vencimiento y fecha del propio documento) para que Siesa lo aplique y no cree una línea nueva
@@ -1943,6 +1946,8 @@ async function conPlanoGen() {
   const avisos = [];
   if (ajMano) avisos.push('El plano NO lleva la línea de AJUSTE AL PESO (' + fm(Math.abs(dfx)) + '): hazla a mano en Siesa mientras el recibo está en elaboración.');
   if (Math.abs(r.dif) > 10) avisos.push('Las facturas no cuadran con ICA / RTE IVA (diferencia ' + fm(r.dif) + ').');
+  const difCxp = mas.filter(m => m.doc && Math.abs(Math.abs((m.doc.cr || 0) - (m.doc.db || 0)) - Math.abs(m.monto)) > 0.5).map(m => (m.tipo || '') + ' ' + (m.doc.notas || '').slice(0, 22) + ': cliente descontó ' + fm(Math.abs(m.monto)) + ', saldo en Siesa ' + fm(Math.abs((m.doc.cr || 0) - (m.doc.db || 0))));
+  if (difCxp.length) avisos.push('Las cuentas por pagar se cruzaron por su SALDO en Siesa (queda en 0). Estas difieren de lo que descontó el cliente y quedan en el descuadre del recibo para contabilizar a mano:\n  ' + difCxp.join('\n  '));
   const pend = conPend();
   if (r.chk !== 0) avisos.push('El plano quedó DESCUADRADO por ' + fm(r.chk) + (pend.length && !ctaP ? ' (hay ' + pend.length + ' pendiente(s) por ' + fm(pend.reduce((a, x) => a + x.monto, 0)) + ' sin cuenta)' : '') + '. Se descargó igual: complétalo en Siesa mientras está en elaboración.');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([r.txt], { type: 'text/plain;charset=iso-8859-1' })); a.download = 'Plano_' + o.tipo + '_' + (String(its[0].cli || nitC).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28) || o.cons) + '.txt'; a.click();
