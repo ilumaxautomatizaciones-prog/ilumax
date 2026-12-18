@@ -35971,6 +35971,7 @@ async function renderCtComisiones(el){
 }
 function cmPintar(){
   const el = document.getElementById(CM.dest||'ct-tab-content'); if(!el || (!CM.dest && CT.tabActivo!=='comisiones')) return;
+  if(CM.vista==='apr'){ cmaTab(el); return; }
   const R = CM.reglas, F = cmCalcular(), E = reabastEsc, jq = s=>JSON.stringify(s).replace(/"/g,'&quot;');
   const TB = F.reduce((a,x)=>a+(Number(x.p.base)||0),0), TP = F.reduce((a,x)=>a+x.pagoFin,0), TT = F.reduce((a,x)=>a+x.teorico,0);
   const inp = (w,id,v)=>`<input class="inp" type="number" step="any" id="${id}" value="${v}" style="width:${w}px;padding:3px 6px;font-size:12px;">`;
@@ -36016,13 +36017,12 @@ function cmPintar(){
     </td></tr>` : '';
     return `<tr style="cursor:pointer;" onclick="CM.abierto[${q}]=!CM.abierto[${q}];cmPintar()"><td><b>${ab?'▾':'▸'} ${E(p.nombre)}</b></td><td class="arte-mu">${p.cargo==='coord'?'Coordinador':p.cargo==='lider'?'Líder':'Vendedor'}</td><td style="text-align:right;">${cmMoney(p.base)}</td><td style="text-align:center;">${cc(x.cum)}</td><td style="text-align:center;">${x.prem?cmPct(x.prem,0):'—'}</td><td style="text-align:center;">${x.ptsOtro?cmPct(x.ptsOtro,0):'—'}</td><td style="text-align:center;line-height:1.2;">${x.mixPct==null||x.p.sinPts?'—':`<b>${cmPct(x.mixPct)}</b><div class="arte-mu" style="font-size:10px;">${x.mixAp?'+'+cmPct(x.mixAp,0)+' pts':'sin pts'}</div>`}</td><td style="text-align:center;font-weight:700;">${cmPct(x.tot)}</td><td style="text-align:right;color:#475569;" title="Lo que correspondería según el % real (total matriz × salario variable), sin la regla del mínimo">${cmMoney(x.teorico)}</td><td style="text-align:right;font-weight:800;color:var(--bl);" title="${E(x.nota)}">${cmMoney(x.pagoFin)}${x.aj?' <span class="arte-mu" title="Incluye ajuste">±</span>':''}</td><td class="arte-mu" style="font-size:10.5px;">${E(x.nota)}</td><td style="white-space:nowrap;"><button class="btn btn-g btn-xs" title="Editar colaborador" onclick="event.stopPropagation();cmPersEdit(${q})">✏️</button> <button class="btn btn-rd btn-xs" title="Quitar colaborador" onclick="event.stopPropagation();cmPersDel(${q})">🗑️</button></td></tr>`+det; }).join('');
   const meses = cmMesLista().map(m=>`<option value="${m}" ${m===CM.mes?'selected':''}>${RV_MESES_L[parseInt(m.slice(5),10)-1]} ${m.slice(0,4)}</option>`).join('');
-  el.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
-      <select class="inp" style="width:auto;" onchange="CM.mes=this.value;renderCtComisiones(document.getElementById(CM.dest||'ct-tab-content'))">${meses}</select>
+  el.innerHTML = cmVistaBar(meses)+`<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
       <button class="btn btn-bl btn-sm" onclick="cmSiesa()"><i class="ic-sync"></i> Actualizar desde Siesa</button>
       <button class="btn btn-g btn-sm" onclick="cmPersAdd()">+ Colaborador</button>
       <button class="btn btn-g btn-sm" onclick="cmExcel()">⬇ Excel</button>
       <button class="btn btn-bl btn-sm" onclick="cmCorreoAbrir()">✉️ Correo del mes</button>
-      <button class="btn btn-p btn-sm" onclick="cmaAbrir()" title="Sube el Excel aprobado por Gerencia y envía a cada colaborador su correo y su Excel">📬 Comisiones aprobadas</button>
+      <button class="btn btn-p btn-sm" onclick="cmaAbrir()" title="Pestaña con el Excel aprobado por Gerencia de este mes: correo y Excel para cada colaborador, y marcar los que ya se enviaron">📬 Comisiones aprobadas</button>
       <button class="btn btn-g btn-sm" onclick="document.getElementById('cm-imp-file').click()">📥 Subir puntos del mes</button><input type="file" id="cm-imp-file" accept=".xlsx,.xls" style="display:none" onchange="cmImportarPuntos(this)">
       <button class="btn btn-g btn-sm" onclick="document.getElementById('cm-rec-file').click()">📥 Subir recaudo (ppto vs ejecución)</button><input type="file" id="cm-rec-file" accept=".xlsx,.xls" style="display:none" onchange="cmImportarRecaudo(this)">
       <span class="arte-mu" style="font-size:11px;">${E(CM.fuente)} · ppto: ${E(CM.pptoFuente||'Mi equipo')}</span>
@@ -36372,12 +36372,31 @@ function cmaParse(wb){
   if(!out.pers.length) throw new Error('No encontré las hojas de los colaboradores.');
   return out;
 }
-async function cmaAbrir(){
-  const o = document.getElementById('cm-apr-ov') || document.body.appendChild(Object.assign(document.createElement('div'), {id:'cm-apr-ov', className:'ov'}));
+const cmaMk = ()=>CM.mes||'';
+// Carga lo guardado del mes seleccionado (Excel aprobado, correos, enviados). Si ya está cargado ese mes no repite.
+async function cmaCargarMes(){
+  if(CMA.mk===cmaMk() && CMA.cargado) return;
+  CMA.mk = cmaMk(); CMA.cargado = false; CMA.pers = []; CMA.mes = ''; CMA.anio = ''; CMA.reglas = {}; CMA.aviso = ''; CMA.archivo = ''; CMA.subido = ''; CMA.sel = -1; CMA.env = {};
   try{ CMA.correos = (await cmCfg('com_correos')) || {}; }catch(e){ CMA.correos = CMA.correos||{}; }
-  // Si ya se subió el Excel aprobado, se recupera (queda guardado) para no subirlo otra vez
-  if(!CMA.pers.length){ try{ const g = await cmCfg('com_aprobadas'); if(g && g.pers && g.pers.length){ CMA.pers = g.pers; CMA.mes = g.mes||''; CMA.anio = g.anio||''; CMA.reglas = g.reglas||{}; CMA.aviso = g.aviso||''; CMA.archivo = g.archivo||''; CMA.subido = g.subido||''; CMA.sel = -1; CMA.env = (await cmCfg('com_enviados_'+CMA.anio+'_'+cmaN(CMA.mes))) || {}; } }catch(e){ console.warn('com_aprobadas', e); } }
-  o.classList.add('on'); cmaPintar();
+  try{ const g = await cmCfg('com_aprobadas_'+cmaMk()); if(g && g.pers && g.pers.length){ CMA.pers = g.pers; CMA.mes = g.mes||''; CMA.anio = g.anio||''; CMA.reglas = g.reglas||{}; CMA.aviso = g.aviso||''; CMA.archivo = g.archivo||''; CMA.subido = g.subido||''; } }catch(e){ console.warn('com_aprobadas', e); }
+  try{ CMA.env = (await cmCfg('com_enviados_'+cmaMk())) || {}; }catch(e){}
+  CMA.cargado = true;
+}
+// La vista «Aprobadas» es una pestaña del módulo Comisiones (junto al cálculo), por mes
+async function cmaAbrir(){ CM.vista = 'apr'; cmPintar(); }
+async function cmaTab(el){
+  const meses = cmMesLista().map(m=>`<option value="${m}" ${m===CM.mes?'selected':''}>${RV_MESES_L[parseInt(m.slice(5),10)-1]} ${m.slice(0,4)}</option>`).join('');
+  el.innerHTML = cmVistaBar(meses)+'<div id="cma-inline">'+cargaHtml('Cargando comisiones aprobadas')+'</div>';
+  await cmaCargarMes(); cmaPintar();
+}
+function cmVistaBar(meses){
+  const t = (v,txt)=>`<button class="btn ${CM.vista===v?'btn-bl':'btn-g'} btn-sm" onclick="CM.vista='${v}';cmPintar()">${txt}</button>`;
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;border-bottom:2px solid var(--b2);padding-bottom:8px;">${t('calc','🧮 Cálculo')}${t('apr','📬 Aprobadas')}<select class="inp" style="width:auto;margin-left:10px;" onchange="CM.mes=this.value;CM.vista==='apr'?cmPintar():renderCtComisiones(document.getElementById(CM.dest||'ct-tab-content'))">${meses}</select></div>`;
+}
+async function cmaMarcar(i,v){
+  const p = CMA.pers[i]; if(!p) return; if(v) CMA.env[p.nombre] = new Date().toISOString(); else delete CMA.env[p.nombre];
+  try{ await cmSave('com_enviados_'+cmaMk(), CMA.env); }catch(e){ toast('No pude guardar la marca','er'); }
+  cmaPintar();
 }
 async function cmaSubir(inp){
   const f = inp.files && inp.files[0]; if(!f) return; inp.value = '';
@@ -36385,10 +36404,10 @@ async function cmaSubir(inp){
     await ppCargarExcelJS(); const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await f.arrayBuffer());
     const d = cmaParse(wb); CMA.pers = d.pers; CMA.mes = d.mes; CMA.anio = d.anio; CMA.reglas = d.reglas; CMA.sel = -1; CMA.env = {};
     CMA.aviso = d.sinValor ? '⚠️ '+d.sinValor+' colaborador(es) sin valores calculados. Abre el Excel en Excel, guárdalo (Ctrl+G) y vuélvelo a subir.' : '';
-    try{ CMA.env = (await cmCfg('com_enviados_'+CMA.anio+'_'+cmaN(CMA.mes))) || {}; }catch(e){}
+    try{ CMA.env = (await cmCfg('com_enviados_'+cmaMk())) || {}; }catch(e){}
     await cmaAutoCorreos();
     CMA.archivo = f.name; CMA.subido = new Date().toLocaleString('es-CO');
-    try{ await cmSave('com_aprobadas', {mes:CMA.mes, anio:CMA.anio, reglas:CMA.reglas, pers:CMA.pers, aviso:CMA.aviso, archivo:CMA.archivo, subido:CMA.subido}); }catch(e){ console.warn('guardar com_aprobadas', e); toast('Leí el Excel pero no pude guardarlo para la próxima vez','wa'); }
+    try{ await cmSave('com_aprobadas_'+cmaMk(), {mes:CMA.mes, anio:CMA.anio, reglas:CMA.reglas, pers:CMA.pers, aviso:CMA.aviso, archivo:CMA.archivo, subido:CMA.subido}); }catch(e){ console.warn('guardar com_aprobadas', e); toast('Leí el Excel pero no pude guardarlo para la próxima vez','wa'); }
     toast('✅ Leí '+d.pers.length+' colaboradores de «'+f.name+'»','ok');
   }catch(e){ console.error(e); toast('No pude leer el Excel: '+e.message,'er'); }
   cmaPintar();
@@ -36499,17 +36518,16 @@ async function cmaExcelBlob(p){
   return {blob:new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), nombre:'Comisiones_'+CMA.anio+'-'+cmaN(CMA.mes)+'_'+p.nombre.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9]+/g,'_')+'.xlsx'};
 }
 function cmaPintar(){
-  const o = document.getElementById('cm-apr-ov'); if(!o) return; const E = reabastEsc, mes = CMA.mes?CMA.mes+' '+CMA.anio:'';
+  const inl = document.getElementById('cma-inline'), o = inl || document.getElementById('cm-apr-ov'); if(!o) return; const E = reabastEsc, mes = CMA.mes?CMA.mes+' '+CMA.anio:'';
   const sel = CMA.sel>=0 ? CMA.pers[CMA.sel] : null;
   const filas = CMA.pers.map((p,i)=>{ const cc = cmaCCde(p), env = CMA.env[p.nombre];
     return `<tr style="${i===CMA.sel?'background:#eff6ff;':''}"><td style="text-align:left"><b>${E(p.nombre)}</b><br><span class="arte-mu" style="font-size:10.5px;">${E(p.cargo)}</span></td><td style="text-align:right;font-weight:700;">${cmMoney(p.pago)}</td>
     <td><input class="inp" style="width:220px;padding:3px 6px;font-size:12px;" placeholder="correo@ilumax.com.co" value="${E(cmaCorreoDe(p.nombre))}" onchange="cmaGuardarCorreo(${JSON.stringify(p.nombre).replace(/"/g,'&quot;')},this.value)"></td>
     <td style="text-align:left;font-size:11px;">${cmaEsJo(p.nombre)?'<span class="arte-mu">sin copia</span>':cmaEsCi(p.nombre)?'<span class="arte-mu">—</span>':cc?E(cc):'<span style="color:#b45309;">falta correo de Cindy</span>'}</td>
-    <td style="text-align:left;font-size:11px;">${env?'<span style="color:#16a34a;">✔ enviado '+E(String(env).slice(0,16).replace('T',' '))+'</span>':'<span class="arte-mu">pendiente</span>'}</td>
+    <td style="text-align:left;font-size:11px;white-space:nowrap;"><label style="cursor:pointer;"><input type="checkbox" ${env?'checked':''} onchange="cmaMarcar(${i},this.checked)"> ${env?'<span style="color:#16a34a;">✔ enviado '+E(String(env).slice(0,16).replace('T',' '))+'</span>':'<span class="arte-mu">pendiente · marcar enviado</span>'}</label></td>
     <td style="white-space:nowrap;"><button class="btn btn-g btn-xs" onclick="CMA.sel=${i};cmaPintar()">👁 Ver</button> <button class="btn btn-g btn-xs" onclick="cmaCopiar(${i})">📋 Copiar</button> <button class="btn btn-g btn-xs" onclick="cmaBajar(${i})">⬇ Excel</button> <button class="btn btn-g btn-xs" title="Borrador para Outlook clásico: se abre con doble clic, ya con el Excel adjunto" onclick="cmaEml(${i})">📨 Borrador Outlook</button> <button class="btn btn-p btn-xs" onclick="cmaEnviar(${i})">✉️ Enviar</button></td></tr>`; }).join('');
   const m = sel ? cmaModelo(sel, CMA.nota) : null;
-  o.innerHTML = `<div class="mo" style="max-width:1120px;"><div class="mh"><div class="mt">📬 Comisiones aprobadas por Gerencia${mes?' — '+E(mes):''}</div><button class="mx" onclick="document.getElementById('cm-apr-ov').classList.remove('on')">✕</button></div>
-  <div class="mb"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+  const cuerpo = `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
     <button class="btn btn-bl btn-sm" onclick="document.getElementById('cma-file').click()">📥 Subir el Excel aprobado</button><input type="file" id="cma-file" accept=".xlsx" style="display:none" onchange="cmaSubir(this)">
     <label style="font-size:12px;">Copia (Cindy) en todos, menos Johanna: <input class="inp" style="width:230px;padding:3px 6px;font-size:12px;" placeholder="correo de Cindy" value="${E((CMA.correos||{}).__cc||'')}" onchange="cmaGuardarCorreo('__cc',this.value).then(cmaPintar)"></label>
     ${CMA.pers.length?'<button class="btn btn-g btn-sm" onclick="cmaEnviarTodos()">✉️ Enviar a todos los pendientes</button>':''}</div>
@@ -36520,8 +36538,8 @@ function cmaPintar(){
   ${sel?`<label style="font-size:11.5px;">Nota adicional para ${E(sel.nombre)} (opcional)<br><textarea class="inp" rows="2" style="width:100%;" oninput="CMA.nota=this.value;cmaVer()">${E(CMA.nota)}</textarea></label>
   <div class="arte-mu" style="font-size:11px;margin-top:6px;"><b>Asunto:</b> ${E(cmaAsunto(sel))}</div>
   <div id="cma-prev" style="border:1px solid var(--b2);border-radius:8px;padding:12px;margin-top:6px;background:#fff;max-height:42vh;overflow:auto;">${cmaHtml(m)}</div>`:'<div class="arte-mu" style="font-size:12px;">Pulsa «👁 Ver» en una persona para ver su correo.</div>'}`
-  :'<div class="arte-mu" style="padding:14px;">Sube el Excel que aprobó Gerencia (el mismo formato del botón «⬇ Excel»). Si lo editaron en Excel, vale tal cual. Armo un correo y un Excel por persona.</div>'}</div>
-  <div class="mf"><button class="btn btn-g" onclick="document.getElementById('cm-apr-ov').classList.remove('on')">Cerrar</button></div></div>`;
+  :'<div class="arte-mu" style="padding:14px;">Sube el Excel que aprobó Gerencia (el mismo formato del botón «⬇ Excel»). Si lo editaron en Excel, vale tal cual. Armo un correo y un Excel por persona.</div>'}`;
+  o.innerHTML = inl ? cuerpo : `<div class="mo" style="max-width:1120px;"><div class="mh"><div class="mt">📬 Comisiones aprobadas por Gerencia${mes?' — '+E(mes):''}</div><button class="mx" onclick="document.getElementById('cm-apr-ov').classList.remove('on')">✕</button></div><div class="mb">${cuerpo}</div><div class="mf"><button class="btn btn-g" onclick="document.getElementById('cm-apr-ov').classList.remove('on')">Cerrar</button></div></div>`;
 }
 function cmaVer(){ const p = CMA.sel>=0?CMA.pers[CMA.sel]:null, e = document.getElementById('cma-prev'); if(p&&e) e.innerHTML = cmaHtml(cmaModelo(p, CMA.nota)); }
 const cmaAsunto = p=>'Comisiones '+CMA.mes+' '+CMA.anio+' — '+p.nombre;
@@ -36544,7 +36562,7 @@ async function cmaEnvio1(i){
     if(url.startsWith('blob:')) URL.revokeObjectURL(url);
     else if(nombreSt) fetch(`${SB_REABAST_URL}/storage/v1/object/oc-adjuntos/${nombreSt}`, {method:'DELETE', headers:{apikey:SB_REABAST_KEY, Authorization:'Bearer '+SB_REABAST_KEY}}).catch(()=>{});   // el Excel de cada persona no queda guardado
   }
-  CMA.env[p.nombre] = new Date().toISOString(); await cmSave('com_enviados_'+CMA.anio+'_'+cmaN(CMA.mes), CMA.env);
+  CMA.env[p.nombre] = new Date().toISOString(); await cmSave('com_enviados_'+cmaMk(), CMA.env);
 }
 async function cmaListo(){ try{ await ocpCargarCC(); }catch(e){} if(!ocpCorreoListo()){ toast('Primero conecta el correo (Outlook o Gmail) en el paso «Enviar OCI» de cualquier orden de compra','wa'); return false; } return true; }
 async function cmaEnviar(i){
