@@ -4012,14 +4012,31 @@ function cblCss(){
 function cblNormPuertos(l){ (l||[]).forEach(b=>{ (b.items||[]).forEach(it=>{ const R = (CBL.rimRef||{})[ceNum(it.ref)]; if(R){ if(!it.rim && R.rim) it.rim = R.rim; if(!it.rimf && R.rimf) it.rimf = R.rimf; } }); if(!b.po && b.pd && !/buenaventura/i.test(b.pd)){ b.po = b.pd; b.pd = 'Buenaventura'; } else if(!b.pd) b.pd = 'Buenaventura'; }); return l; }
 function cblPlantaEst(eta){ if(!eta) return ''; try{ const d = new Date(eta+'T12:00:00'); d.setDate(d.getDate()+1); return _prodfIso(ocSumarHabiles(d,7)); }catch(e){ return ''; } }
 function cblPlantaSug(){ const e = document.getElementById('cbld-eta'), p = document.getElementById('cbld-planta'); if(e && p && !p.dataset.man) p.value = cblPlantaEst(e.value); }
+// Base única: los BL viven en la tabla bl_embarques (proyecto de Abastecimiento, junto a las órdenes de compra). El bloque viejo de configuración queda como copia de seguridad.
+async function blLeerBlob(){ const r = await sb.get('configuracion','clave=eq.cbl_embarques',{fresh:true}); const v = r && r[0] ? r[0].valor : null; const j = typeof v==='string' ? JSON.parse(v) : v; return (j && j.bls) || []; }
+async function blLeerBase(){
+  let filas = null;
+  try{ filas = await sbReabast.get('bl_embarques','select=id,datos&limit=5000',{fresh:true}); }catch(e){ console.warn('bl_embarques', e.message); }
+  if(Array.isArray(filas) && filas.length) return filas.map(f=>f.datos).filter(Boolean);
+  const blob = await blLeerBlob();
+  if(Array.isArray(filas) && !filas.length && blob.length){ try{ await blEscribirBase(blob, []); console.info('BL migrados a la base única:', blob.length); }catch(e){ console.warn('migración BL', e.message); } }
+  return blob;
+}
+async function blEscribirBase(bls, eliminados){
+  const h = Object.assign({}, sbReabast.headers, {'Prefer':'resolution=merge-duplicates,return=minimal'}), por = (typeof CU!=='undefined' && CU && CU.nombre) || '';
+  const filas = (bls||[]).map(b=>({id:b.id, bl:b.bl||null, datos:b, actualizado_en:new Date().toISOString(), actualizado_por:por}));
+  for(let i=0;i<filas.length;i+=40){ const r = await fetch(SB_REABAST_URL+'/rest/v1/bl_embarques?on_conflict=id',{method:'POST', headers:h, body:JSON.stringify(filas.slice(i,i+40))}); if(!r.ok) throw new Error('bl_embarques '+r.status+' '+(await r.text()).slice(0,160)); }
+  for(const id of (eliminados||[])){ const r = await fetch(SB_REABAST_URL+'/rest/v1/bl_embarques?id=eq.'+encodeURIComponent(id),{method:'DELETE', headers:sbReabast.headers}); if(!r.ok) throw new Error('bl_embarques borrar '+r.status); }
+  try{ if(typeof sbcInvalidar==='function') sbcInvalidar('R_bl_embarques'); }catch(e){}
+}
 async function cblCargar(forzar){
   if(CBL.cargado && !forzar) return;
   try{ const rr = await sb.get('configuracion','clave=eq.rim_por_ref'); const vr = rr && rr[0] ? rr[0].valor : null; CBL.rimRef = (typeof vr==='string' ? JSON.parse(vr) : vr) || {}; }catch(e){ CBL.rimRef = CBL.rimRef || {}; }
-  try{ const r = await sb.get('configuracion','clave=eq.cbl_embarques'); const v = r && r[0] ? r[0].valor : null; const j = typeof v==='string' ? JSON.parse(v) : v; CBL.bls = cblNormPuertos((j && j.bls) || []); CBL.cargado = true; }
+  try{ CBL.bls = cblNormPuertos(await blLeerBase()); CBL.cargado = true; }
   catch(e){ console.warn('BL del ERP:', e.message); }
 }
 async function cblGuardar(cambiados, eliminados){
-  let remoto = []; try{ const r = await sb.get('configuracion','clave=eq.cbl_embarques'); const v = r && r[0] ? r[0].valor : null; const j = typeof v==='string' ? JSON.parse(v) : v; remoto = (j && j.bls) || []; }catch(e){}
+  let remoto = []; try{ remoto = await blLeerBase(); }catch(e){}
   const m = new Map(remoto.map(b=>[b.id,b])); (cambiados||[]).forEach(b=>m.set(b.id,b)); (eliminados||[]).forEach(id=>m.delete(id));
   CBL.bls = cblNormPuertos([...m.values()]);
   // Tope: lo que Comercio Exterior asigna a los BL de una OC/referencia no puede superar lo que dice la orden de compra
@@ -4033,7 +4050,9 @@ async function cblGuardar(cambiados, eliminados){
       usado[k] = (usado[k]||0)+(Number(it.cant)||0); return true; }); });
     if(avisos.length && typeof toast==='function') toast('⚠ Cantidades limitadas a lo que dice la orden de compra:\n'+avisos.slice(0,6).join('\n')+(avisos.length>6?'\n… y '+(avisos.length-6)+' más':''),'wa');
   }catch(e){ console.warn('tope OC', e); }
-  await sb.upsert('configuracion', {clave:'cbl_embarques', valor:JSON.stringify({fecha:new Date().toISOString(), usuario:(CU&&CU.nombre)||'', bls:CBL.bls}), tipo:'json'}, 'clave');
+  const _ids = new Set((cambiados||[]).map(b=>b.id));
+  await blEscribirBase(CBL.bls.filter(b=>_ids.has(b.id)), eliminados||[]);   // base única
+  try{ await sb.upsert('configuracion', {clave:'cbl_embarques', valor:JSON.stringify({fecha:new Date().toISOString(), usuario:(CU&&CU.nombre)||'', bls:CBL.bls}), tipo:'json'}, 'clave'); }catch(e){ console.warn('copia de seguridad BL', e.message); }   // copia de seguridad
 }
 function cblUxCaja(ref){ const M = (REABAST.referenciasMaestro||{})[String(ref||'').trim()] || {}; const t = String(M.master_packaging||'').trim();
   // Acepta "24", "24 pcs", "24 pcs/ctn", "24 pcs per ctn"… (el maestro guarda "N pcs/ctn"); 0 o texto sin número → sin dato
@@ -8144,14 +8163,30 @@ function insppHtml(o, it, ix){
   return `<tr class="seg-exp-row" onclick="event.stopPropagation()"><td colspan="15" style="background:var(--s1);padding:8px 12px 12px 40px;"><div style="font-size:11px;font-weight:800;margin-bottom:6px;">🔍 Inspección de la referencia ${reabastEsc(it.referencia||'')} · ${insppListos(o.id,it)}/${INSPP_DEF.length} pasos</div><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:stretch;">${filas}</div></td></tr>`;
 }
 const EMB = { datos:{}, filtro:'gestion' };
+// Base única: las prealertas viven en la tabla oc_prealertas (junto a las órdenes de compra). El bloque viejo de configuración queda como copia de seguridad.
+async function embLeerBlob(){ const r = await sb.get('configuracion','clave=eq.oc_embarques',{fresh:true}); return (r && r[0] && r[0].valor) ? (typeof r[0].valor==='string' ? JSON.parse(r[0].valor) : r[0].valor)||{} : {}; }
+async function embLeerBase(){
+  let filas = null;
+  try{ filas = await sbReabast.get('oc_prealertas','select=oc_id,datos&limit=5000',{fresh:true}); }catch(e){ console.warn('oc_prealertas', e.message); }
+  if(Array.isArray(filas) && filas.length){ const m = {}; filas.forEach(f=>{ if(f.datos) m[f.oc_id] = f.datos; }); return m; }
+  const blob = await embLeerBlob();
+  if(Array.isArray(filas) && !filas.length && Object.keys(blob).length){ try{ await embEscribirBase(blob, Object.keys(blob)); console.info('Prealertas migradas a la base única:', Object.keys(blob).length); }catch(e){ console.warn('migración prealertas', e.message); } }
+  return blob;
+}
+async function embEscribirBase(mapa, ids){
+  const h = Object.assign({}, sbReabast.headers, {'Prefer':'resolution=merge-duplicates,return=minimal'}), por = (typeof CU!=='undefined' && CU && CU.nombre) || '';
+  const filas = (ids||[]).filter(id=>mapa[id]).map(id=>({oc_id:id, estado:mapa[id].estado||null, datos:mapa[id], actualizado_en:new Date().toISOString(), actualizado_por:por}));
+  for(let i=0;i<filas.length;i+=40){ const r = await fetch(SB_REABAST_URL+'/rest/v1/oc_prealertas?on_conflict=oc_id',{method:'POST', headers:h, body:JSON.stringify(filas.slice(i,i+40))}); if(!r.ok) throw new Error('oc_prealertas '+r.status+' '+(await r.text()).slice(0,160)); }
+}
 async function embCargar(){
-  try{ const r = await sb.get('configuracion','clave=eq.oc_embarques'); EMB.datos = (r && r[0] && r[0].valor) ? (JSON.parse(r[0].valor)||{}) : {}; }
+  try{ EMB.datos = await embLeerBase(); }
   catch(e){ console.warn('Cola de embarques:', e.message); }
 }
 async function embGuardar(ocId, fn){
-  let remoto = {}; try{ const r = await sb.get('configuracion','clave=eq.oc_embarques'); if(r && r[0] && r[0].valor) remoto = JSON.parse(r[0].valor)||{}; }catch(e){}
+  let remoto = {}; try{ remoto = await embLeerBase(); }catch(e){}
   remoto[ocId] = remoto[ocId] || EMB.datos[ocId] || {}; fn(remoto[ocId]); EMB.datos = remoto;
-  await sb.upsert('configuracion', {clave:'oc_embarques', valor:JSON.stringify(remoto), tipo:'json'}, 'clave');
+  await embEscribirBase(remoto, [ocId]);   // base única
+  try{ await sb.upsert('configuracion', {clave:'oc_embarques', valor:JSON.stringify(remoto), tipo:'json'}, 'clave'); }catch(e){ console.warn('copia de seguridad prealertas', e.message); }   // copia de seguridad
 }
 function embCola(){ return (REABAST.ordenesCompra||[]).filter(o=>EMB.datos[o.id] && (o.estado_general||'activa')==='activa').map(o=>({o, e:EMB.datos[o.id]})); }
 function embConteo(){ return embCola().filter(x=>x.e.estado!=='zarpo').length; }
