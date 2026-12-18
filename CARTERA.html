@@ -1640,14 +1640,22 @@ function plBanco(seq, tipo, cons, cuenta, valor, fecha, notas) {
   s = plPut(s, 115, plAmt(valor), 21); s = plPut(s, 493, 'CG' + plD(fecha), 40); return plPut(s, 533, plTxt(notas), 255);
 }
 // Línea MAS (cruce con documento del cliente en 2335959x): débito si el cliente descontó (monto negativo)
+// Identificador del documento de la cuenta por pagar tal como lo muestra Siesa (Saldos por documento): la factura del proveedor va en el TIPO.
+// Con consecutivo (01SB-00001210-00) el tipo es 01SB; sin consecutivo (01SB1213-00000000-00) el tipo es la factura completa (01SB1213) y el consecutivo 0.
+function cxpTipoDoc(d) {
+  if (!d) return ''; if (d.tipo) return d.tipo;
+  const m = String(d.notas || '').toUpperCase().match(/(\d{2}[A-Z]{2})\s*(\d{2,})/); if (!m) return '';
+  return d.consec > 0 ? m[1] : m[1] + m[2];
+}
 function plMas(seq, tipo, cons, cuenta, nit, m, notas) {
   let s = plPut(PL_TM, 0, plSeq(seq), 7); s = plPut(s, 21, tipo, 2); s = plPut(s, 24, cons, 8, 1); s = plPut(s, 32, cuenta, 8); s = plPut(s, 52, nit, 15);
   const v = Math.abs(m.monto), db = m.monto < 0 ? v : 0, cr = m.monto > 0 ? v : 0;
   s = plPut(s, 105, plAmt(db), 21); s = plPut(s, 126, plAmt(cr), 21); s = plPut(s, 189, plAmt(db), 21); s = plPut(s, 210, plAmt(cr), 21);
   s = plPut(s, 315, plTxt(notas), 255); s = plPut(s, 593, m.consec, 8, 1);
   // Cruce con el documento abierto de la cuenta por pagar (sucursal, tipo, cuota, vencimiento y fecha del propio documento) para que Siesa lo aplique y no cree una línea nueva
-  if (m.tipo && !(m.doc && m.doc.tipo)) s = plPut(s, 573, m.tipo, 20);   // VPP-755 va como VPP, no como MAS
-  if (m.doc) { s = plPut(s, 570, m.doc.suc || '001', 3, 1); if (m.doc.tipo) s = plPut(s, 573, m.doc.tipo, 20); s = plPut(s, 601, +m.doc.cuota || 0, 3, 1);   // la cuota del documento abierto (0 si es 0): antes «0 || 1» la volvía 1 y Siesa creaba un saldo nuevo (VPP-…-01) en vez de aplicar
+  const tDoc = cxpTipoDoc(m.doc);
+  if (m.tipo && !tDoc) s = plPut(s, 573, m.tipo, 20);   // VPP-755 va como VPP, no como MAS
+  if (m.doc) { s = plPut(s, 570, m.doc.suc || '001', 3, 1); if (tDoc) s = plPut(s, 573, tDoc, 20); s = plPut(s, 601, +m.doc.cuota || 0, 3, 1);   // la cuota del documento abierto (0 si es 0): antes «0 || 1» la volvía 1 y Siesa creaba un saldo nuevo (VPP-…-01) en vez de aplicar
     s = plPut(s, 614, plD(m.doc.vcto || m.doc.fecha), 8); s = plPut(s, 622, plD(m.doc.vcto || m.doc.fecha), 8); s = plPut(s, 630, plD(m.doc.fecha), 8); }
   else { s = plPut(s, 614, plD(m.fecha), 8); s = plPut(s, 622, plD(m.fecha), 8); s = plPut(s, 630, plD(m.fecha), 8); }
   return plPut(s, 751, plTxt(notas), 255);
@@ -1893,7 +1901,7 @@ async function conCxpResolver(masR, nit, cli, extras) {
   const out = []; out.extra = [];
   for (let i = 0; i < items.length; i++) {
     const it = items[i], r = it.r, s = sel[i]; let cta = '', consec = +it.digs;
-    if (s.doc) { cta = String(s.doc.cuenta); if (+s.doc.consec > 0) consec = +s.doc.consec; r.cxp = { key: cxpKey(s.doc), cuenta: cta }; }
+    if (s.doc) { cta = String(s.doc.cuenta); consec = +s.doc.consec > 0 ? +s.doc.consec : (cxpTipoDoc(s.doc) ? 0 : consec); r.cxp = { key: cxpKey(s.doc), cuenta: cta }; }
     else if (s.v === '__m') { cta = (prompt('Cuenta contable para ' + r.num + ' (' + (cli || nit) + '):') || '').replace(/\D/g, ''); }
     if (it.ex) { if (!s.doc && !cta) continue; out.extra.push(r); }
     out.push({ monto: r.monto, consec, fecha: r.fecha, cta, doc: s.doc || null, tipo: String(r.num).slice(0, 3) });
