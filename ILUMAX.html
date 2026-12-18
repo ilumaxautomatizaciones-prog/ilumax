@@ -15410,6 +15410,35 @@ function reabastRepintarOC(){
   wrap.innerHTML = ocHtmlInventarioRefs(refsQ) + filas.map(o => reabastOcCardHtml(o, refsSet)).join('');
 }
 
+// Cancelar una OC: sale de seguimientos, tableros, Comercio Exterior y de toda lista de pendientes. Las líneas de BL aún no ingresadas pasan a «Cancelado» (se pueden restaurar al reactivar).
+async function ocCancelar(id){
+  const o = (REABAST.ordenesCompra||[]).find(x=>x.id===id); if(!o) return;
+  if(!((typeof reabastPuedeAprobar==='function' && reabastPuedeAprobar()) || (typeof reabastEsAdmin==='function' && reabastEsAdmin()) || (typeof cblPuede==='function' && cblPuede()))){ toast('Solo quien aprueba, Compras, Comercio Exterior o un administrador puede cancelar órdenes','wa'); return; }
+  const m = prompt('Cancelar la OC '+o.numero_oc+'.\nDejará de aparecer en seguimientos, tableros, Comercio Exterior y listas de pendientes (no se borra; se puede reactivar).\n\nMotivo de la cancelación:', '');
+  if(m===null) return; if(!m.trim()){ alert('Escribe el motivo de la cancelación.'); return; }
+  const d = {estado_general:'cancelada', suspendida_motivo:m.trim(), suspendida_en:new Date().toISOString(), suspendida_por:(typeof CU!=='undefined' && CU && (CU.nombre||CU.email))||''};
+  try{
+    await sbReabast.patch('ordenes_compra','id=eq.'+id,d); Object.assign(o,d);
+    let nl = 0;
+    try{ await cblCargar(true); const num = ceNum(o.numero_oc), tocados = [];
+      (CBL.bls||[]).forEach(b=>{ let t = false; (b.items||[]).forEach(it=>{ if(!(String(it.ocId)===String(o.id) || ceNum(it.oc)===num)) return; const f = ceFaseLinea(it.estado||'Embarque','').fase; if(f===9 || f===-1) return; it.estadoAntesCancelar = it.estado||'Embarque'; it.estado = 'Cancelado'; t = true; nl++; }); if(t) tocados.push(b); });
+      if(tocados.length) await cblGuardar(tocados); }catch(e){ console.warn('BL al cancelar', e.message); }
+    try{ if(typeof ocnAgregar==='function') ocnAgregar(o.id, [{tipo:'condiciones', campo:'Estado de la OC', antes:'activa', despues:'cancelada', motivo:m.trim(), origen:'cancelación de la OC'}]).catch(()=>{}); }catch(e){}
+    toast('OC '+o.numero_oc+' cancelada'+(nl?' · '+nl+' línea(s) de BL canceladas':''),'ok'); reabastPintar(); try{ if(typeof cePintar==='function') cePintar(); }catch(e){}
+  }catch(e){ toast('No se pudo cancelar: '+e.message,'er'); }
+}
+async function ocReactivar(id){
+  const o = (REABAST.ordenesCompra||[]).find(x=>x.id===id); if(!o) return;
+  if(!((typeof reabastPuedeAprobar==='function' && reabastPuedeAprobar()) || (typeof reabastEsAdmin==='function' && reabastEsAdmin()))){ toast('Solo quien aprueba o un administrador puede reactivar órdenes','wa'); return; }
+  if(!confirm('¿Reactivar la OC '+o.numero_oc+'? Volverá a contar en reportes, proyecciones y pagos.')) return;
+  const d = {estado_general:'activa', suspendida_motivo:null, suspendida_en:null, suspendida_por:null};
+  try{ const eraCancelada = o.estado_general==='cancelada'; await sbReabast.patch('ordenes_compra','id=eq.'+id,d); Object.assign(o,d);
+    if(eraCancelada){ try{ await cblCargar(true); const num = ceNum(o.numero_oc), tocados = [];
+      (CBL.bls||[]).forEach(b=>{ let t = false; (b.items||[]).forEach(it=>{ if(it.estadoAntesCancelar && (String(it.ocId)===String(o.id) || ceNum(it.oc)===num)){ it.estado = it.estadoAntesCancelar; delete it.estadoAntesCancelar; t = true; } }); if(t) tocados.push(b); });
+      if(tocados.length) await cblGuardar(tocados); }catch(e){ console.warn('BL al reactivar', e.message); } }
+    toast('OC '+o.numero_oc+' reactivada','ok'); reabastPintar(); }
+  catch(e){ toast('No se pudo reactivar: '+e.message,'er'); }
+}
 function reabastOcCardHtml(o, refsSet){
   const etapas = (REABAST.ocEtapas[o.id]||[]).slice().sort((a,b)=>a.orden-b.orden);
   const items = REABAST.ocItems[o.id]||[];
@@ -15430,6 +15459,7 @@ function reabastOcCardHtml(o, refsSet){
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="btn btn-g btn-sm" style="padding:3px 9px;font-size:10.5px;" onclick="event.stopPropagation();reabastVerDocumentoOC('${o.id}')">📄 Descargar</button>
         <button class="btn btn-g btn-sm" style="padding:3px 9px;font-size:10.5px;" onclick="event.stopPropagation();reabastDescargarExcelOC('${o.id}')">📊 Excel</button>
+        ${o.estado_general==='cancelada' ? `<button class="btn btn-gr btn-sm" style="padding:3px 9px;font-size:10.5px;" onclick="event.stopPropagation();ocReactivar('${o.id}')">▶️ Reactivar</button><span class="bdg br" title="${reabastEsc(o.suspendida_motivo||'')}">❌ Cancelada</span>` : o.estado_general==='completada' ? '' : `<button class="btn btn-rd btn-sm" style="padding:3px 9px;font-size:10.5px;" title="Cancelar la orden: sale de seguimientos, tableros y Comercio Exterior" onclick="event.stopPropagation();ocCancelar('${o.id}')">❌ Cancelar</button>`}
         <span class="bdg ${sem.cls}">${actual?actual.nombre:'—'} · ${sem.lbl}</span>
       </div>
     </div>
