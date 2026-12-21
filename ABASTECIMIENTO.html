@@ -958,6 +958,46 @@ const sb = {
     return r.json();
   }
 };
+
+// ===== Base única de Abastecimiento / Comercio Exterior =====
+// Los datos de órdenes de compra y Comercio Exterior (claves oc_*, arte_oc_*, ce_*, cbm_*, rim_por_ref…) viven en la tabla config_abastecimiento
+// del proyecto de Abastecimiento, junto a las órdenes. La configuración del otro proyecto queda solo como COPIA DE SEGURIDAD (se sigue escribiendo ahí).
+// Lo que esté solo en la copia vieja se pasa solo a la tabla nueva la primera vez que se lee.
+const CFG_AB = k => /^(oc_|arte_oc_|ce_|cbm_|rim_por_ref|ref_catalogo_extra|ultima_carga_oc|oci_|rep_imp_extra|reabast_editores)/.test(String(k||'')) && k!=='oc_embarques';
+const CFG_AB_YA = new Set();
+async function cfgAbEscribir(filas){
+  const h = Object.assign({}, sbReabast.headers, {'Prefer':'resolution=merge-duplicates,return=minimal'});
+  const ahora = new Date().toISOString();
+  const body = filas.map(r=>({clave:r.clave, valor:(typeof r.valor==='string'||r.valor==null)?r.valor:JSON.stringify(r.valor), tipo:r.tipo||'json', actualizado_en:ahora}));
+  const r = await fetch(SB_REABAST_URL+'/rest/v1/config_abastecimiento?on_conflict=clave',{method:'POST', headers:h, body:JSON.stringify(body)});
+  if(!r.ok) throw new Error('config_abastecimiento '+r.status+' '+(await r.text()).slice(0,160));
+}
+(function(){
+  const g0 = sb.get.bind(sb), u0 = sb.upsert.bind(sb), d0 = sb.delete.bind(sb);
+  sb.get = async function(tabla, params, opts){
+    const viejo = await g0(tabla, params, opts);
+    if(tabla!=='configuracion' || !Array.isArray(viejo)) return viejo;
+    let nuevo; try{ nuevo = await sbReabast.get('config_abastecimiento', params, Object.assign({}, opts||{}, {fresh:true})); }catch(e){ return viejo; }
+    if(!Array.isArray(nuevo)) return viejo;
+    const nm = new Map(nuevo.filter(r=>r && r.clave!=null).map(r=>[r.clave, r]));
+    const salida = viejo.map(r=> (r && nm.has(r.clave)) ? Object.assign({}, r, nm.get(r.clave)) : r);
+    const enViejo = new Set(viejo.map(r=>r && r.clave));
+    nuevo.forEach(r=>{ if(r && !enViejo.has(r.clave)) salida.push(r); });
+    const pasar = viejo.filter(r=>r && r.clave!=null && CFG_AB(r.clave) && !nm.has(r.clave) && !CFG_AB_YA.has(r.clave) && r.valor!=null && 'valor' in r);
+    if(pasar.length){ pasar.forEach(r=>CFG_AB_YA.add(r.clave)); cfgAbEscribir(pasar).catch(e=>{ pasar.forEach(r=>CFG_AB_YA.delete(r.clave)); console.warn('migración config', e.message); }); }
+    return salida;
+  };
+  sb.upsert = async function(tabla, data, onConflict){
+    if(tabla!=='configuracion') return u0(tabla, data, onConflict);
+    const arr = Array.isArray(data) ? data : [data], mios = arr.filter(r=>r && CFG_AB(r.clave));
+    if(mios.length) await cfgAbEscribir(mios);   // base única
+    try{ return await u0(tabla, data, onConflict); }catch(e){ if(!mios.length) throw e; console.warn('copia de seguridad config', e.message); return []; }
+  };
+  sb.delete = async function(tabla, filtro){
+    if(tabla==='configuracion'){ const m = /clave=eq\.([^&]+)/.exec(filtro||''); if(m && CFG_AB(decodeURIComponent(m[1]))){ try{ await fetch(SB_REABAST_URL+'/rest/v1/config_abastecimiento?'+filtro,{method:'DELETE', headers:sbReabast.headers}); }catch(e){} } }
+    return d0(tabla, filtro);
+  };
+})();
 const sbReabast = {
   headers: {
     'apikey':        SB_REABAST_KEY,
