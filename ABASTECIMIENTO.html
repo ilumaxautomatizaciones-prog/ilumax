@@ -21672,6 +21672,14 @@ async function opPintar() {
 }
 // ---- Actualización automática al abrir: mes en curso y mes anterior (no toca lo escrito a mano) ----
 const OP_AUTO = { t: 0, corriendo: false, msg: '' };
+// Fletes: salen de la contabilidad de Siesa (cuentas 52355005 «Fletes nacionales» y 52355011 «Transporte devolución mercancía»), ya guardada por GERENCIA en configuracion.conta_er_AAAAMM_5; % = gasto / ventas del mes
+async function opFleteMes(i) {
+  const y = 2026, per = y + String(i + 1).padStart(2, '0');
+  const r = await sb.get('configuracion', 'select=valor&clave=eq.conta_er_' + per + '_5'); if (!r || !r[0]) return null;
+  const o = typeof r[0].valor === 'string' ? JSON.parse(r[0].valor) : r[0].valor; if (!o || !Array.isArray(o.c)) return null;
+  const suma = cta => o.c.filter(x => String(x[0]).trim() === cta).reduce((a, x) => a + (+x[2] || 0), 0);
+  return { gen: suma('52355005'), dev: suma('52355011'), ts: o.ts || '' };
+}
 async function opAutoTodo(forzar) {
   if (OP_AUTO.corriendo || (!forzar && Date.now() - OP_AUTO.t < 15 * 60000)) return;
   OP_AUTO.corriendo = true; OP_AUTO.msg = '⏳ Actualizando las cifras del portal…'; opPintar();
@@ -21696,7 +21704,7 @@ async function opAutoTodo(forzar) {
       // venta perdida = lo pedido que no se facturó (cerrado con faltante + anulado), de «Ventas perdidas» del reporte (todos los canales)
       try { let r = await sb.get('configuracion', 'select=valor&clave=eq.rv_perdidas_L_' + y + '-' + mm + '_v3'); if (!r || !r[0]) r = await sb.get('configuracion', 'select=valor&clave=eq.rv_perdidas_L_' + y + '-' + mm + '_v2');
         const c = r && r[0] ? (typeof r[0].valor === 'string' ? JSON.parse(r[0].valor) : r[0].valor) : null, F = ((c && c.d && c.d.completo !== false && c.d.filas) || []).filter(f => f[12] !== 'P').filter(f => !invOk || agotado(f)); // igual que el reporte (lo pendiente aún no se pierde), pero solo lo no facturado por agotado
-        if (F.length) { pon('PERDIDA', i, F.reduce((a, f) => a + (+f[11] || 0), 0) / 1e6); pon('PERDIDA_HC', i, F.filter(f => /HOMECENTER/i.test(f[4])).reduce((a, f) => a + (+f[11] || 0), 0) / 1e6); corte.push(OP_MF[i] + ' al ' + new Date(c.d.generado).toLocaleDateString('es-CO')); } } catch (e) { faltan.push('venta perdida ' + OP_MF[i]); }
+        if (F.length) { pon('PERDIDA', i, F.reduce((a, f) => a + (+f[11] || 0), 0) / 1e6); pon('PERDIDA_HC', i, F.filter(f => /HOMECENTER/i.test(f[4])).reduce((a, f) => a + (+f[11] || 0), 0) / 1e6); corte.push('venta perdida ' + OP_MF[i] + ' al ' + new Date(c.d.generado).toLocaleDateString('es-CO')); } } catch (e) { faltan.push('venta perdida ' + OP_MF[i]); }
       const t = INN3.t.filter(x => x[1] === y && x[2] === i + 1);
       if (t.length) { const costo = t.reduce((a, x) => a + (+x[4] || 0), 0); if (costo > 0) pon('COSTO', i, costo / 1e6); const a = inn3Agg(y, new Set([i + 1]), null); pon('INNOV_PART', i, a.inn.part); if (a.inn.mg != null) pon('INNOV_MG', i, a.inn.mg); }
       if (!inv) continue;
@@ -21709,6 +21717,10 @@ async function opAutoTodo(forzar) {
         }
       } catch (e) { faltan.push('inventario ' + OP_MF[i]); }
     }
+    // fletes (% de las ventas del mes), de la contabilidad de Siesa
+    try { for (const i of meses) { if (hoy.getFullYear() === y && i === hoy.getMonth()) continue; /* mes en curso: la contabilidad de fletes aún está incompleta */ const F = await opFleteMes(i); if (!F) { faltan.push('fletes ' + OP_MF[i] + ' (sin contabilidad cargada: abre Gerencia y pulsa «Actualizar contabilidad»)'); continue; }
+        const nv = nuevos.filter(x => x[0] === 'VENTAS' && x[1] === i).pop(), vm = nv ? nv[2] : opVal('VENTAS', i); if (!vm) continue;
+        pon('FLETE', i, F.gen / (vm * 1e6)); pon('FLETE_DEV', i, F.dev / (vm * 1e6)); corte.push('fletes ' + OP_MF[i] + ' (contabilidad al ' + new Date(F.ts).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }) + ')'); } } catch (e) { faltan.push('fletes'); }
     // factor de importación (Comercio Exterior): BL con factura de proveedor, flete internacional y aduana, por mes de llegada; «con arancel» exige además los tributos
     try { await cblCargar(); for (const i of meses) { const ym = y + '-' + String(i + 1).padStart(2, '0'); const F = (CBL.bls || []).filter(b => String(b.ingreso_real || b.eta_real || b.eta || '').slice(0, 7) === ym).map(cblFinCalc).filter(F => F.s.proveedor > 0 && F.s.flete_int > 0 && F.s.aduana > 0);
         const fac = (L, sinAr) => { const p = L.reduce((a, F) => a + F.s.proveedor, 0); return p ? L.reduce((a, F) => a + F.total - (sinAr ? F.s.arancel : 0), 0) / p : null; };
@@ -21720,7 +21732,7 @@ async function opAutoTodo(forzar) {
     let n = 0; nuevos.forEach(([k, i, v]) => { if (OP.d.manual[k + '_' + i]) return; const a = opVal(k, i); if (a == null || Math.abs(a - v) > 1e-6) { opSet(k, i, v); n++; } });
     n += opOnTime();
     if (n) await opGuardar();
-    OP_AUTO.t = Date.now(); OP_AUTO.msg = '✅ Actualizado ' + new Date().toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + n + ' cifra(s) nueva(s)' + (corte.length ? ' · venta perdida: ' + corte.join(', ') : '') + (faltan.length ? ' · ⚠ no se pudo: ' + faltan.join(', ') : '');
+    OP_AUTO.t = Date.now(); OP_AUTO.msg = '✅ Actualizado ' + new Date().toLocaleString('es-CO', { dateStyle: 'short', timeStyle: 'short' }) + ' · ' + n + ' cifra(s) nueva(s)' + (corte.length ? ' · ' + corte.join(', ') : '') + (faltan.length ? ' · ⚠ no se pudo: ' + faltan.join(', ') : '');
   } catch (e) { OP_AUTO.msg = '⚠ No se pudo actualizar: ' + e.message; console.warn(e); }
   OP_AUTO.corriendo = false; opPintar();
 }
@@ -21733,6 +21745,7 @@ async function opAuto() {
     let rows = [], off = 0; for (;;) { const r = await sb.get('ventas_facturas_siesa', 'select=subtotal,canal&estado=neq.9&fecha=gte.' + y + '-' + mm + '-01&fecha=lt.' + nx + '&order=rowid.asc&limit=1000&offset=' + off); rows = rows.concat(r || []); if (!r || r.length < 1000) break; off += 1000; if (off > 20000) break; }
     const tot = rows.reduce((a, x) => a + (+x.subtotal || 0), 0), hc = rows.filter(x => String(x.canal).trim() === '0013').reduce((a, x) => a + (+x.subtotal || 0), 0);
     if (rows.length) { ch.push(['VENTAS', tot / 1e6]); ch.push(['VENTAS_HC', hc / 1e6]); }
+    try { const F = tot ? await opFleteMes(i) : null; if (F) { ch.push(['FLETE', F.gen / tot]); ch.push(['FLETE_DEV', F.dev / tot]); } } catch (e) {}
     // unidades: historial de ventas (solo si el valor cuadra con las facturas; el historial tiene filas repetidas con el canal escrito distinto)
     let hv = [], o2 = 0; for (;;) { const r = await sb.get('ventas_historico', 'select=unidades,valor_cop,canal,referencia&anio=eq.' + y + '&mes=eq.' + (i + 1) + '&order=id.asc&limit=1000&offset=' + o2); hv = hv.concat(r || []); if (!r || r.length < 1000) break; o2 += 1000; }
     if (hv.some(x => x.canal === String(x.canal).toUpperCase())) hv = hv.filter(x => x.canal === String(x.canal).toUpperCase());
