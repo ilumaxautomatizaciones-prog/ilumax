@@ -38303,6 +38303,7 @@ async function renderCtSeguridad(el) {
   const inf = segInf();
   const barra = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">'
     + (SGS.inf.length ? '<select class="inp" style="width:auto" onchange="SGS.per=this.value;renderCtSeguridad(document.getElementById(\'ct-tab-content\'))">' + SGS.inf.map(i => '<option value="' + i.periodo + '"' + (i.periodo === SGS.per ? ' selected' : '') + '>' + reabastEsc(segPerTxt(i.periodo)) + '</option>').join('') + '</select>' : '')
+    + '<button class="btn btn-g btn-sm" onclick="segSolAbrir()">✉️ Pedir informe a CompuElite</button>'
     + '<button class="btn btn-p btn-sm" onclick="document.getElementById(\'seg-file\').click()">📤 Subir informe PDF</button><input type="file" id="seg-file" accept="application/pdf,.pdf" style="display:none" onchange="segSubir(this)">'
     + (inf ? '<button class="btn btn-g btn-sm" onclick="segPdf()">📄 PDF para la OEA</button><button class="btn btn-g btn-sm" onclick="segExcel()">📗 Excel avanzado</button><button class="btn btn-g btn-sm" onclick="segEliminar()">🗑 Eliminar informe</button>' : '') + '</div>';
   if (!inf) { el.innerHTML = barra + '<div class="empty">Aún no hay informes. Sube el PDF de seguridad de CompuElite y el análisis sale solo.</div>'; return; }
@@ -38398,6 +38399,53 @@ const SGS_KTXT = {
   intrusiones: ['Intrusiones exitosas', 'Indicios de acceso no autorizado en la lista. 0 = ninguno evidenciado.'],
   riesgo: ['Riesgo residual', 'Nivel de riesgo que queda después de los bloqueos, según CompuElite.']
 };
+// ===== Solicitud mensual del informe de MikroTik a CompuElite: borrador .eml (se abre en Outlook ya redactado; tú le das Enviar) y control de qué meses ya llegaron =====
+var SOL = { cfg:{ para:'comunicaciones@compuelite.com.co', cc:'', nombre:'Eliana', enviados:{} }, sel:{} };
+const segMesNom = p => { const m = String(p).split('-'); return SEG_MESES[Number(m[1])-1] + ' de ' + m[0]; };
+function segSolMeses(){ const r = [], h = new Date(); let a = 2026, m = 9; while(a < h.getFullYear() || (a === h.getFullYear() && m <= h.getMonth()+1)){ r.push(a+'-'+String(m).padStart(2,'0')); m++; if(m>12){ m=1; a++; } } return r.reverse(); }
+async function segSolAbrir(){
+  const c = await cmCfg('seg_solicitudes'); if(c) SOL.cfg = Object.assign(SOL.cfg, c); SOL.cfg.enviados = SOL.cfg.enviados || {};
+  const recib = new Set(SGS.inf.map(i=>i.periodo)); SOL.sel = {};
+  segSolMeses().forEach(p => { SOL.sel[p] = !recib.has(p) && !SOL.cfg.enviados[p]; });
+  segSolPintar();
+}
+function segSolPintar(){
+  const recib = new Set(SGS.inf.map(i=>i.periodo)), e = reabastEsc;
+  const filas = segSolMeses().map(p => {
+    const rec = recib.has(p), env = SOL.cfg.enviados[p];
+    const est = rec ? '<span style="color:#166534;font-weight:700">✓ Recibido y cargado</span>' : env ? '<span style="color:#92400e;font-weight:700">Solicitado el ' + e(String(env).slice(0,10)) + '</span>' : '<span style="color:#991b1b;font-weight:700">Pendiente</span>';
+    return '<tr><td><input type="checkbox" ' + (SOL.sel[p] ? 'checked' : '') + (rec ? ' disabled' : '') + ' onchange="SOL.sel[\'' + p + '\']=this.checked"></td><td>' + e(segMesNom(p)) + '</td><td>' + est + '</td></tr>';
+  }).join('');
+  const inp = (id, v, ph) => '<input class="inp" id="' + id + '" value="' + e(v||'') + '" placeholder="' + e(ph||'') + '" style="width:100%">';
+  fpModal('<div class="mh"><div class="mt">✉️ Pedir el informe de MikroTik a CompuElite</div><button class="mx" onclick="fpCerrar()">✕</button></div><div class="mb">'
+    + '<div style="font-size:12.5px;color:var(--mu);margin-bottom:8px">Marca los meses que faltan. Descarga el borrador, ábrelo con doble clic (se abre en Outlook ya redactado) y dale Enviar. Cuando llegue el PDF, súbelo con «Subir informe PDF» y el mes queda como recibido.</div>'
+    + '<div class="tw"><table><thead><tr><th></th><th>Mes</th><th>Estado</th></tr></thead><tbody>' + filas + '</tbody></table></div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:10px"><label style="font-size:12px">Para' + inp('sol-para', SOL.cfg.para) + '</label><label style="font-size:12px">Con copia (opcional)' + inp('sol-cc', SOL.cfg.cc) + '</label><label style="font-size:12px">Saludo a' + inp('sol-nom', SOL.cfg.nombre) + '</label></div>'
+    + '<div style="margin-top:10px;font-size:12px"><b>Vista previa del mensaje</b></div><div id="sol-prev" style="border:1px solid var(--b1);border-radius:10px;padding:10px 12px;margin-top:4px;font-size:13px;line-height:1.5">' + segSolHtml() + '</div>'
+    + '</div><div class="mf"><button class="btn btn-g btn-sm" onclick="fpCerrar()">Cerrar</button><button class="btn btn-g btn-sm" onclick="segSolMarcar()">✔ Marcar como enviado</button><button class="btn btn-p btn-sm" onclick="segSolEml()">📨 Descargar borrador .eml</button></div>');
+  ['sol-para','sol-cc','sol-nom'].forEach(id => { const x = document.getElementById(id); if(x) x.oninput = () => { segSolLeer(); const pv = document.getElementById('sol-prev'); if(pv) pv.innerHTML = segSolHtml(); }; });
+}
+function segSolLeer(){ const g = id => (document.getElementById(id)||{value:''}).value.trim(); SOL.cfg.para = g('sol-para'); SOL.cfg.cc = g('sol-cc'); SOL.cfg.nombre = g('sol-nom'); }
+function segSolPeriodos(){ return Object.keys(SOL.sel).filter(p => SOL.sel[p]).sort(); }
+function segSolAsunto(){ const L = segSolPeriodos(); return L.length === 1 ? 'Solicitud del informe MikroTik de ' + segMesNom(L[0]) : 'Solicitud de informes MikroTik: ' + L.map(p => SEG_MESES[Number(p.slice(5))-1]).join(', ').replace(/, ([^,]*)$/, ' y $1') + ' de ' + L[0].slice(0,4); }
+function segSolHtml(){
+  const e = reabastEsc, L = segSolPeriodos(); if(!L.length) return '<i>Marca al menos un mes.</i>';
+  const meses = L.map(segMesNom).join(', ').replace(/, ([^,]*)$/, ' y $1');
+  return 'Cordial saludo' + (SOL.cfg.nombre ? ', ' + e(SOL.cfg.nombre) : '') + '.<br><br>Le solicito por favor el informe de seguridad del firewall MikroTik correspondiente a ' + (L.length > 1 ? 'los meses de ' : 'el mes de ') + e(meses) + '.<br><br>Además, le agradezco que de ahora en adelante nos lo envíe de forma mensual, dentro de los primeros días de cada mes, a este mismo correo.<br><br>Quedo atento a su confirmación.<br><br>Cordialmente,<br><br>Duvier Trujillo<br>IT - ILUMAX<br>3104705959 | analistadata@ilumax.com.co';
+}
+function segSolEml(){
+  segSolLeer(); const para = ocpListaCorreos(SOL.cfg.para), cc = ocpListaCorreos(SOL.cfg.cc);
+  if(!para.length){ toast('Escribe el correo de destino','wa'); return; } if(!segSolPeriodos().length){ toast('Marca al menos un mes','wa'); return; }
+  const b64 = str => str.replace(/(.{76})/g,'$1\r\n'), u8 = t => btoa(unescape(encodeURIComponent(t))), cod = t => /^[\x20-\x7e]*$/.test(t) ? t : '=?UTF-8?B?' + u8(t) + '?=';
+  const eml = ['X-Unsent: 1','To: ' + para.join(', ')].concat(cc.length ? ['Cc: ' + cc.join(', ')] : []).concat(['Subject: ' + cod(segSolAsunto()),'MIME-Version: 1.0','Content-Type: text/html; charset="utf-8"','Content-Transfer-Encoding: base64','',b64(u8('<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt">' + segSolHtml() + '</body></html>')),'']).join('\r\n');
+  ocpDescargar(new Blob([eml],{type:'message/rfc822'}), 'Borrador_Solicitud_informe_MikroTik.eml');
+  toast('📨 Borrador descargado: ábrelo con doble clic (se abre en Outlook), revísalo y dale Enviar. Luego pulsa «Marcar como enviado».','ok');
+}
+async function segSolMarcar(){
+  segSolLeer(); const L = segSolPeriodos(); if(!L.length){ toast('Marca al menos un mes','wa'); return; }
+  const hoy = new Date().toISOString().slice(0,10); L.forEach(p => { SOL.cfg.enviados[p] = hoy; });
+  if(await cmSave('seg_solicitudes', SOL.cfg)){ toast('Quedó anotado: solicitado el ' + hoy, 'ok'); L.forEach(p => { SOL.sel[p] = false; }); segSolPintar(); }
+}
 function segKpi(k) {
   const inf = segInf(); if (!inf) return; const D = inf.datos, t = SGS_KTXT[k] || [k, ''], ind = (D.indicadores || []).find(i => k === 'ips' ? /neutralizadas/i.test(i.n) : k === 'nube' ? /nube/i.test(i.n) : k === 'escaneres' ? /esc[aá]ner/i.test(i.n) : k === 'fp' ? /falsos/i.test(i.n) : k === 'intrusiones' ? /intrusiones/i.test(i.n) : k === 'riesgo' ? /riesgo/i.test(i.n) : false);
   const L = SGS.inf.slice(0, 8).reverse(), kk = { ips: 'ips', redes: 'redes', paises: 'paises', nube: 'nube_pct', escaneres: 'escaneres', fp: 'falsos_positivos', intrusiones: 'intrusiones', riesgo: 'riesgo' }[k];
