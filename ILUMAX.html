@@ -35958,6 +35958,7 @@ function renderCentroShell(el) {
       <button id="ct-tab-comisiones" class="flt"  onclick="ctTab('comisiones')" style="font-size:11px;padding:7px 14px;">💰 Comisiones</button>
       <button id="ct-tab-zona" class="flt" onclick="ctTab('zona')" style="font-size:11px;padding:7px 14px;">📍 Ventas por zona</button>
       <button id="ct-tab-facturas" class="flt"  onclick="ctTab('facturas')" style="font-size:11px;padding:7px 14px;">🧾 Facturas</button>
+      <button id="ct-tab-proveedores" class="flt"  onclick="ctTab('proveedores')" style="font-size:11px;padding:7px 14px;">🏢 Proveedores</button>
       <button id="ct-tab-seguridad" class="flt"  onclick="ctTab('seguridad')" style="font-size:11px;padding:7px 14px;">🛡️ Seguridad</button>
       <button id="ct-tab-consumo" class="flt"  onclick="ctTab('consumo')" style="font-size:11px;padding:7px 14px;">📊 Consumo de datos</button>
     </div>
@@ -36906,7 +36907,7 @@ async function cmExcel(){
 // ── TABS ──────────────────────────────────────────────────────────────
 function ctTab(tab) {
   CT.tabActivo = tab;
-  ['tareas','funciones','manuales','contactos','tramites','briefing','reporte','comisiones','zona','facturas','seguridad','consumo'].forEach(t => {
+  ['tareas','funciones','manuales','contactos','tramites','briefing','reporte','comisiones','zona','facturas','proveedores','seguridad','consumo'].forEach(t => {
     const btn = document.getElementById('ct-tab-'+t);
     if(btn) btn.classList.toggle('on', t===tab);
   });
@@ -36922,6 +36923,7 @@ function ctTab(tab) {
   if(tab==='comisiones'){ CM.dest = null; renderCtComisiones(el); }
   if(tab==='zona')      renderCtZona(el);
   if(tab==='facturas')  renderCtFacturas(el);
+  if(tab==='proveedores') renderCtProveedores(el);
   if(tab==='seguridad') renderCtSeguridad(el);
   if(tab==='consumo')   renderCtConsumo(el);
 }
@@ -38642,6 +38644,97 @@ async function renderCtFacturas(el) {
     + '<style>#fgx_fp table{font-size:11.5px;width:100%}#fgx_fp th,#fgx_fp td{padding:4px 4px!important}#fgx_fp th{font-size:10.5px}#fgx_fp .btn-xs{padding:1px 3px}#fgx_fp .xgb{padding:0 2px;margin-left:1px}#fgx_fp td.fcl{max-width:200px;min-width:115px;overflow:hidden;text-overflow:ellipsis}#fgx_fp td.fcl>span{display:block!important;max-width:100%!important;overflow:hidden;text-overflow:ellipsis}#fgx_fp tbody tr:hover td{background:#fef9c3!important}</style>' + fpFaltHtml() + '<div class="tw" id="fgx_fp" style="max-height:62vh;overflow:auto;"></div>'
     + '<div style="font-size:11px;color:var(--mu);margin-top:6px;">Rojo = subió contra el mes anterior (revisar); verde = bajó. Pasa el mouse sobre un nombre o nota para verlo completo; 🔍 muestra qué te facturan. «⬇ Excel de esta vista» baja exactamente lo que ves.</div>';
   FGX.rows = fpFilas(); FGX.cols = FP_COLS; FGXA = FGX; fgxPaint(); const qn = document.getElementById('fp-qn'); if (qn && FP.q) qn.textContent = FGX.rows.length + ' de ' + FP.rows.length;
+}
+/* ===== Proveedores (Centro de trabajo): seguimiento de quienes le facturan a TI: facturas, reuniones, pendientes y notas ===== */
+const PRV = { seg: {}, grupos: [], fil: '', err: '', filas: [] };
+const FGXP = { rows: [], cols: [], sort: null, f: {}, hide: new Set(), limit: 800, box: 'fgx_prov', xl: 'Proveedores_TI', rowClick: 'prvFilaClic' };
+const prvG = p => String(p || '').split(' · ')[0].trim();
+const prvNorm = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+async function prvCargar() {
+  await fpCargar();
+  try { const L = await sb.get('ti_proveedor_seg', 'limit=500') || []; PRV.seg = {}; L.forEach(x => { PRV.seg[x.proveedor] = x; }); PRV.err = ''; } catch (e) { PRV.seg = {}; PRV.err = e.message; }
+  try { if (!CT.contactos || !CT.contactos.length) CT.contactos = await sb.get('contactos_ti', 'order=favorito.desc,empresa.asc') || []; } catch (e) { }
+}
+function prvContacto(g) {
+  const claves = g.split(/\s*\/\s*/).map(x => prvNorm(x).split(/\s+/)[0]).filter(x => x.length >= 3);
+  return (CT.contactos || []).find(c => claves.some(k => prvNorm(c.empresa).includes(k))) || null;
+}
+function prvFilas() {
+  const hoy = fpHoy(), mA = hoy.slice(0, 7), d = new Date(mA + '-01T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() - 1);
+  const mP = d.toISOString().slice(0, 7); d.setUTCMonth(d.getUTCMonth() - 11); const m12 = d.toISOString().slice(0, 7);
+  const por = {}; FP.rows.forEach(r => { const g = prvG(r.proveedor); (por[g] = por[g] || []).push(r); });
+  PRV.grupos = Object.keys(por).sort();
+  PRV.filas = PRV.grupos.map((g, i) => {
+    const R = por[g], sv = {}; R.forEach(r => { (sv[r.proveedor] = sv[r.proveedor] || []).push(r); });
+    const svs = Object.keys(sv), ultM = R.reduce((m, r) => r.mes > m ? r.mes : m, ''), sum = a => a.reduce((t, r) => t + Number(r.total || 0), 0);
+    const mes = R.filter(r => r.mes === mA), pen = R.filter(r => r.estado === 'pendiente'), r12 = R.filter(r => r.mes >= m12);
+    const falt = svs.filter(x => { const L = sv[x].map(r => r.mes).sort(); return L.length >= 2 && L[L.length - 1] === mP; });
+    const S = PRV.seg[g] || {}, c = prvContacto(g), prox = S.proxima_reunion || '';
+    return { id: String(i), g, svs, n: svs.length, ultM, tMes: sum(mes), pen: pen.length, tPen: sum(pen), t12: sum(r12), falt: falt.length, faltTxt: falt.map(x => x.split(' · ')[1] || x).join('; '),
+      contacto: c ? (c.nombre || c.empresa) + (c.telefono ? ' · ' + c.telefono : '') : '', freq: S.frecuencia || '', ult: S.ultima_reunion || '', prox, pend: S.pendientes || '', notas: S.notas || '',
+      est: !prox ? 'Sin reunión programada' : prox < hoy ? 'Reunión vencida' : 'Al día' };
+  });
+  return PRV.filas;
+}
+const PRV_COLS = [
+  { k: 'g', t: 'Proveedor', v: r => r.g, fl: 1, h: r => '<b>' + reabastEsc(r.g) + '</b>' },
+  { k: 'n', t: 'Servicios', num: 1, v: r => r.n, h: r => '<span title="' + reabastEsc(r.svs.map(x => x.split(' · ')[1] || x).join('\n')) + '">' + r.n + '</span>' },
+  { k: 'ultM', t: 'Última factura', v: r => r.ultM, h: r => r.ultM ? fpMesTxt(r.ultM) : '—' },
+  { k: 'tMes', t: 'Facturado este mes', num: 1, sum: 1, v: r => r.tMes, h: r => r.tMes ? fpCOP(r.tMes) : '—' },
+  { k: 't12', t: 'Últimos 12 meses', num: 1, sum: 1, v: r => r.t12, h: r => fpCOP(r.t12) },
+  { k: 'pen', t: 'Por aprobar', num: 1, sum: 1, v: r => r.pen, h: r => r.pen ? '<b style="color:#b45309">' + r.pen + ' · ' + fpCOP(r.tPen) + '</b>' : '—' },
+  { k: 'falt', t: 'Posible factura faltante', v: r => r.faltTxt, h: r => r.falt ? '<span style="color:#b91c1c" title="Se facturaba el mes pasado y este mes aún no hay factura">⚠ ' + fpTrunc(r.faltTxt, 0, 170) + '</span>' : '' },
+  { k: 'contacto', t: 'Contacto', v: r => r.contacto, h: r => fpTrunc(r.contacto, 0, 190) },
+  { k: 'freq', t: 'Reunión cada', v: r => r.freq },
+  { k: 'ult', t: 'Última reunión', v: r => r.ult, date: 1, h: r => r.ult ? fpFec(r.ult) : '—' },
+  { k: 'prox', t: 'Próxima reunión', v: r => r.prox, date: 1, h: r => r.prox ? fpFec(r.prox) : '—' },
+  { k: 'est', t: 'Seguimiento', v: r => r.est, h: r => '<span style="font-weight:700;color:' + (r.est === 'Al día' ? '#166534' : r.est === 'Reunión vencida' ? '#b91c1c' : '#b45309') + '">' + r.est + '</span>' },
+  { k: 'pend', t: 'Pendientes', v: r => r.pend, h: r => fpTrunc(r.pend, 0, 240) },
+  { k: 'notas', t: 'Notas', v: r => r.notas, h: r => fpTrunc(r.notas, 0, 200) },
+];
+function prvKpi(k) { PRV.fil = PRV.fil === k ? '' : k; renderCtProveedores(document.getElementById('ct-tab-content')); }
+async function renderCtProveedores(el) {
+  if (!el) return;
+  if (!PRV.filas.length) el.innerHTML = cargaHtml('Cargando proveedores');
+  await prvCargar();
+  if (FP.err) { el.innerHTML = '<div class="empty">No se pudo leer: ' + reabastEsc(FP.err) + '</div>'; return; }
+  const A = prvFilas(), nPen = A.reduce((t, r) => t + r.pen, 0), nReu = A.filter(r => r.est !== 'Al día').length, nFal = A.filter(r => r.falt).length;
+  const kp = (v, t, c, k) => '<div onclick="prvKpi(\'' + k + '\')" title="Clic para filtrar la tabla" style="cursor:pointer;background:var(--w);border:' + (PRV.fil === k ? '2px solid #f5c518' : '1px solid var(--b1)') + ';border-radius:12px;padding:10px 14px;min-width:150px;"><div style="font-size:20px;font-weight:800;color:' + (c || 'inherit') + '">' + v + '</div><div style="font-size:11px;color:var(--mu)">' + t + ' · <u>ver</u></div></div>';
+  const F = A.filter(r => !PRV.fil || (PRV.fil === 'pen' ? r.pen > 0 : PRV.fil === 'reu' ? r.est !== 'Al día' : PRV.fil === 'falt' ? r.falt > 0 : true));
+  el.innerHTML = (PRV.err ? '<div class="alert" style="font-size:12px;margin-bottom:8px">No se pudo leer el seguimiento guardado: ' + reabastEsc(PRV.err) + '</div>' : '')
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">' + kp(A.length, 'Proveedores que facturan', '', 'todos') + kp(nPen, 'Facturas por aprobar', nPen ? '#b45309' : '', 'pen') + kp(nReu, 'Sin reunión al día', nReu ? '#b91c1c' : '', 'reu') + kp(nFal, 'Con posible factura faltante', nFal ? '#b91c1c' : '', 'falt') + '</div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px;"><button class="btn btn-g btn-sm" onclick="FGXA=FGXP;fgxCols(event)">▦ Columnas</button><button class="btn btn-g btn-sm" onclick="PRV.fil=\'\';FGXA=FGXP;fgxLimpiar();renderCtProveedores(document.getElementById(\'ct-tab-content\'))">✖ Quitar filtros y orden</button><button class="btn btn-g btn-sm" onclick="FGXA=FGXP;fgxExcel()">⬇ Excel de esta vista</button><span style="font-size:11px;color:var(--mu)">Clic en un proveedor para ver sus servicios, anotar reuniones y pendientes, o copiar el correo para pedir la reunión.</span></div>'
+    + '<style>#fgx_prov table{font-size:11.5px;width:100%}#fgx_prov th,#fgx_prov td{padding:4px 5px!important}#fgx_prov th{font-size:10.5px}#fgx_prov td.fcl{max-width:230px;min-width:120px}#fgx_prov tbody tr:hover td{background:#fef9c3!important}</style><div class="tw" id="fgx_prov" style="max-height:62vh;overflow:auto;"></div>';
+  FGXP.rows = F; FGXP.cols = PRV_COLS; FGXA = FGXP; fgxPaint();
+}
+function prvFilaClic(id) { prvAbrir(id); }
+function prvAbrir(id) {
+  const r = PRV.filas.find(x => x.id === String(id)); if (!r) return; const S = PRV.seg[r.g] || {};
+  const dets = r.svs.map(sv => { const L = FP.rows.filter(x => x.proveedor === sv).sort((a, b) => b.mes.localeCompare(a.mes)), u = L[0]; return '<tr><td>' + reabastEsc(sv.split(' · ')[1] || sv) + '</td><td>' + fpMesTxt(u.mes) + '</td><td style="text-align:right">' + fpCOP(u.total) + '</td><td>' + (fpEstCol[u.estado] ? fpEstCol[u.estado][2] : reabastEsc(u.estado)) + '</td><td style="text-align:right">' + L.length + '</td></tr>'; }).join('');
+  const fld = (l, h) => '<div style="margin-bottom:8px"><label style="font-size:11px;font-weight:700;color:var(--mu)">' + l + '</label>' + h + '</div>';
+  fpModal('<div style="padding:16px"><div style="font-size:16px;font-weight:800;margin-bottom:8px">🏢 ' + reabastEsc(r.g) + '</div>'
+    + '<div class="tw" style="margin-bottom:10px"><table style="font-size:11.5px;width:100%"><thead><tr><th>Servicio</th><th>Última factura</th><th style="text-align:right">Valor</th><th>Estado</th><th style="text-align:right">Facturas</th></tr></thead><tbody>' + dets + '</tbody></table></div>'
+    + (r.contacto ? '<div style="font-size:12px;margin-bottom:8px">👤 ' + reabastEsc(r.contacto) + '</div>' : '')
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 12px">'
+    + fld('Correo del proveedor (para pedir la reunión)', '<input class="inp" id="prv_correo" value="' + reabastEsc(S.correo || '') + '">')
+    + fld('Reunión cada', '<select class="inp" id="prv_freq">' + ['', 'Semanal', 'Quincenal', 'Mensual', 'Trimestral', 'Según necesidad'].map(o => '<option' + (o === (S.frecuencia || '') ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>')
+    + fld('Última reunión', '<input class="inp" type="date" id="prv_ult" value="' + (S.ultima_reunion || '') + '">')
+    + fld('Próxima reunión', '<input class="inp" type="date" id="prv_prox" value="' + (S.proxima_reunion || '') + '">') + '</div>'
+    + fld('Pendientes con este proveedor', '<textarea class="inp" id="prv_pend" rows="3" style="width:100%">' + reabastEsc(S.pendientes || '') + '</textarea>')
+    + fld('Notas', '<textarea class="inp" id="prv_notas" rows="3" style="width:100%">' + reabastEsc(S.notas || '') + '</textarea>')
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><button class="btn btn-p btn-sm" onclick="prvGuardar(\'' + r.id + '\')">💾 Guardar</button><button class="btn btn-g btn-sm" onclick="prvCopiarCorreo(\'' + r.id + '\')">📋 Copiar correo para pedir reunión</button><button class="btn btn-g btn-sm" onclick="fpCerrar()">Cerrar</button></div></div>');
+}
+async function prvGuardar(id) {
+  const r = PRV.filas.find(x => x.id === String(id)); if (!r) return; const v = k => (document.getElementById(k) || {}).value || '';
+  const d = { proveedor: r.g, correo: v('prv_correo').trim(), frecuencia: v('prv_freq'), ultima_reunion: v('prv_ult') || null, proxima_reunion: v('prv_prox') || null, pendientes: v('prv_pend').trim(), notas: v('prv_notas').trim(), usuario: (typeof CU !== 'undefined' && CU && (CU.nombre || CU.email)) || '', actualizado: new Date().toISOString() };
+  try { await sb.upsert('ti_proveedor_seg', d, 'proveedor'); toast('Seguimiento de ' + r.g + ' guardado', 'ok'); fpCerrar(); renderCtProveedores(document.getElementById('ct-tab-content')); }
+  catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); }
+}
+function prvCopiarCorreo(id) {
+  const r = PRV.filas.find(x => x.id === String(id)); if (!r) return;
+  const ti = /COMPUELITE|NOVOTECHNO|IFX|CARVAJAL/.test(prvNorm(r.g)), temas = ti ? ['Checklist de mantenimiento', 'Backups (estado, ejecuciones y pruebas de restauración)', 'Servidores', 'Redes', 'Seguridad', 'Tickets (abiertos, cerrados y tiempos de atención)'] : ['Estado del servicio', 'Facturación y cobros del periodo', 'Casos o tickets abiertos', 'Pendientes y mejoras'];
+  const t = 'Asunto: Reunión de seguimiento del servicio – ' + r.g + ' / ILUMAX\n\nBuen día,\n\nCordial saludo. Para tener una visión clara y oportuna de cómo va el servicio, quisiera coordinar una reunión de seguimiento con ustedes.\n\nEn ella nos gustaría revisar:\n\n' + temas.map((x, i) => (i + 1) + '. ' + x).join('\n') + '\n\nQuedo atento para saber qué fecha y hora les quedan bien para la primera reunión. También les agradezco que nos propongan cada cuánto podemos reunirnos; desde ILUMAX sugerimos una reunión mensual, y estamos abiertos a ajustar la frecuencia.\n\nGracias por su colaboración.\n\nCordialmente,\n\nDuvier Trujillo\nIT - ILUMAX\n3104705959 | analistadata@ilumax.com.co';
+  try { navigator.clipboard.writeText(t).then(() => toast('Correo copiado: pégalo en Outlook', 'ok'), () => prompt('Copia el correo:', t)); } catch (e) { prompt('Copia el correo:', t); }
 }
 function fpCerrar() { const m = document.getElementById('fp-modal'); if (m) m.remove(); }
 function fpModal(html) { fpCerrar(); const d = document.createElement('div'); d.id = 'fp-modal'; d.className = 'ov on'; d.onclick = e => { if (e.target === d) fpCerrar(); }; d.innerHTML = '<div class="mo" style="max-width:980px;width:96vw">' + html + '</div>'; document.body.appendChild(d); }
