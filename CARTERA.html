@@ -3201,7 +3201,7 @@ function extSie(r) {
   const C = R.elab.filter(x => !us.has(String(Number(x.consec))) && Math.abs(Number(x.valor) - mn) <= 5 && extDias(r.fecha, x.fecha) >= -3 && extDias(r.fecha, x.fecha) <= 40);
   if (!C.length) return { k: '', t: '' };
   C.sort((a, b) => ((nit && String(b.nit).replace(/\D/g, '').slice(0, 9) === nit) ? 1 : 0) - ((nit && String(a.nit).replace(/\D/g, '').slice(0, 9) === nit) ? 1 : 0));
-  return { k: 'pos', t: C.length === 1 ? 'Posible RC ' + C[0].consec + ' (en elaboración)' : C.length + ' RC en elaboración con este valor: ' + C.slice(0, 3).map(x => x.consec).join(', '), x: C[0] };
+  return { k: 'pos', t: C.length === 1 ? 'Posible RC ' + C[0].consec + ' (en elaboración)' : C.length + ' RC en elaboración con este valor: ' + C.slice(0, 3).map(x => x.consec).join(', '), x: C[0], all: C.slice(0, 3) };
 }
 async function extCargarMes(m, forzar) {
   if (!forzar && EXT.cache[m]) return EXT.cache[m];
@@ -3264,7 +3264,8 @@ const EXT_COLS = [
   { k: 'ref', t: 'Ref. cliente', v: r => r.ref_cliente },
   { k: 'cli', t: 'Cliente', wrap: 1, v: r => r.cliente },
   { k: 'rc', t: 'RC', v: r => r.rc || EXT_PILL[extEst(r)][1], h: r => '<span class="pill ' + EXT_PILL[extEst(r)][0] + '">' + esc(r.rc || EXT_PILL[extEst(r)][1]) + '</span>' },
-  { k: 'sie', t: 'RC en elaboración (Siesa)', wrap: 1, v: r => { const s = extSie(r); return s.k === 'elab' ? 'RC ' + s.x.consec : s.k === 'pos' ? s.t.replace(' (en elaboración)', '') + ' (posible)' : ''; }, h: r => { const s = extSie(r); if (s.k !== 'elab' && s.k !== 'pos') return ''; const q = s.x ? '<div style="font-size:10px;color:#64748b">' + esc(String(s.x.cliente || '').slice(0, 40)) + ' · ' + esc(String(s.x.fecha || '').slice(5).split('-').reverse().join('/')) + '</div>' : ''; return s.k === 'elab' ? '<span style="color:#b45309;font-weight:700;font-size:11.5px">⏳ RC ' + esc(s.x.consec) + '</span>' + q : '<span style="color:#1d4ed8;font-weight:700;font-size:11.5px">💡 ' + esc(s.t.replace(' (en elaboración)', '')) + ' <i>(posible)</i></span>' + q; } },
+  { k: 'sie', t: 'RC en elaboración (Siesa)', wrap: 1, v: r => { const s = extSie(r); return s.k === 'elab' ? 'RC ' + s.x.consec : s.k === 'pos' ? s.t.replace(' (en elaboración)', '') + ' (posible)' : ''; }, h: r => { const s = extSie(r); if (s.k !== 'elab' && s.k !== 'pos') return ''; const q = s.x ? '<div style="font-size:10px;color:#64748b">' + esc(String(s.x.cliente || '').slice(0, 40)) + ' · ' + esc(String(s.x.fecha || '').slice(5).split('-').reverse().join('/')) + '</div>' : ''; if (s.k === 'elab') return '<span style="color:#b45309;font-weight:700;font-size:11.5px">⏳ RC ' + esc(s.x.consec) + '</span>' + q;
+    return (s.all || [s.x]).map(x => '<div style="margin-bottom:3px"><span style="color:#1d4ed8;font-weight:700;font-size:11.5px">💡 Posible RC ' + esc(x.consec) + ' <i>(por confirmar)</i></span><div style="font-size:10px;color:#64748b">' + esc(String(x.cliente || '').slice(0, 40)) + ' · ' + esc(String(x.fecha || '').slice(5).split('-').reverse().join('/')) + '</div><button type="button" class="btn" style="padding:1px 7px;font-size:10.5px" onclick="event.stopPropagation();extConfirmarRc(' + r.id + ',' + Number(x.consec) + ')">✔ Confirmar este RC</button></div>').join(''); } },
   { k: 'ej', t: 'Ejecutivo', v: r => r.ejecutivo },
   { k: 'canal', t: 'Canal', v: r => r.canal },
   { k: 'obs', t: 'Observación', wrap: 1, v: r => r.observacion }];
@@ -3428,6 +3429,17 @@ async function extGuardar(id) {
   const j = await extApi({ accion: 'guardar', fila });
   if (!j || !j.ok) { alert((j && j.error) || 'No se pudo guardar'); return; }
   extCerrar(); await extRefrescar();
+}
+/* RC «posible» de Siesa: NO se pone solo; la persona de Cartera revisa y confirma, y solo entonces queda guardado en el movimiento */
+async function extConfirmarRc(id, consec) {
+  const r = (EXT.cache[EXT.mes] || []).find(x => x.id === id); if (!r) return;
+  const R = EXT.rcs && EXT.rcs.m && EXT.rcs.m.get(String(consec)); if (!R) { alert('No encuentro ese RC en Siesa. Recarga la página.'); return; }
+  const msg = 'Vas a asignar el RC ' + consec + ' a este movimiento.\n\nMOVIMIENTO DEL BANCO\n' + String(r.fecha).slice(0, 10) + ' · ' + r.banco + ' · ' + fm2(Number(r.monto)) + '\n' + (r.cliente || '(sin cliente)') + '\n\nRC EN SIESA (en elaboración)\n' + String(R.fecha).slice(0, 10) + ' · ' + fm2(Number(R.valor)) + '\n' + (R.cliente || '') + ' · NIT ' + (R.nit || '') + '\n\n¿Es el mismo pago?';
+  if (!confirm(msg)) return;
+  const fila = { id: r.id, banco: r.banco, fecha: String(r.fecha).slice(0, 10), descripcion: r.descripcion, texto_ref: r.texto_ref, monto: r.monto, monto_cheque: r.monto_cheque, ref_cliente: r.ref_cliente, nit: r.nit || R.nit || '', cliente: r.cliente || R.cliente || '', rc: String(consec), ejecutivo: r.ejecutivo, canal: r.canal, observacion: r.observacion, mes_cuenta: r.mes_cuenta };
+  const j = await extApi({ accion: 'guardar', fila });
+  if (!j || !j.ok) { alert((j && j.error) || 'No se pudo guardar'); return; }
+  await extRefrescar();
 }
 async function extBorrar(id) { if (!confirm('¿Eliminar este movimiento del extracto?')) return; const j = await extApi({ accion: 'borrar', id }); if (!j || !j.ok) { alert((j && j.error) || 'No se pudo eliminar'); return; } extCerrar(); await extRefrescar(); }
 async function extRefrescar() {
