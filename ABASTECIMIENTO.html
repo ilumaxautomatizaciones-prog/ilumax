@@ -22032,14 +22032,14 @@ function ivsBar() {
 function ivsNormal(on) { if (INV_NORMAL === on) return; INV_NORMAL = on; INV_DATA = on ? (INV_DATA_ALL.length ? INV_DATA_ALL : INV_DATA) : (INV_DATA_FIL.length ? INV_DATA_FIL : INV_DATA); try { if (document.getElementById('inv-content') && document.getElementById('tbody-inv-mod') !== null && typeof renderInvVista === 'function') renderInvVista(); } catch (e) { console.warn('ivsNormal', e); } }
 function ivsVista() { ivsNormal(IVS.tab === 'norm'); { const j = document.getElementById('inv-jue'); if (j) { j.style.display = IVS.tab === 'jue' ? '' : 'none'; if (IVS.tab === 'jue') ivsJuegoPintar(); } } const s = document.getElementById('inv-seg'), d = document.getElementById('inv-content'), y = document.getElementById('inv-proy'); if (s) s.style.display = IVS.tab === 'seg' ? '' : 'none'; if (d) d.style.display = (IVS.tab === 'det' || IVS.tab === 'norm') ? '' : 'none'; if (y) { y.style.display = IVS.tab === 'proy' ? '' : 'none'; if (IVS.tab === 'proy') ivsProyPintar(); } }
 // Referencias que se inactivaron en «Referencias (SKU)» (interruptor Estado): cuentan como descontinuadas en inventario e informes
-function ivsSkuInaSet() { const S = new Set(); try { Object.values((typeof REABAST !== 'undefined' && REABAST.referenciasMaestro) || {}).forEach(r => { if (r && r.activo === false && r.referencia != null) S.add(String(r.referencia).trim()); }); } catch (e) { } return S; }
+function ivsSkuInaSet() { const S = new Set(); try { Object.values((typeof REABAST !== 'undefined' && REABAST.referenciasMaestro) || {}).forEach(r => { if (r && r.activo === false && r.referencia != null) { const c = String(r.referencia).trim(); S.add(c); S.add(pvClaveRef(c)); } }); } catch (e) { } return S; }
 // Referencias que existen en «Referencias (SKU)» y están activas: si no están en la BASE DE PRODUCTO (referencia nueva) cuentan como ACTIVAS
-function ivsSkuActSet() { const S = new Set(); try { Object.values((typeof REABAST !== 'undefined' && REABAST.referenciasMaestro) || {}).forEach(r => { if (r && r.activo !== false && r.referencia != null) S.add(String(r.referencia).trim()); }); } catch (e) { } return S; }
+function ivsSkuActSet() { const S = new Set(); try { Object.values((typeof REABAST !== 'undefined' && REABAST.referenciasMaestro) || {}).forEach(r => { if (r && r.activo !== false && r.referencia != null) { const c = String(r.referencia).trim(); S.add(c); S.add(pvClaveRef(c)); } }); } catch (e) { } return S; }
 function ivsCalc() {
   const set = new Set(IVS.bodegas), por = {}, bod = {}, cl = new Set((IVS.clasif && IVS.clasif.d) || []), ina = ivsSkuInaSet(), actSku = ivsSkuActSet(), forz = new Set((IVS.forzarAct || []).map(x => ivsKey(x)));
   const actB = IVS.clasif && Array.isArray(IVS.clasif.act) ? new Set(IVS.clasif.act) : null; // referencias que no están en la BASE DE PRODUCTO se excluyen del análisis
   (typeof INV_DATA !== 'undefined' ? INV_DATA : []).forEach(r => {
-    const k = ivsKey(r.referencia); const inaSku = ina.has(String(r.referencia || '').trim()) && !forz.has(k); const nuevaSku = actSku.has(String(r.referencia || '').trim()); if (actB && !actB.has(k) && !cl.has(k) && !inaSku && !nuevaSku) return; const b = String(r.bodega || '').trim().toUpperCase(), ex = Number(r.existencia) || 0, c = Number(r.costo_prom) || 0;
+    const k = ivsKey(r.referencia); const inaSku = (ina.has(String(r.referencia || '').trim()) || ina.has(pvClaveRef(r.referencia))) && !forz.has(k); const nuevaSku = actSku.has(String(r.referencia || '').trim()) || actSku.has(pvClaveRef(r.referencia)); if (actB && !actB.has(k) && !cl.has(k) && !inaSku && !nuevaSku) return; const b = String(r.bodega || '').trim().toUpperCase(), ex = Number(r.existencia) || 0, c = Number(r.costo_prom) || 0;
     const p = por[k] = por[k] || { k, ref: r.referencia, desc: r.descripcion || '', disp: 0, valor: 0 }; if (inaSku) p.skuIna = true; if (nuevaSku && !cl.has(k) && !(actB && actB.has(k))) p.skuNueva = true;
     if (!p.desc && r.descripcion) p.desc = r.descripcion;
     if (set.has(b)) { p.disp += ex; p.valor += ex * c; bod[b] = bod[b] || { u: 0, v: 0, refs: {} }; bod[b].u += ex; bod[b].v += ex * c; if (ex) { const q = bod[b].refs[k] = bod[b].refs[k] || { ref: r.referencia, desc: r.descripcion || '', u: 0, v: 0 }; q.u += ex; q.v += ex * c; if (!q.desc && r.descripcion) q.desc = r.descripcion; } }
@@ -22059,6 +22059,11 @@ function ivsCalc() {
   tr.sort((a, b) => (a.fecha || 8e15) - (b.fecha || 8e15));
   return { refs, bod, tr, pendRef };
 }
+// Referencia NUEVA: primera venta hace menos de 12 meses (innovación) o lanzamiento que aún no llega: sin existencia, sin ventas y con orden en camino
+function ivsEsNueva(p, C) {
+  const k = pvClaveRef(p.ref); if (IVS.nuevas && IVS.nuevas.has(k)) return true;
+  return !(p.disp > 0) && !!INV_VPROM && !(INV_VPROM[k] > 0) && !!(C && C.pendRef && (C.pendRef[p.k] || C.pendRef[k] || []).length);
+}
 // Referencias NUEVAS (innovación): primera venta hace menos de 12 meses → no cuentan en el análisis de agotados
 async function ivsNuevasCargar() {
   if (IVS._nuevasCarg) return; IVS._nuevasCarg = true;
@@ -22076,8 +22081,8 @@ async function ivsPvCargar() {
   if (IVS._pvCarg) return; IVS._pvCarg = true;
   try {
     const refs = (IVS._C ? IVS._C.refs : []).filter(p => p.disp > 0).map(p => ({ referencia: p.ref }));
-    await invListasCargar(refs); IVS.pv = {};
-    refs.forEach(r => { const k = pvClaveRef(r.referencia), ls = (INV_LISTAS_REF[k] || []).filter(l => l.precio > 0), l = ls.find(x => String(x.lista) === INV_LISTA_BASE) || ls.find(x => String(x.lista) === '11'); if (l) IVS.pv[k] = l.precio; });
+    await invListasCargar(refs); IVS.pv = {}; IVS.pvL = {};
+    refs.forEach(r => { const k = pvClaveRef(r.referencia), ls = (INV_LISTAS_REF[k] || []).filter(l => l.precio > 0), l = ls.find(x => String(x.lista) === INV_LISTA_BASE) || ls.find(x => String(x.lista) === '11') || ls.slice().sort((a, b) => (+a.lista || 999) - (+b.lista || 999))[0]; if (l) { IVS.pv[k] = l.precio; IVS.pvL[k] = String(l.lista); } });
     IVS._pvOk = true;
   } catch (e) { console.warn('Precio de venta del inventario:', e); IVS._pvCarg = false; IVS._pvOk = null; }
   if (document.getElementById('inv-seg')) ivsPintar();
@@ -22096,7 +22101,7 @@ function ivsPintar() {
   IVS._trVivo = totTr > 0 ? Math.round(totTr / 1e6) : null; IVS._vivo = hay ? { lin: Math.round(sum(reg, 'valor') / 1e6), des: Math.round(sum(des, 'valor') / 1e6) } : null;
   // 4) agotados regulares
   const CNb = (IVS.clasif && IVS.clasif.cn) || {}, cnNom = v => v === 'EXCLUSIVO' ? 'Home Center' : v.charAt(0) + v.slice(1).toLowerCase();
-  const esNueva = p => !!(IVS.nuevas && IVS.nuevas.has(pvClaveRef(p.ref))), regB = reg.filter(p => !esNueva(p));   // regulares = sin descontinuadas ni nuevas
+  const esNueva = p => ivsEsNueva(p, C), regB = reg.filter(p => !esNueva(p));   // regulares = sin descontinuadas ni nuevas
   const canalDe = p => { const cn = invCanalDe(p.k).length ? invCanalDe(p.k) : (CNb[p.k] ? [cnNom(CNb[p.k])] : []); return cn.length ? cn : ['Sin canal asignado']; };
   const vtaU = p => (INV_VPROM && INV_VPROM[pvClaveRef(p.ref)]) || 0, vtaV = p => (INV_VPROM_V && INV_VPROM_V[pvClaveRef(p.ref)]) || 0;
   const mkAg = p => { const cn = canalDe(p); const ll = (C.pendRef[p.k] || []).slice().sort((a, b) => (a.fecha || 8e15) - (b.fecha || 8e15))[0];
@@ -22182,7 +22187,7 @@ function ivsExceso(C) {
     + '<label style="font-size:12px;">Baja rotación si hay más de <input type="number" min="1" step="1" class="inp" style="width:62px;font-size:12px;" value="' + M + '" onchange="IVS.brN=+this.value||12;ivsPintar()"> meses (o no vende)</label>'
     + '<label style="font-size:12px;cursor:pointer;"><input type="checkbox" ' + (IVS.exTr ? 'checked ' : '') + 'onchange="IVS.exTr=this.checked;ivsPintar()"> sumar lo que viene en tránsito</label>'
     + '<label style="font-size:12px;cursor:pointer;"><input type="checkbox" ' + (IVS.exDesc ? 'checked ' : '') + 'onchange="IVS.exDesc=this.checked;ivsPintar()"> incluir descontinuadas</label></div>';
-  if (!INV_VPROM) return '<div class="card" style="margin-bottom:12px;"><div class="ch"><div class="ct">5️⃣ Exceso de inventario y baja rotación</div></div><div class="cb">' + ctl + '<div class="arte-mu">' + (INV_VFALLO ? 'No pude cargar las ventas.' : '⏳ Cargando ventas promedio…') + '</div></div></div>';
+  if (!INV_VPROM) return '<div class="card" style="margin-bottom:12px;"><div class="ch"><div class="ct">5️⃣ Exceso de inventario y baja rotación · referencial (el exceso real sale de la planeación / WA)</div></div><div class="cb">' + ctl + '<div class="arte-mu">' + (INV_VFALLO ? 'No pude cargar las ventas.' : '⏳ Cargando ventas promedio…') + '</div></div></div>';
   const rows = C.refs.filter(p => p.disp > 0 && (IVS.exDesc || !p.desc_) && !(IVS.nuevas && IVS.nuevas.has(pvClaveRef(p.ref)))).map(p => {
     const vu = INV_VPROM[pvClaveRef(p.ref)] || 0, tr = (C.pendRef[p.k] || []).reduce((s, x) => s + x.pend, 0), base = p.disp + (IVS.exTr ? tr : 0), cob = vu > 0 ? base / vu : Infinity, cu = p.disp ? p.valor / p.disp : 0, exU = vu > 0 ? Math.max(0, base - N * vu) : 0;
     return { p, vu, tr, base, cob, cu, exU, exV: exU * cu, canales: canalDe(p) }; });
@@ -22192,7 +22197,7 @@ function ivsExceso(C) {
   const tabB = (k, t) => '<span class="chip ' + (tab === k ? 'on' : '') + '" onclick="IVS.exTab=\'' + k + '\';ivsPintar()">' + t + '</span>';
   const fila = r => '<tr><td style="font-family:monospace;font-weight:700;">' + ivsE(r.p.ref) + '</td><td style="font-size:11px;">' + ivsE(r.p.desc) + '</td><td style="font-size:11px;">' + ivsE(r.canales.join(', ')) + '</td><td style="text-align:right;">' + ivsN(r.p.disp) + '</td><td style="text-align:right;">' + (r.tr ? ivsN(r.tr) : '—') + '</td><td style="text-align:right;">' + (r.vu ? ivsN(r.vu) : '<span style="color:#991b1b;font-weight:700;">Sin ventas</span>') + '</td><td style="text-align:right;font-weight:700;">' + (isFinite(r.cob) ? r.cob.toFixed(1) : '∞') + '</td>'
     + (tab === 'br' ? '' : '<td style="text-align:right;">' + ivsN(r.exU) + '</td><td style="text-align:right;font-weight:700;color:#b45309;">' + ivsM(r.exV) + '</td>') + '<td style="text-align:right;">' + ivsM(r.p.valor) + '</td></tr>';
-  return '<div class="card" style="margin-bottom:12px;"><div class="ch"><div class="ct">5️⃣ Exceso de inventario y baja rotación</div><div class="arte-mu" style="font-size:11px;">Meses de cobertura = existencia ÷ venta promedio mensual (últimos ' + (INV_VMESES || 6) + ' meses completos). Sin descontinuadas ni nuevas.</div></div><div class="cb">' + ctl
+  return '<div class="card" style="margin-bottom:12px;"><div class="ch"><div class="ct">5️⃣ Exceso de inventario y baja rotación · referencial (el exceso real sale de la planeación / WA)</div><div class="arte-mu" style="font-size:11px;">Meses de cobertura = existencia ÷ venta promedio mensual (últimos ' + (INV_VMESES || 6) + ' meses completos). Sin descontinuadas ni nuevas.</div></div><div class="cb">' + ctl
     + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px;">' + tile(ivsN(ex.length), 'Referencias con exceso (> ' + N + ' meses)', '#b45309') + tile(ivsM(ex.reduce((s, r) => s + r.exV, 0)), 'Valor del exceso (lo que sobra sobre ' + N + ' meses)', '#b45309') + tile(totV ? (ex.reduce((s, r) => s + r.exV, 0) / totV * 100).toFixed(1) + '%' : '0%', 'Exceso sobre el inventario analizado', '#b45309') + tile(ivsN(br.length), '⚠ Baja rotación (> ' + M + ' meses o sin ventas)', '#991b1b') + tile(ivsM(br.reduce((s, r) => s + r.p.valor, 0)), 'Valor en baja rotación', '#991b1b') + '</div>'
     + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">' + tabB('ex', 'Exceso (' + ex.length + ')') + tabB('br', 'Baja rotación (' + br.length + ')') + '<button class="btn btn-g btn-sm" onclick="ivsExcelExceso()">⬇ Excel</button></div>'
     + (L.length ? '<div class="tw" style="max-height:520px;overflow:auto;"><table class="cbl-t"><thead><tr>' + th('Referencia') + th('Descripción') + th('Canal') + th('Existencia', 1) + th('En tránsito', 1) + th('Venta prom. mes (und)', 1) + th('Meses de cobertura', 1) + (tab === 'br' ? '' : th('Exceso (und)', 1) + th('Valor del exceso', 1)) + th('Valor inventario', 1) + '</tr></thead><tbody>' + L.slice(0, 400).map(fila).join('') + '</tbody></table></div>' + (L.length > 400 ? '<div class="arte-mu" style="font-size:11px;">Se muestran las 400 de mayor valor; el Excel trae todas.</div>' : '') : '<div class="empty">✅ Nada por encima de ese umbral.</div>') + '</div></div>';
@@ -22517,14 +22522,14 @@ async function ivsInvExcel() {
   const todas = INV_DATA_ALL.length ? INV_DATA_ALL : INV_DATA, porBod = {}, bset = new Set();
   todas.forEach(r => { const k = ivsKey(r.referencia), b = String(r.bodega || '').trim().toUpperCase(); if (!b) return; bset.add(b); (porBod[k] = porBod[k] || {})[b] = (porBod[k][b] || 0) + (Number(r.existencia) || 0); });
   const bods = [...IVS.bodegas.filter(b => bset.has(b)), ...[...bset].filter(b => !IVS.bodegas.includes(b)).sort()];
-  const nueva = p => !!(IVS.nuevas && IVS.nuevas.has(pvClaveRef(p.ref)));
+  const nueva = p => ivsEsNueva(p, IVS._C);
   const filas = C.refs.map(p => {
     const k = pvClaveRef(p.ref), pv = (IVS.pv && IVS.pv[k]) || 0, vu = (INV_VPROM && INV_VPROM[k]) || 0;
     const pend = C.pendRef[p.k] || [], tr = pend.reduce((a, x) => a + (x.pend || 0), 0), cn = invCanalDe(p.k).length ? invCanalDe(p.k) : (CNb[p.k] ? [cnNom(CNb[p.k])] : []);
     return [String(p.ref).trim(), p.desc || '', p.est || '', cn.join(', '), p.desc_ ? 'Descontinuada' : 'Activa', p.disp || 0, p.disp > 0 ? p.valor / p.disp : 0, p.valor || 0, pv || null, p.disp > 0 && pv ? p.disp * pv : null, tr, vu ? Math.round(vu * 100) / 100 : null, vu > 0 ? Math.round(p.disp / vu * 10) / 10 : null,
       Object.values(porBod[p.k] || {}).reduce((a, x) => a + x, 0), ...bods.map(b => (porBod[p.k] || {})[b] || 0),
       pend.length ? [...new Set(pend.map(x => x.oc))].join(', ') : '', (pend.filter(x => x.fecha).sort((a, b) => new Date(a.fecha) - new Date(b.fecha))[0] || {}).fecha ? new Date(pend.filter(x => x.fecha).sort((a, b) => new Date(a.fecha) - new Date(b.fecha))[0].fecha).toISOString().slice(0, 10) : '',
-      p.desc_ ? (p.disp > 0 ? 'Descontinuada con stock' : 'Descontinuada sin stock') : (nueva(p) ? 'Nueva (<12 meses)' : (!(p.disp > 0) ? 'Agotada' : (vu <= 0 ? 'Sin venta' : (p.disp / vu > 8 ? 'Exceso (>8 meses)' : 'Normal')))), pv ? '' : (p.disp > 0 ? 'Sin precio' : '')];
+      p.desc_ ? (p.disp > 0 ? 'Descontinuada con stock' : 'Descontinuada sin stock') : (nueva(p) ? 'Nueva (lanzamiento)' : (!(p.disp > 0) ? 'Agotada' : (vu <= 0 ? 'Sin venta' : ('Con stock')))), pv ? (['1', '11', undefined].includes((IVS.pvL || {})[k]) ? '' : 'Precio de la lista ' + IVS.pvL[k] + ' (no tiene P1 ni Home Center)') : (p.disp > 0 ? 'Sin precio en ninguna lista' : '')];
   }).sort((a, b) => a[4].localeCompare(b[4]) || String(a[0]).localeCompare(String(b[0]), 'es', { numeric: true }));
   const wb = new ExcelJS.Workbook(); wb.creator = 'ILUMAX'; const bod = IVS.bodegas.join(', ');
   const tabla = (ws, name, cols, rows, anchos, fmts) => {
@@ -22532,7 +22537,7 @@ async function ivsInvExcel() {
     anchos.forEach((w, i) => ws.getColumn(i + 1).width = w); Object.keys(fmts).forEach(i => ws.getColumn(+i).numFmt = fmts[i]); ws.views = [{ state: 'frozen', ySplit: 1 }];
   };
   const wsR = wb.addWorksheet('Resumen'), wsA = wb.addWorksheet('Actual'), wsB = wb.addWorksheet('Por bodega'), wsH = wb.addWorksheet('Histórico mensual'), wsT = wb.addWorksheet('Tránsito (órdenes)');
-  tabla(wsA, 'tblInv', ['Referencia', 'Descripción', 'Estado', 'Canal', 'Grupo', 'Existencia disponible', 'Costo promedio unit.', 'Valor a costo', 'Precio venta P1', 'Valor a precio de venta', 'En tránsito (uds)', 'Venta prom. mensual (uds)', 'Meses de cobertura', 'Existencia total (todas las bodegas)', ...bods.map(b => 'Bodega ' + b), 'OC en tránsito', 'Próxima llegada', 'Situación', 'Alerta de precio'], filas,
+  tabla(wsA, 'tblInv', ['Referencia', 'Descripción', 'Estado', 'Canal', 'Grupo', 'Existencia disponible', 'Costo promedio unit.', 'Valor a costo', 'Precio venta (P1; si no hay, otra lista)', 'Valor a precio de venta', 'En tránsito (uds)', 'Venta prom. mensual (uds)', 'Meses de cobertura', 'Existencia total (todas las bodegas)', ...bods.map(b => 'Bodega ' + b), 'OC en tránsito', 'Próxima llegada', 'Situación', 'Alerta de precio'], filas,
     [16, 44, 16, 22, 15, 13, 14, 16, 14, 18, 12, 14, 12, 16, ...bods.map(() => 11), 26, 13, 24, 12], { 1: '@', 6: '#,##0', 7: '#,##0', 8: '#,##0', 9: '#,##0', 10: '#,##0', 11: '#,##0', 12: '#,##0.0', 13: '0.0', 14: '#,##0', ...Object.fromEntries(bods.map((b, i) => [15 + i, '#,##0'])) });
   const cl = new Set((IVS.clasif && IVS.clasif.d) || []), ina = ivsSkuInaSet(), actB = IVS.clasif && Array.isArray(IVS.clasif.act) ? new Set(IVS.clasif.act) : null;
   const bf = (INV_DATA_ALL.length ? INV_DATA_ALL : INV_DATA).map(r => { const k = ivsKey(r.referencia), ex = Number(r.existencia) || 0, c = Number(r.costo_prom) || 0, b = String(r.bodega || '').trim().toUpperCase();
@@ -22874,11 +22879,11 @@ function ivsAgoPintar(nuevo) {
   const mo = document.getElementById('mo-ser'); if (!mo) return; const A = IVS_AGI.all || [];
   const f = A.filter(r => (IVS_AGI.sit === 'todo' || (IVS_AGI.sit === 'ag' ? r.sit === 'Agotada' : r.sit !== 'Agotada')) && (!IVS_AGI.canal || (IVS_AGI.canal === 'hc' ? r.hc : r.ot || !r.canal)));
   f.sort((x, y) => (x.fecha || '9999').localeCompare(y.fecha || '9999') || x.ref.localeCompare(y.ref, 'es', { numeric: true })); CXG.iag.rows = f;
-  const chip = (lbl, on, js) => '<span class="chip ' + (on ? 'on' : '') + '" style="cursor:pointer;" onclick="' + js + '">' + lbl + '</span>', n = (sit, cn) => A.filter(r => (!sit || r.sit === sit) && (!cn || (cn === 'hc' ? r.hc : r.ot || !r.canal))).length;
+  const chip = (lbl, on, js) => '<span class="chip ' + (on ? 'on' : '') + '" style="cursor:pointer;" onclick="' + js + '">' + lbl + '</span>', okC = (r, cn) => !cn || (cn === 'hc' ? r.hc : r.ot || !r.canal), okS = r => IVS_AGI.sit === 'todo' || (IVS_AGI.sit === 'ag' ? r.sit === 'Agotada' : r.sit !== 'Agotada'), n = (sit, cn) => A.filter(r => (!sit || r.sit === sit) && okC(r, cn || IVS_AGI.canal)).length, nc = cn => A.filter(r => okS(r) && okC(r, cn)).length;
   const sinInfo = f.filter(r => r.est === 'NO REGISTRA INFORMACIÓN').length;
   mo.innerHTML = '<div style="background:var(--w);border-radius:14px;width:100%;max-width:1250px;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;"><div style="padding:12px 16px 4px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><b style="font-size:14px;">🔴 Informe de agotados · referencias regulares</b><span class="arte-mu" style="font-size:11.5px;">' + f.length + ' referencia(s) · ' + sinInfo + ' sin información de llegada · ' + Object.keys(HC_SEM).map(s => hcDot(s) + HC_SEM[s][1]).join(' &nbsp; ') + '</span><span style="flex:1"></span><button class="btn btn-g btn-sm" onclick="document.getElementById(\'mo-ser\').remove()">✕ Cerrar</button></div>'
     + '<div style="padding:4px 16px 8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' + chip('Agotadas (' + n('Agotada') + ')', IVS_AGI.sit === 'ag', "IVS_AGI.sit='ag';ivsAgoPintar()") + chip('Próximas a agotarse, 1 a 50 unds (' + n('Próxima a agotarse') + ')', IVS_AGI.sit === 'px', "IVS_AGI.sit='px';ivsAgoPintar()") + chip('Ambas', IVS_AGI.sit === 'todo', "IVS_AGI.sit='todo';ivsAgoPintar()")
-    + '<span style="width:14px"></span>' + chip('Todos los canales', !IVS_AGI.canal, "IVS_AGI.canal='';ivsAgoPintar()") + chip('Home Center (' + n(0, 'hc') + ')', IVS_AGI.canal === 'hc', "IVS_AGI.canal='hc';ivsAgoPintar()") + chip('Otros canales (' + n(0, 'ot') + ')', IVS_AGI.canal === 'ot', "IVS_AGI.canal='ot';ivsAgoPintar()") + '</div>'
+    + '<span style="width:14px"></span>' + chip('Todos los canales (' + nc('') + ')', !IVS_AGI.canal, "IVS_AGI.canal='';ivsAgoPintar()") + chip('Home Center (' + nc('hc') + ')', IVS_AGI.canal === 'hc', "IVS_AGI.canal='hc';ivsAgoPintar()") + chip('Otros canales (' + nc('ot') + ')', IVS_AGI.canal === 'ot', "IVS_AGI.canal='ot';ivsAgoPintar()") + '</div>'
     + '<div id="cxg_bar_iag" style="padding:0 0 8px"></div><div id="xg_iag"></div><div style="padding:0 16px 10px;font-size:11px;color:#64748b;">Llegada = la más cercana entre los BL en camino (embarque, tránsito, nacionalización) y lo que sigue en producción en las órdenes activas. Venta perdida = venta promedio mensual en $ × días que faltan para la llegada. Sin las descontinuadas ni las nuevas.</div></div>';
   cxD('cxg_bar_iag').innerHTML = cxgBar('iag'); cxgPaint('iag');
 }
