@@ -9101,9 +9101,21 @@ function arteZoomDet(k, v){
     <div class="tw" id="hx_arz" style="max-height:46vh;overflow:auto"></div>`;
   hxPaint(); box.scrollIntoView({behavior:'smooth',block:'nearest'});
 }
+let SEGZ_G = 'sem';   // agrupación de las pendientes de Producción: sem | mes | dia | no
+function segZoomFin(o){ try{ const v = ceFinProduccion(o); return v && v.fecha ? new Date(v.fecha) : null; }catch(e){ return null; } }
+function segZoomGrupo(d, modo){
+  const M = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'], f = x=>x.getDate()+' '+M[x.getMonth()], hoy = new Date(); hoy.setHours(0,0,0,0);
+  if(!d) return {k:'9999', t:'Sin fecha de fin de producción', venc:false};
+  const x = new Date(d); x.setHours(0,0,0,0);
+  if(modo==='mes'){ const fin = new Date(x.getFullYear(), x.getMonth()+1, 0); return {k:x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0'), t:['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'][x.getMonth()]+' '+x.getFullYear(), venc: fin<hoy}; }
+  if(modo==='dia') return {k:x.toISOString().slice(0,10), t:['domingo','lunes','martes','miércoles','jueves','viernes','sábado'][x.getDay()]+' '+f(x)+' '+x.getFullYear(), venc: x<hoy};
+  const lu = new Date(x); lu.setDate(x.getDate()-((x.getDay()+6)%7)); const dom = new Date(lu); dom.setDate(lu.getDate()+6);
+  return {k:lu.toISOString().slice(0,10), t:'Semana del '+f(lu)+' al '+f(dom)+' '+dom.getFullYear(), venc: dom<hoy};
+}
 function segZoom(colId){
   const c = SEG_COLS.find(x=>x.id===colId); if(!c) return;
-  const filas = segFilas();
+  // La ventana de cada módulo muestra TODAS las OC (según el estado elegido), sin los filtros de búsqueda/etapa/semana del tablero
+  const f0 = SEG.f; let filas; try{ SEG.f = {...f0, q:'', prov:'', etapa:'', sem:'', area:'', desde:'', hasta:'', llega:''}; filas = segFilas(); }finally{ SEG.f = f0; }
   const pend = [], tarde = [], ok = [], espera = [], sinAnt = [];
   filas.forEach(r=>{ const d = r.celdas[c.id];
     if(d.st==='curso') pend.push({r,d}); else if(d.st==='tarde') tarde.push({r,d}); else if(d.st==='ok') ok.push({r,d}); else if(d.st==='pend') espera.push({r,d}); else if(d.st==='sinant' || d.st==='sininsp') sinAnt.push({r,d}); });
@@ -9112,7 +9124,7 @@ function segZoom(colId){
   const fila = (x, tipo)=>{ const o = x.r.o, d = x.d;
     const tag = tipo==='pend' && d.esperaPI ? `<span class="bdg bp" style="font-size:9.5px;">espera PI</span>` : tipo==='pend' ? (d.diff>0.01 ? `<span class="bdg br" style="font-size:9.5px;">${segMas(d.diff)}</span>` : `<span class="bdg bpu" style="font-size:9.5px;">${Math.floor(d.real)} / ${Math.round(d.obj)} d</span>`)
       : tipo==='tarde' ? `<span class="bdg br" style="font-size:9.5px;">${segMas(d.diff)}</span>` : tipo==='ok' ? `<span class="bdg ba" style="font-size:9.5px;">✓ ${reabastFmtDuracion(d.real)}</span>` : '';
-    const fecha = tipo==='pend' ? (d.ini?'desde '+new Date(d.ini).toLocaleDateString('es-CO'):'') : tipo==='espera' ? '' : (d.fin?new Date(d.fin).toLocaleDateString('es-CO'):'');
+    const fecha = tipo==='pend' && c.id==='produccion' ? (x.fp ? 'termina '+x.fp.toLocaleDateString('es-CO') : 'sin fecha de fin') : tipo==='pend' ? (d.ini?'desde '+new Date(d.ini).toLocaleDateString('es-CO'):'') : tipo==='espera' ? '' : (d.fin?new Date(d.fin).toLocaleDateString('es-CO'):'');
     const com = d.ref && d.ref.comentario_extra ? `<div class="arte-mu" style="font-size:10px;white-space:normal;">${reabastEsc(String(d.ref.comentario_extra).slice(0,140))}</div>` : '';
     const nIt = (REABAST.ocItems[o.id]||[]).length;
     return `<div class="seg-z-item" data-q="${reabastEsc(segZoomTexto(o))}"><div class="seg-z-row" onclick="segZoomTog(this)">
@@ -9120,22 +9132,28 @@ function segZoom(colId){
       <span style="flex:1;text-align:left;padding:0 10px;min-width:0;">${segEstadoOcHtml(o)}</span>
       <span style="white-space:nowrap;display:flex;gap:8px;align-items:center;">${c.usd&&segAnticipo(o)>0?`<strong>${segUsd(segAnticipo(o))}</strong>`:''}<span class="arte-mu" style="font-size:10.5px;">${fecha}</span>${tag}<button class="btn btn-g btn-xs" title="Abrir la orden" onclick="event.stopPropagation();document.getElementById('seg-zoom').classList.remove('on');reabastAbrirDetalleOC('${o.id}')">↗</button></span></div>
       <div class="seg-z-its" style="display:none;padding:2px 10px 10px 24px;background:var(--s1);">${segItemsTabla(o)}</div></div>`; };
+  if(c.id==='produccion'){ pend.forEach(x=>{ x.fp = segZoomFin(x.r.o); }); pend.sort((a,b)=>(a.fp?a.fp.getTime():9e15)-(b.fp?b.fp.getTime():9e15)); }
+  const secProd = ()=>{ const G = {}; pend.forEach(x=>{ const g = segZoomGrupo(x.fp, SEGZ_G==='no'?'sem':SEGZ_G); (G[g.k] = G[g.k]||{g, L:[]}).L.push(x); });
+    const cuerpo = !pend.length ? '<div class="arte-mu" style="font-size:11px;padding:4px 8px;">Ninguna</div>' : SEGZ_G==='no' ? pend.map(x=>fila(x,'pend')).join('')
+      : Object.keys(G).sort().map(k=>{ const {g,L} = G[k]; return `<details class="seg-z-sec" open style="margin:0 0 6px 10px;"><summary style="cursor:pointer;font-weight:800;font-size:12px;color:${g.venc?'#b91c1c':'var(--tx)'};">📅 ${g.t} · ${L.length} OC${g.venc?' · fecha ya pasó':''}</summary>${L.map(x=>fila(x,'pend')).join('')}</details>`; }).join('');
+    return `<details class="seg-z-sec" open><summary style="cursor:pointer;font-weight:800;font-size:12.5px;margin-bottom:6px;color:var(--bl);">① En producción ahora, por fecha de finalización (${pend.length})</summary>${cuerpo}</details>`; };
   const sec = (n, titulo, arr, tipo, color, abierto)=>`<details class="seg-z-sec" ${abierto?'open':''}><summary style="cursor:pointer;font-weight:800;font-size:12.5px;margin-bottom:6px;color:${color};">${n} ${titulo} (${arr.length})${usdTot(arr)}</summary>
     ${arr.length ? arr.map(x=>fila(x,tipo)).join('') : '<div class="arte-mu" style="font-size:11px;padding:4px 8px;">Ninguna</div>'}</details>`;
   let ov = document.getElementById('seg-zoom');
   if(!ov){ ov = document.createElement('div'); ov.className = 'ov'; ov.id = 'seg-zoom'; ov.onclick = e=>{ if(e.target===ov) ov.classList.remove('on'); }; document.body.appendChild(ov); }
   const idx = SEG_COLS.indexOf(c);
   ov.innerHTML = `<div class="mo" style="max-width:min(1250px,97vw);width:97vw;">
-    <div class="mh"><div class="mt">🔍 ${reabastEsc(c.lbl)} <span class="arte-mu" style="font-size:12px;font-weight:600;">· objetivo ${segObjetivoCol(c)} · ${filas.length} OC con los filtros actuales</span></div><div class="mx" onclick="document.getElementById('seg-zoom').classList.remove('on')">✕</div></div>
+    <div class="mh"><div class="mt">🔍 ${reabastEsc(c.lbl)} <span class="arte-mu" style="font-size:12px;font-weight:600;">· objetivo ${segObjetivoCol(c)} · ${filas.length} OC (todas, sin los filtros del tablero)</span></div><div class="mx" onclick="document.getElementById('seg-zoom').classList.remove('on')">✕</div></div>
     <div class="mb" style="max-height:80vh;overflow:auto;">
       <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;align-items:center;">
         <input id="seg-z-q" class="inp" placeholder="🔎 Buscar orden, proveedor, referencia o descripción…" oninput="segZoomFiltrar(this.value)" style="flex:1;min-width:240px;max-width:460px;">
+        ${c.id==='produccion'?`<select class="inp" style="width:auto" title="Cómo agrupar las órdenes que están en producción" onchange="SEGZ_G=this.value;segZoom('produccion')"><option value="sem"${SEGZ_G==='sem'?' selected':''}>Agrupar por semana de fin</option><option value="mes"${SEGZ_G==='mes'?' selected':''}>Agrupar por mes de fin</option><option value="dia"${SEGZ_G==='dia'?' selected':''}>Agrupar por día de fin</option><option value="no"${SEGZ_G==='no'?' selected':''}>Sin agrupar (por fecha)</option></select>`:''}
         <span id="seg-z-n" class="arte-mu" style="font-size:11px;"></span>
         ${idx>0?`<button class="btn btn-g btn-sm" onclick="segZoom('${SEG_COLS[idx-1].id}')">← ${reabastEsc(SEG_COLS[idx-1].lbl)}</button>`:''}
         ${idx<SEG_COLS.length-1?`<button class="btn btn-g btn-sm" onclick="segZoom('${SEG_COLS[idx+1].id}')">${reabastEsc(SEG_COLS[idx+1].lbl)} →</button>`:''}
       </div>
       ${c.id==='arte' ? arteZoomInfHtml()+'<div style="font-weight:800;margin:6px 0">Detalle por orden</div>' : ''}
-      ${sec('①','Pendientes (en curso)', pend, 'pend', 'var(--bl)', c.id!=='arte')}
+      ${c.id==='produccion' ? secProd() : sec('①','Pendientes (en curso)', pend, 'pend', 'var(--bl)', c.id!=='arte')}
       ${sec('②','Cumplidas a destiempo', tarde, 'tarde', 'var(--rd)', false)}
       ${sec('③','Cumplidas a tiempo', ok, 'ok', 'var(--gr)', false)}
       ${espera.length?sec('⏳','Aún no les toca', espera, 'espera', 'var(--mu)', false):''}
