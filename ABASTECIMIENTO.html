@@ -22027,7 +22027,7 @@ async function renderInvAbast() {
 }
 function ivsBar() {
   const b = document.getElementById('ivs-bar'); if (!b) return;
-  b.innerHTML = [['seg', '📊 Seguimiento'], ['proy', '📅 Proyección por mes'], ['jue', '📒 Proyección de inventarios (juego)'], ['det', '📦 Detalle del inventario'], ['norm', '🗂️ Inventario normal']].map(t => '<button class="btn ' + (IVS.tab === t[0] ? 'btn-bl' : 'btn-g') + '" onclick="IVS.tab=\'' + t[0] + '\';ivsBar();ivsVista()">' + t[1] + '</button>').join('') + '<button class="btn btn-p" style="margin-left:auto;" onclick="ivsAbasExcel()" title="Stock, PY, PY-10%, tránsito, órdenes y meses de inventario por mes (6 meses), con fórmulas">📑 Informe de abastecimiento (Excel)</button>';
+  b.innerHTML = [['seg', '📊 Seguimiento'], ['proy', '📅 Proyección por mes'], ['jue', '📒 Proyección de inventarios (juego)'], ['det', '📦 Detalle del inventario'], ['norm', '🗂️ Inventario normal']].map(t => '<button class="btn ' + (IVS.tab === t[0] ? 'btn-bl' : 'btn-g') + '" onclick="IVS.tab=\'' + t[0] + '\';ivsBar();ivsVista()">' + t[1] + '</button>').join('') + '<button class="btn btn-g" style="margin-left:auto;" onclick="ivsInvExcel()" title="Todas las referencias (activas y descontinuadas) con clasificación, existencia, costo, precio de venta y tránsito; más la hoja por bodega">📥 Descargar inventario (Excel)</button><button class="btn btn-p" style="margin-left:8px;" onclick="ivsAbasExcel()" title="Stock, PY, PY-10%, tránsito, órdenes y meses de inventario por mes (6 meses), con fórmulas">📑 Informe de abastecimiento (Excel)</button>';
 }
 function ivsNormal(on) { if (INV_NORMAL === on) return; INV_NORMAL = on; INV_DATA = on ? (INV_DATA_ALL.length ? INV_DATA_ALL : INV_DATA) : (INV_DATA_FIL.length ? INV_DATA_FIL : INV_DATA); try { if (document.getElementById('inv-content') && document.getElementById('tbody-inv-mod') !== null && typeof renderInvVista === 'function') renderInvVista(); } catch (e) { console.warn('ivsNormal', e); } }
 function ivsVista() { ivsNormal(IVS.tab === 'norm'); { const j = document.getElementById('inv-jue'); if (j) { j.style.display = IVS.tab === 'jue' ? '' : 'none'; if (IVS.tab === 'jue') ivsJuegoPintar(); } } const s = document.getElementById('inv-seg'), d = document.getElementById('inv-content'), y = document.getElementById('inv-proy'); if (s) s.style.display = IVS.tab === 'seg' ? '' : 'none'; if (d) d.style.display = (IVS.tab === 'det' || IVS.tab === 'norm') ? '' : 'none'; if (y) { y.style.display = IVS.tab === 'proy' ? '' : 'none'; if (IVS.tab === 'proy') ivsProyPintar(); } }
@@ -22500,6 +22500,51 @@ async function ivsAbasExcel() {
   const h = new Date(); const wb = ivsAbasBuild(ExcelJS, { refs, det: dd, inicio: new Date(Date.UTC(h.getFullYear(), h.getMonth(), 1, 12)), n: 6, desc: 0.1 });
   const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'Informe_abastecimiento_' + h.toISOString().slice(0, 10) + '.xlsx'; document.body.appendChild(a); a.click(); a.remove();
   toast('✅ Informe de abastecimiento generado (' + refs.length + ' referencias)', 'ok');
+}
+
+/* ===== Descargar TODO el inventario en Excel (activas + descontinuadas): hoja «Actual» por referencia, «Por bodega» completa y «Resumen» ===== */
+async function ivsInvExcel() {
+  try { await comprasCargarExcelJS(); } catch (e) { if (typeof toast === 'function') toast('No pude cargar el generador de Excel', 'er'); return; }
+  if (!(typeof INV_DATA_ALL !== 'undefined' && (INV_DATA_ALL.length || INV_DATA.length))) { toast('Espera a que cargue el inventario', 'wa'); return; }
+  if (typeof INV_VPROM !== 'undefined' && !INV_VPROM && !INV_VFALLO) { try { await invVentasCargar(); } catch (e) { } }
+  const C = ivsCalc(); IVS._C = C; const hoy = new Date(), iso = hoy.toISOString().slice(0, 10);
+  const CNb = (IVS.clasif && IVS.clasif.cn) || {}, cnNom = v => v === 'EXCLUSIVO' ? 'Home Center' : v.charAt(0) + v.slice(1).toLowerCase();
+  const filas = C.refs.map(p => {
+    const k = pvClaveRef(p.ref), pv = (IVS.pv && IVS.pv[k]) || 0, vu = (INV_VPROM && INV_VPROM[k]) || 0;
+    const tr = (C.pendRef[p.k] || []).reduce((a, x) => a + (x.pend || 0), 0), cn = invCanalDe(p.k).length ? invCanalDe(p.k) : (CNb[p.k] ? [cnNom(CNb[p.k])] : []);
+    return [String(p.ref).trim(), p.desc || '', p.est || '', cn.join(', '), p.desc_ ? 'Descontinuada' : 'Activa', p.disp || 0, p.disp > 0 ? p.valor / p.disp : 0, p.valor || 0, pv || null, p.disp > 0 && pv ? p.disp * pv : null, tr, vu ? Math.round(vu * 100) / 100 : null, vu > 0 ? Math.round(p.disp / vu * 10) / 10 : null];
+  }).sort((a, b) => a[4].localeCompare(b[4]) || String(a[0]).localeCompare(String(b[0]), 'es', { numeric: true }));
+  const wb = new ExcelJS.Workbook(); wb.creator = 'ILUMAX'; const bod = IVS.bodegas.join(', ');
+  const tabla = (ws, name, cols, rows, anchos, fmts) => {
+    ws.addTable({ name, ref: 'A1', headerRow: true, style: { theme: 'TableStyleMedium2', showRowStripes: true }, columns: cols.map(n => ({ name: n, filterButton: true })), rows: rows.length ? rows : [cols.map(() => '')] });
+    anchos.forEach((w, i) => ws.getColumn(i + 1).width = w); Object.keys(fmts).forEach(i => ws.getColumn(+i).numFmt = fmts[i]); ws.views = [{ state: 'frozen', ySplit: 1 }];
+  };
+  const wsR = wb.addWorksheet('Resumen'), wsA = wb.addWorksheet('Actual'), wsB = wb.addWorksheet('Por bodega');
+  tabla(wsA, 'tblInv', ['Referencia', 'Descripción', 'Estado', 'Canal', 'Grupo', 'Existencia disponible', 'Costo promedio unit.', 'Valor a costo', 'Precio venta P1', 'Valor a precio de venta', 'En tránsito (uds)', 'Venta prom. mensual (uds)', 'Meses de cobertura'], filas,
+    [16, 44, 16, 22, 15, 13, 14, 16, 14, 18, 12, 14, 12], { 1: '@', 6: '#,##0', 7: '#,##0', 8: '#,##0', 9: '#,##0', 10: '#,##0', 11: '#,##0', 12: '#,##0.0', 13: '0.0' });
+  const cl = new Set((IVS.clasif && IVS.clasif.d) || []), actB = IVS.clasif && Array.isArray(IVS.clasif.act) ? new Set(IVS.clasif.act) : null;
+  const bf = (INV_DATA_ALL.length ? INV_DATA_ALL : INV_DATA).map(r => { const k = ivsKey(r.referencia), ex = Number(r.existencia) || 0, c = Number(r.costo_prom) || 0, b = String(r.bodega || '').trim().toUpperCase();
+    return [String(r.referencia || '').trim(), r.descripcion || '', cl.has(k) || (actB && !actB.has(k)) ? 'Descontinuada' : 'Activa', b, IVS.bodegas.includes(b) ? 'Sí' : 'No', ex, c, ex * c]; })
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0]), 'es', { numeric: true }) || a[3].localeCompare(b[3]));
+  tabla(wsB, 'tblBod', ['Referencia', 'Descripción', 'Grupo', 'Bodega', '¿Cuenta como disponible?', 'Existencia', 'Costo promedio unit.', 'Valor a costo'], bf, [16, 44, 15, 10, 14, 12, 14, 16], { 1: '@', 6: '#,##0', 7: '#,##0', 8: '#,##0' });
+  // Resumen con fórmulas sobre la hoja Actual
+  wsR.getColumn(1).width = 34; [2, 3, 4].forEach(i => wsR.getColumn(i).width = 20);
+  wsR.getCell('A1').value = 'Inventario ILUMAX · ' + iso; wsR.getCell('A1').font = { bold: true, size: 16 };
+  wsR.getCell('A2').value = 'Bodegas disponibles: ' + bod + ' · hoja «Actual» = una fila por referencia · hoja «Por bodega» = todas las bodegas'; wsR.getCell('A2').font = { italic: true, color: { argb: 'FF64748B' } };
+  ['Grupo', 'Referencias', 'Valor a costo', 'Valor a precio de venta'].forEach((t, i) => { const c = wsR.getCell(4, i + 1); c.value = t; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } }; });
+  ['Activa', 'Descontinuada'].forEach((e, i) => { const r = 5 + i; wsR.getCell(r, 1).value = e;
+    wsR.getCell(r, 2).value = { formula: 'COUNTIFS(tblInv[Grupo],A' + r + ')', result: filas.filter(f => f[4] === e).length };
+    wsR.getCell(r, 3).value = { formula: 'SUMIFS(tblInv[Valor a costo],tblInv[Grupo],A' + r + ')', result: filas.filter(f => f[4] === e).reduce((a, f) => a + f[7], 0) };
+    wsR.getCell(r, 4).value = { formula: 'SUMIFS(tblInv[Valor a precio de venta],tblInv[Grupo],A' + r + ')', result: filas.filter(f => f[4] === e).reduce((a, f) => a + (f[9] || 0), 0) }; });
+  wsR.getCell('A7').value = 'Total'; wsR.getCell('B7').value = { formula: 'SUM(B5:B6)', result: filas.length }; wsR.getCell('C7').value = { formula: 'SUM(C5:C6)', result: filas.reduce((a, f) => a + f[7], 0) }; wsR.getCell('D7').value = { formula: 'SUM(D5:D6)', result: filas.reduce((a, f) => a + (f[9] || 0), 0) };
+  ['A7', 'B7', 'C7', 'D7'].forEach(a => wsR.getCell(a).font = { bold: true }); wsR.getColumn(2).numFmt = '#,##0'; wsR.getColumn(3).numFmt = '#,##0'; wsR.getColumn(4).numFmt = '#,##0';
+  const ests = [...new Set(filas.map(f => f[2] || '(sin estado)'))].sort(); wsR.getCell('A9').value = 'Por estado (BASE DE PRODUCTO)'; wsR.getCell('A9').font = { bold: true };
+  ['Estado', 'Referencias', 'Valor a costo', 'Valor a precio de venta'].forEach((t, i) => { const c = wsR.getCell(10, i + 1); c.value = t; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } }; });
+  ests.forEach((e, i) => { const r = 11 + i, m = filas.filter(f => (f[2] || '(sin estado)') === e), ev = e === '(sin estado)' ? '' : e; wsR.getCell(r, 1).value = e;
+    wsR.getCell(r, 2).value = { formula: 'COUNTIFS(tblInv[Estado],"' + ev + '")', result: m.length }; wsR.getCell(r, 3).value = { formula: 'SUMIFS(tblInv[Valor a costo],tblInv[Estado],"' + ev + '")', result: m.reduce((a, f) => a + f[7], 0) }; wsR.getCell(r, 4).value = { formula: 'SUMIFS(tblInv[Valor a precio de venta],tblInv[Estado],"' + ev + '")', result: m.reduce((a, f) => a + (f[9] || 0), 0) }; });
+  wsR.getCell('A' + (12 + ests.length)).value = 'El valor a precio de venta solo incluye las referencias con lista de precio P1 (o Home Center). Las columnas Referencia, Estado y Canal de la hoja «Actual» tienen el mismo formato de la BASE DE PRODUCTO, así que esta hoja se puede volver a cargar en Seguimiento.'; wsR.getCell('A' + (12 + ests.length)).font = { italic: true, size: 10, color: { argb: 'FF64748B' } };
+  const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'Inventario_completo_' + iso + '.xlsx'; document.body.appendChild(a); a.click(); a.remove();
+  toast('✅ Inventario descargado: ' + filas.length + ' referencias (' + filas.filter(f => f[4] === 'Activa').length + ' activas, ' + filas.filter(f => f[4] !== 'Activa').length + ' descontinuadas)', 'ok');
 }
 
 /* ===== Gráfica histórica (One Page operaciones 2026) y bodegas desplegables ===== */
