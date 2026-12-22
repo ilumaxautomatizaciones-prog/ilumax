@@ -21996,13 +21996,14 @@ const ivsM = n => '$ ' + ivsN(n);
 const ivsFd = d => d ? new Date(d).toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 async function ivsCfg() {
   try {
-    const rows = await sb.get('configuracion', 'clave=in.(inv_bodegas_disp,inv_clasif,inv_clasif_forzar,teso_trm_fecha,inv_param,inv_desc_abc)');
+    const rows = await sb.get('configuracion', 'clave=in.(inv_bodegas_disp,inv_clasif,inv_clasif_forzar,inv_nuevas_manual,teso_trm_fecha,inv_param,inv_desc_abc)');
     (rows || []).forEach(r => {
       let v = r.valor; try { if (typeof v === 'string') v = JSON.parse(v); } catch (e) { }
       if (r.clave === 'inv_bodegas_disp' && Array.isArray(v) && v.length) IVS.bodegas = v.map(x => String(x).toUpperCase());
       if (r.clave === 'inv_param' && v) { IVS.trmFijo = Number(v.trm) > 0 ? Number(v.trm) : null; IVS.factor = Number(v.factor) > 0 ? Number(v.factor) : 1.15; }
       if (r.clave === 'inv_desc_abc') IVS.dabc = v && v.m ? v : null;
       if (r.clave === 'inv_clasif') IVS.clasif = v && v.d ? v : null;
+      if (r.clave === 'inv_nuevas_manual') IVS.nuevasMan = Array.isArray(v) ? v.map(x => pvClaveRef(x)).filter(Boolean) : [];
       if (r.clave === 'inv_clasif_forzar') IVS.forzarAct = Array.isArray(v) ? v.map(x => String(x).trim()).filter(Boolean) : [];
       if (r.clave === 'teso_trm_fecha' && v) { const ks = Object.keys(v).sort(); if (ks.length) { IVS.trmFecha = ks[ks.length - 1]; if (IVS.trm == null) IVS.trm = Number(v[IVS.trmFecha]) || null; } }
     });
@@ -22061,7 +22062,7 @@ function ivsCalc() {
 }
 // Referencia NUEVA: primera venta hace menos de 12 meses (innovación) o lanzamiento que aún no llega: sin existencia, sin ventas y con orden en camino
 function ivsEsNueva(p, C) {
-  const k = pvClaveRef(p.ref); if (IVS.nuevas && IVS.nuevas.has(k)) return true;
+  const k = pvClaveRef(p.ref); if (IVS.nuevas && IVS.nuevas.has(k)) return true; if ((IVS.nuevasMan || []).includes(k)) return true;
   return !(p.disp > 0) && !!INV_VPROM && !(INV_VPROM[k] > 0) && !!(C && C.pendRef && (C.pendRef[p.k] || C.pendRef[k] || []).length);
 }
 // Referencias NUEVAS (innovación): primera venta hace menos de 12 meses → no cuentan en el análisis de agotados
@@ -22847,7 +22848,7 @@ function ivsSerieDet(k, i) {
 
 /* ===== Informe de agotados (clic en «Regulares agotados»): igual al de Homecenter, con filtro por canal ===== */
 var IVS_AGI = { sit: 'ag', canal: '', rows: [] };
-function ivsAgotadosInf() {
+function ivsAgotadosInf(keep) {
   const D = IVS._agoD; if (!D) { toast('Espera a que cargue el inventario', 'wa'); return; }
   let LL = {}; try { LL = hcLlegadas(); } catch (e) { console.warn('Llegadas:', e); }
   const hoy = new Date(); hoy.setHours(12, 0, 0, 0); const M = v => v == null ? '' : '$' + Math.round(v).toLocaleString('es-CO');
@@ -22860,7 +22861,7 @@ function ivsAgotadosInf() {
   };
   IVS_AGI.all = D.ago.map(a => mk(a, 'Agotada')).concat(D.prox.map(a => mk(a, 'Próxima a agotarse')));
   if (!document.getElementById('ivs-ser-css')) { const st = document.createElement('style'); st.id = 'ivs-ser-css'; st.textContent = '#xg_ivs,#xg_iag{border:1px solid #e2e8f0;border-radius:12px;background:#fff;overflow:auto;max-height:62vh;margin:0 14px 14px}#xg_ivs table,#xg_iag table{width:100%;border-collapse:collapse;font-size:12.5px}#xg_ivs th,#xg_iag th{background:#0f172a!important;color:#fff!important;position:sticky;top:0;padding:8px 10px;text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;z-index:2}#xg_ivs td,#xg_iag td{padding:7px 10px;border-bottom:1px solid #f1f5f9}#xg_ivs tbody tr:nth-child(even) td,#xg_iag tbody tr:nth-child(even) td{background:#f8fafc}#xg_ivs tr.tot td,#xg_iag tr.tot td{font-weight:800;background:#0f172a!important;color:#fff;position:sticky;bottom:0}#xg_ivs .foot,#xg_iag .foot{padding:6px 10px;font-size:11px;color:#64748b}'; document.head.appendChild(st); }
-  cxgInit('iag', [
+  if (!keep || !CXG.iag) cxgInit('iag', [
     { k: 'sit', t: 'Situación', v: r => r.sit, h: r => '<b style="color:' + (r.sit === 'Agotada' ? '#dc2626' : '#ea580c') + '">' + cxE(r.sit) + '</b>' },
     { k: 'ref', t: 'Referencia', v: r => r.ref }, { k: 'desc', t: 'Descripción', v: r => r.desc, wrap: 1 }, { k: 'canal', t: 'Canal', v: r => r.canal },
     { k: 'inv', t: 'Inventario', v: r => r.inv, num: 1, sum: 1 },
@@ -22869,11 +22870,33 @@ function ivsAgotadosInf() {
     { k: 'dias', t: 'Días', v: r => r.dias == null ? '' : r.dias, num: 1 }, { k: 'ocbl', t: 'OC / BL', v: r => r.ocbl },
     { k: 'unds', t: 'Unds que llegan', v: r => r.unds, num: 1, sum: 1, h: r => r.unds === '' ? '—' : cxN(r.unds) + (r.nll > 1 ? ' <span title="Hay ' + r.nll + ' llegadas; en camino total ' + cxN(r.camino) + '" style="color:#64748b">(+' + (r.nll - 1) + ')</span>' : '') },
     { k: 'vu', t: 'Venta prom. mes (und)', v: r => r.vu, num: 1 },
+    { k: 'acc', t: 'Acción', v: r => '', h: r => '<span style="white-space:nowrap"><button class="btn btn-g btn-sm" title="Producto nuevo que aún no se trae: no cuenta como agotado" onclick="ivsAgoAcc(\'' + r.ref.replace(/'/g, '') + '\',\'nueva\')">🆕 Es nueva</button> <button class="btn btn-g btn-sm" title="Inactivar en Referencias (SKU): pasa a descontinuada" onclick="ivsAgoAcc(\'' + r.ref.replace(/'/g, '') + '\',\'desc\')">⛔ Descontinuar</button></span>' },
     { k: 'perd', t: 'Venta perdida hasta llegada ($)', v: r => r.perd, num: 1, sum: 1, h: r => r.perd === '' ? '—' : cxE(M(r.perd)), totf: V => cxE(M(V.reduce((a, r) => a + (Number(r.perd) || 0), 0))) }
   ], { rows: [], limit: 800, nombre: 'Informe_agotados', sort: null, f: {}, q: '' });
   let mo = document.getElementById('mo-ser'); if (!mo) { mo = document.createElement('div'); mo.id = 'mo-ser'; mo.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9999;display:flex;align-items:center;justify-content:center;padding:12px;'; document.body.appendChild(mo); }
   mo.onclick = e => { if (e.target === mo) mo.remove(); };
-  IVS_AGI.sit = 'ag'; IVS_AGI.canal = ''; ivsAgoPintar(true);
+  if (!keep) { IVS_AGI.sit = 'ag'; IVS_AGI.canal = ''; } ivsAgoPintar(true);
+}
+
+async function ivsAgoAcc(ref, acc) {
+  if (typeof reabastSoloLectura === 'function' && reabastSoloLectura()) return;
+  const k = pvClaveRef(ref);
+  try {
+    if (acc === 'nueva') {
+      IVS.nuevasMan = Array.from(new Set([...(IVS.nuevasMan || []), k]));
+      await sb.upsert('configuracion', { clave: 'inv_nuevas_manual', valor: JSON.stringify(IVS.nuevasMan), tipo: 'json' }, 'clave'); toast('«' + ref + '» marcada como nueva: ya no cuenta como agotada', 'ok');
+    } else {
+      const M = Object.values((typeof REABAST !== 'undefined' && REABAST.referenciasMaestro) || {}).find(r => r && (String(r.referencia).trim() === String(ref).trim() || pvClaveRef(r.referencia) === k));
+      if (!M) { toast('«' + ref + '» no está en Referencias (SKU); créala o inactívala desde allá', 'wa'); return; }
+      await reabastToggleActivoReferencia(M.id, false);
+    }
+  } catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); return; }
+  ivsPintar(); ivsAgotadosInf(true);
+}
+async function ivsAgoQuitarNueva(k) {
+  IVS.nuevasMan = (IVS.nuevasMan || []).filter(x => x !== k);
+  try { await sb.upsert('configuracion', { clave: 'inv_nuevas_manual', valor: JSON.stringify(IVS.nuevasMan), tipo: 'json' }, 'clave'); toast('Quitada de nuevas: vuelve a contarse si está agotada', 'ok'); } catch (e) { toast('No se pudo guardar: ' + e.message, 'er'); }
+  ivsPintar(); ivsAgotadosInf(true);
 }
 function ivsAgoPintar(nuevo) {
   const mo = document.getElementById('mo-ser'); if (!mo) return; const A = IVS_AGI.all || [];
@@ -22881,11 +22904,11 @@ function ivsAgoPintar(nuevo) {
   f.sort((x, y) => (x.fecha || '9999').localeCompare(y.fecha || '9999') || x.ref.localeCompare(y.ref, 'es', { numeric: true })); CXG.iag.rows = f;
   const chip = (lbl, on, js) => '<span class="chip ' + (on ? 'on' : '') + '" style="cursor:pointer;" onclick="' + js + '">' + lbl + '</span>', okC = (r, cn) => !cn || (cn === 'hc' ? r.hc : r.ot || !r.canal), okS = r => IVS_AGI.sit === 'todo' || (IVS_AGI.sit === 'ag' ? r.sit === 'Agotada' : r.sit !== 'Agotada'), n = (sit, cn) => A.filter(r => (!sit || r.sit === sit) && okC(r, cn || IVS_AGI.canal)).length, nc = cn => A.filter(r => okS(r) && okC(r, cn)).length;
   const sinInfo = f.filter(r => r.est === 'NO REGISTRA INFORMACIÓN').length;
-  mo.innerHTML = '<div style="background:var(--w);border-radius:14px;width:100%;max-width:1250px;max-height:94vh;display:flex;flex-direction:column;overflow:hidden;"><div style="padding:12px 16px 4px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><b style="font-size:14px;">🔴 Informe de agotados · referencias regulares</b><span class="arte-mu" style="font-size:11.5px;">' + f.length + ' referencia(s) · ' + sinInfo + ' sin información de llegada · ' + Object.keys(HC_SEM).map(s => hcDot(s) + HC_SEM[s][1]).join(' &nbsp; ') + '</span><span style="flex:1"></span><button class="btn btn-g btn-sm" onclick="document.getElementById(\'mo-ser\').remove()">✕ Cerrar</button></div>'
+  mo.innerHTML = '<div style="background:var(--w);border-radius:14px;width:98vw;max-width:98vw;height:96vh;max-height:96vh;display:flex;flex-direction:column;overflow:hidden;"><div style="padding:12px 16px 4px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;"><b style="font-size:14px;">🔴 Informe de agotados · referencias regulares</b><span class="arte-mu" style="font-size:11.5px;">' + f.length + ' referencia(s) · ' + sinInfo + ' sin información de llegada · ' + Object.keys(HC_SEM).map(s => hcDot(s) + HC_SEM[s][1]).join(' &nbsp; ') + '</span><span style="flex:1"></span><button class="btn btn-g btn-sm" onclick="document.getElementById(\'mo-ser\').remove()">✕ Cerrar</button></div>'
     + '<div style="padding:4px 16px 8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' + chip('Agotadas (' + n('Agotada') + ')', IVS_AGI.sit === 'ag', "IVS_AGI.sit='ag';ivsAgoPintar()") + chip('Próximas a agotarse, 1 a 50 unds (' + n('Próxima a agotarse') + ')', IVS_AGI.sit === 'px', "IVS_AGI.sit='px';ivsAgoPintar()") + chip('Ambas', IVS_AGI.sit === 'todo', "IVS_AGI.sit='todo';ivsAgoPintar()")
     + '<span style="width:14px"></span>' + chip('Todos los canales (' + nc('') + ')', !IVS_AGI.canal, "IVS_AGI.canal='';ivsAgoPintar()") + chip('Home Center (' + nc('hc') + ')', IVS_AGI.canal === 'hc', "IVS_AGI.canal='hc';ivsAgoPintar()") + chip('Otros canales (' + nc('ot') + ')', IVS_AGI.canal === 'ot', "IVS_AGI.canal='ot';ivsAgoPintar()") + '</div>'
-    + '<div id="cxg_bar_iag" style="padding:0 0 8px"></div><div id="xg_iag"></div><div style="padding:0 16px 10px;font-size:11px;color:#64748b;">Llegada = la más cercana entre los BL en camino (embarque, tránsito, nacionalización) y lo que sigue en producción en las órdenes activas. Venta perdida = venta promedio mensual en $ × días que faltan para la llegada. Sin las descontinuadas ni las nuevas.</div></div>';
-  cxD('cxg_bar_iag').innerHTML = cxgBar('iag'); cxgPaint('iag');
+    + '<div id="cxg_bar_iag" style="padding:0 0 8px"></div><div id="xg_iag"></div><div style="padding:0 16px 10px;font-size:11px;color:#64748b;">Llegada = la más cercana entre los BL en camino (embarque, tránsito, nacionalización) y lo que sigue en producción en las órdenes activas. Venta perdida = venta promedio mensual en $ × días que faltan para la llegada. Sin las descontinuadas ni las nuevas. <b>🆕 Es nueva</b> = producto que aún no se trae (no cuenta como agotado). <b>⛔ Descontinuar</b> = inactiva la referencia en Referencias (SKU).' + ((IVS.nuevasMan || []).length ? '<br>Marcadas como nuevas a mano: ' + IVS.nuevasMan.map(k => '<span class="chip on" style="cursor:pointer" title="Clic para quitarla" onclick="ivsAgoQuitarNueva(\'' + k + '\')">' + ivsE(k) + ' ✕</span>').join(' ') : '') + '</div></div>';
+  cxD('cxg_bar_iag').innerHTML = cxgBar('iag'); const xg = cxD('xg_iag'); if (xg) { xg.style.maxHeight = 'calc(96vh - 215px)'; xg.style.flex = '1'; } cxgPaint('iag');
 }
 function ivsGHi(i) { if (IVS_G.hi === i) return; IVS_G.hi = i; const el = document.getElementById('ivs-graf'); if (el) el.innerHTML = ivsGrafSvg(); }
 function ivsBodFila(b, B, tot) {
