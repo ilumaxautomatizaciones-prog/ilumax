@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ILUMAX — Plano de precios para Siesa</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<style>
+body{font-family:Inter,system-ui,Arial,sans-serif;background:#f6f5f0;color:#15171c;margin:0}
+header{background:#15171c;color:#fff;padding:14px 22px;display:flex;align-items:center;gap:14px}
+header b{background:#f5c518;color:#15171c;padding:3px 10px;border-radius:6px;font-weight:800}
+main{max-width:1100px;margin:18px auto;padding:0 16px}
+.card{background:#fff;border:1px solid #e2e0d6;border-radius:12px;padding:16px 18px;margin-bottom:14px}
+h2{font-size:15px;margin:0 0 8px}
+label{font-size:12px;font-weight:700;display:block;margin:6px 0 2px}
+input,select,textarea{font:inherit;font-size:13px;padding:6px 8px;border:1px solid #c9c7bc;border-radius:7px}
+textarea{width:100%;box-sizing:border-box;height:120px;font-family:monospace}
+.row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end}
+button{font:inherit;font-weight:700;border:0;border-radius:8px;padding:8px 16px;cursor:pointer;background:#f5c518;color:#15171c}
+button.g{background:#eceae0}button:disabled{opacity:.45;cursor:not-allowed}
+table{border-collapse:collapse;width:100%;font-size:12.5px}th{background:#15171c;color:#fff;text-align:left;padding:6px 8px;position:sticky;top:0}
+td{padding:5px 8px;border-bottom:1px solid #eee}tr.er td{background:#fee2e2}.ok{color:#166534;font-weight:700}.bad{color:#991b1b;font-weight:700}
+pre{background:#15171c;color:#e8e6dc;padding:10px;border-radius:8px;overflow:auto;font-size:11px;margin:6px 0}
+.note{font-size:12px;color:#5b594e}.warn{background:#fff7d6;border:1px solid #f5c518;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-top:8px}
+</style></head><body>
+<header><b>ILUMAX</b><div><div style="font-weight:800">Plano de precios para Siesa</div><div style="font-size:12px;opacity:.8">Excel → archivo de «Importar listas de precios» (registro 126, versión 05)</div></div></header>
+<main>
+<div class="card"><h2>1. Datos del plano</h2>
+<div class="row">
+<div><label>Compañía</label><input id="cia" value="1" size="3"></div>
+<div><label>Lista de precios (si el Excel no trae la columna Lista)</label><input id="lista" value="001" size="4" maxlength="3" placeholder="001"></div>
+<div><label>Unidad de medida (si no viene)</label><input id="um" value="UND" size="5" maxlength="4"></div>
+<div><label>Fecha de activación</label><input id="fecha" type="date"></div>
+<div><label>Decimales de la moneda</label><select id="dec"><option value="2">2 (como en Siesa)</option><option value="0">0</option><option value="4">4</option></select></div>
+<div><label>Actualiza si el precio ya existe</label><select id="act"><option value="1">1 = Sí (cambia el precio)</option><option value="0">0 = No (solo precios nuevos)</option></select></div>
+</div>
+<label style="margin-top:10px"><input type="checkbox" id="ini" checked> Incluir línea de inicio y de fin (estándar de los planos de Siesa)</label>
+</div>
+<div class="card"><h2>2. Los precios</h2>
+<div class="note">Columnas del Excel: <b>Referencia</b> y <b>Precio</b> (obligatorias); <b>Lista</b>, <b>UM</b> y <b>Fecha</b> (AAAAMMDD) son opcionales. El precio va <b>por unidad</b> (UND), no por caja. Puedes subir el archivo o pegar las celdas desde Excel.</div>
+<div class="row" style="margin-top:8px"><input type="file" id="arch" accept=".xlsx,.xls,.csv"><span class="note">o pega aquí (con encabezados):</span></div>
+<textarea id="pega" placeholder="Referencia&#9;Precio&#10;2283&#9;10000"></textarea>
+<div style="margin-top:8px"><button id="bval">Validar</button></div>
+</div>
+<div class="card" id="res" style="display:none"><h2>3. Revisión</h2><div id="resumen"></div><div style="max-height:340px;overflow:auto"><table id="tb"></table></div>
+<div id="prev"></div>
+<div style="margin-top:10px"><button id="bdes" disabled>Descargar plano (.txt)</button></div>
+<div class="warn">Antes de importar en Siesa: prueba primero con <b>una sola referencia</b>, deja <b>desmarcada</b> la casilla «Reemplazar listas existentes» y revisa el resultado en <i>Consulta de lista de precios</i>. Si Siesa rechaza el archivo por las líneas de inicio y fin, descárgalo de nuevo sin esa opción y avísanos.</div>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+$('fecha').value=new Date().toISOString().slice(0,10);
+// Diseño oficial de Siesa: Precios V.5 (registro 126, 510 posiciones)
+const SPEC=[['n',7],['tipo',4],['sub',2],['ver',2],['cia',3],['act',1],['lista',3],['item',7],['ref',50],['barras',20],['ext1',20],['ext2',20],['fact',8],['finac',8],['promo',8],['um',4],['precio',20],['pmin',20],['pmax',20],['psug',20],['puntos',7],['excl',1],['notas',255]];
+const LEN=SPEC.reduce((a,x)=>a+x[1],0);
+const asc=s=>String(s==null?'':s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^\x20-\x7e]/g,' ').toUpperCase();
+const padR=(s,n)=>asc(s).slice(0,n).padEnd(n,' '), padL=(s,n)=>String(s).padStart(n,'0').slice(-n);
+const mon=(v,d)=>{const x=Number(v).toFixed(d),[e,f]=x.split('.');return padL(e,15)+'.'+((f||'')+'0000').slice(0,4);};
+function linea(n,r,o){
+  const z=mon(0,4), v={n:padL(n,7),tipo:'0126',sub:'00',ver:'05',cia:padL(o.cia,3),act:o.act,lista:padR(r.lista,3),item:'0000000',ref:padR(r.ref,50),barras:padR('',20),ext1:padR('',20),ext2:padR('',20),fact:r.fecha,finac:padR('',8),promo:'00000000',um:padR(r.um,4),precio:mon(r.precio,o.dec),pmin:z,pmax:z,psug:z,puntos:'0000000',excl:'0',notas:padR('',255)};
+  return SPEC.map(x=>v[x[0]]).join('');
+}
+function leer(){
+  const o={cia:($('cia').value||'1').trim(),act:$('act').value,dec:+$('dec').value,lista:$('lista').value.trim().toUpperCase(),um:$('um').value.trim().toUpperCase(),fecha:($('fecha').value||'').replace(/-/g,'')};
+  return o;
+}
+function norm(rows,o){
+  const k=h=>asc(h).replace(/[^A-Z]/g,'');
+  const out=[];
+  rows.forEach((r,i)=>{
+    const m={};Object.keys(r).forEach(c=>m[k(c)]=r[c]);
+    const ref=String(m.REFERENCIA??m.REF??m.CODIGO??'').trim();
+    const pr=m.PRECIO??m.PRECIOP1??m.VALOR;
+    if(ref===''&&(pr===undefined||pr==='')) return;
+    out.push({fila:i+2,ref,lista:String(m.LISTA??o.lista).trim().toUpperCase(),um:String(m.UM??m.UNIDAD??o.um).trim().toUpperCase(),precio:typeof pr==='number'?pr:Number(String(pr??'').replace(/[$\s]/g,'').replace(/\.(?=\d{3}(\D|$))/g,'').replace(',','.')),fecha:String(m.FECHA??m.FECHAACTIVACION??o.fecha).replace(/\D/g,'')});
+  });
+  return out;
+}
+function errores(r){
+  const e=[];
+  if(!r.ref) e.push('Sin referencia'); else if(r.ref.length>50) e.push('Referencia de más de 50 caracteres');
+  if(!/^[A-Z0-9]{3}$/.test(r.lista)) e.push('La lista debe tener 3 caracteres (ej. 001)');
+  if(!r.um||r.um.length>4) e.push('Unidad de medida inválida');
+  else if(/^(CJ|CAJA)/.test(r.um)) e.push('Viene en caja: el precio debe ir por unidad (UND)');
+  if(!isFinite(r.precio)||r.precio<=0) e.push('Precio vacío, cero o no numérico');
+  if(!/^\d{8}$/.test(r.fecha)) e.push('Fecha de activación inválida (AAAAMMDD)');
+  return e;
+}
+let FILAS=[],OPT=null;
+function validar(rows){
+  OPT=leer();FILAS=norm(rows,OPT);
+  const dup={};FILAS.forEach(r=>{const k=r.lista+'|'+r.ref+'|'+r.um;dup[k]=(dup[k]||0)+1;});
+  FILAS.forEach(r=>{r.err=errores(r);if(dup[r.lista+'|'+r.ref+'|'+r.um]>1)r.err.push('Referencia repetida en la misma lista');});
+  const bad=FILAS.filter(r=>r.err.length);
+  $('res').style.display='';
+  $('resumen').innerHTML=FILAS.length?'<span class="ok">'+(FILAS.length-bad.length)+' filas correctas</span>'+(bad.length?' · <span class="bad">'+bad.length+' con error (corrígelas en el Excel y valida de nuevo)</span>':''):'<span class="bad">No encontré filas. Revisa que haya encabezados Referencia y Precio.</span>';
+  $('tb').innerHTML='<tr><th>Fila</th><th>Lista</th><th>Referencia</th><th>UM</th><th>Precio</th><th>Activación</th><th>Observación</th></tr>'+FILAS.slice(0,400).map(r=>'<tr class="'+(r.err.length?'er':'')+'"><td>'+r.fila+'</td><td>'+r.lista+'</td><td>'+asc(r.ref)+'</td><td>'+r.um+'</td><td style="text-align:right">'+(isFinite(r.precio)?r.precio.toLocaleString('es-CO'):'—')+'</td><td>'+r.fecha+'</td><td>'+r.err.join('; ')+'</td></tr>').join('');
+  $('bdes').disabled=!FILAS.length||bad.length>0;
+  if(FILAS.length&&!bad.length){const t=armar();$('prev').innerHTML='<div class="note" style="margin-top:8px">Vista previa (cada línea de datos mide '+LEN+' posiciones; la regla de abajo marca cada 10):</div><pre>'+'0123456789'.repeat(6)+'\n'+t.split('\r\n').slice(0,3).map(l=>l.slice(0,60)+'…').join('\n')+'</pre>';}else $('prev').innerHTML='';
+}
+function armar(){
+  const L=[];let n=1;
+  if($('ini').checked) L.push(padL(n++,7)+'0000'+'00'+'01'+padL(OPT.cia,3));
+  FILAS.forEach(r=>L.push(linea(n++,r,OPT)));
+  if($('ini').checked) L.push(padL(n++,7)+'9999'+'00'+'01'+padL(OPT.cia,3));
+  return L.join('\r\n')+'\r\n';
+}
+$('bval').onclick=()=>{
+  const t=$('pega').value.trim();
+  if(t){const ws=XLSX.read(t,{type:'string',FS:t.includes('\t')?'\t':';'});validar(XLSX.utils.sheet_to_json(ws.Sheets[ws.SheetNames[0]],{defval:'',raw:true}));}
+  else if($('arch').files[0]){const f=$('arch').files[0],rd=new FileReader();rd.onload=e=>{const wb=XLSX.read(e.target.result,{type:'array'});validar(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:'',raw:true}));};rd.readAsArrayBuffer(f);}
+  else alert('Sube el Excel o pega las celdas.');
+};
+$('bdes').onclick=()=>{
+  const t=armar(),b=new Uint8Array(t.length);for(let i=0;i<t.length;i++)b[i]=t.charCodeAt(i)&255;
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([b],{type:'text/plain'}));
+  const ls=[...new Set(FILAS.map(r=>r.lista))].join('-');a.download='PRECIOS_'+ls+'_'+OPT.fecha+'.txt';a.click();
+};
+</script></body></html>
