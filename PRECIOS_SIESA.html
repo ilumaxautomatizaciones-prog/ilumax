@@ -35,10 +35,25 @@ pre{background:#15171c;color:#e8e6dc;padding:10px;border-radius:8px;overflow:aut
 <label style="margin-top:10px"><input type="checkbox" id="ini" checked> Incluir línea de inicio y de fin (estándar de los planos de Siesa)</label>
 </div>
 <div class="card"><h2>2. Los precios</h2>
+<div class="row" style="margin-bottom:10px;gap:8px"><button id="tabE">Editor: buscar y cambiar</button><button class="g" id="tabX">Pegar o subir Excel</button></div>
+<div id="modoE">
+ <div class="note" id="snapinfo">Cargando los precios actuales de Siesa…</div>
+ <div class="row" style="margin-top:8px">
+  <div style="position:relative"><label>Agregar referencia (código o descripción)</label><input id="rbus" size="38" placeholder="Ej: 2283 o panel 18w" autocomplete="off"><div id="rmenu" style="display:none;position:absolute;z-index:50;left:0;top:100%;min-width:560px;max-height:320px;overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.18)"></div></div>
+  <button class="g" id="rtodas">Traer todas las de esta lista</button>
+  <div><label>Filtrar la tabla</label><input id="rfil" size="18" placeholder="Referencia o texto"></div>
+  <button class="g" id="rlimp">Vaciar tabla</button>
+ </div>
+ <div style="max-height:400px;overflow:auto;margin-top:10px"><table id="te"></table></div>
+ <div class="note" id="tecnt" style="margin-top:6px"></div>
+ <div class="note" style="margin-top:8px">¿Quieres precios más recientes que los de arriba? Exporta de Siesa la lista de precios (Exportar maestros, 126·0·2) y cárgala aquí: <input type="file" id="aexp"></div>
+</div>
+<div id="modoX" style="display:none">
 <div class="note">Columnas del Excel: <b>Referencia</b> y <b>Precio</b> (obligatorias); <b>Lista</b>, <b>UM</b> y <b>Fecha</b> (AAAAMMDD) son opcionales. El precio va <b>por unidad</b> (UND), no por caja. Puedes subir el archivo o pegar las celdas desde Excel.</div>
 <div class="row" style="margin-top:8px"><input type="file" id="arch" accept=".xlsx,.xls,.csv"><span class="note">o pega aquí (con encabezados):</span></div>
 <textarea id="pega" placeholder="Referencia&#9;Precio&#10;2283&#9;10000"></textarea>
-<div style="margin-top:8px"><button id="bval">Validar</button></div>
+</div>
+<div style="margin-top:10px"><button id="bval">Validar</button></div>
 </div>
 <div class="card" id="res" style="display:none"><h2>3. Revisión</h2><div id="resumen"></div><div style="max-height:340px;overflow:auto"><table id="tb"></table></div>
 <div id="prev"></div>
@@ -49,7 +64,7 @@ pre{background:#15171c;color:#e8e6dc;padding:10px;border-radius:8px;overflow:aut
 <script>
 
 const $=id=>document.getElementById(id);
-$('fecha').value=new Date().toISOString().slice(0,10);
+$('fecha').value=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
 // Diseño oficial de Siesa: registro 126. V.5 = 510 posiciones; V.2 = las primeras 247 (hasta precio sugerido), con versión 02
 const SPEC=[['n',7],['tipo',4],['sub',2],['ver',2],['cia',3],['act',1],['lista',3],['item',7],['ref',50],['barras',20],['ext1',20],['ext2',20],['fact',8],['finac',8],['promo',8],['um',4],['precio',20],['pmin',20],['pmax',20],['psug',20],['puntos',7],['excl',1],['notas',255]];
 const SPECV=v=>v==2?SPEC.slice(0,20):SPEC, LENV=v=>SPECV(v).reduce((a,x)=>a+x[1],0), LEN=LENV(5);
@@ -109,6 +124,7 @@ function armar(){
   return L.join('\r\n')+'\r\n';
 }
 $('bval').onclick=()=>{
+  if(MODO==='E'){const rr=ED.filter(e=>String(e.nuevo).trim()!=='').map(e=>({Referencia:e.ref,Precio:pnum(e.nuevo)}));if(!rr.length){alert('Escribe al menos un precio nuevo en la tabla.');return}validar(rr);return}
   const t=$('pega').value.trim();
   if(t){const ws=XLSX.read(t,{type:'string',FS:t.includes('\t')?'\t':';'});validar(XLSX.utils.sheet_to_json(ws.Sheets[ws.SheetNames[0]],{defval:'',raw:true}));}
   else if($('arch').files[0]){const f=$('arch').files[0],rd=new FileReader();rd.onload=e=>{const wb=XLSX.read(e.target.result,{type:'array'});validar(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:'',raw:true}));};rd.readAsArrayBuffer(f);}
@@ -139,4 +155,79 @@ function lpInfo(){var i=document.getElementById('lista'),v=(i.value||'').trim(),
   if(n){i.value=('000'+v).slice(-3)}else{var q=lpNorm(v),h=LISTAS.filter(function(l){return lpNorm(lpTxt(l)).indexOf(q)>=0});i.value=(h.length===1)?h[0][0]:(i.dataset.prev||'001')}
   i.dataset.q='';lpInfo()},120)});
  lpInfo()})();
+
+/* ===== Editor: buscar referencia, ver precio actual y escribir el nuevo ===== */
+var MODO='E',SNAP=null,ED=[],PM={};
+function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function pnum(t){if(typeof t==='number')return t;return Number(String(t==null?'':t).replace(/[$\s]/g,'').replace(/\.(?=\d{3}(\D|$))/g,'').replace(',','.'))}
+function mon2(n){return isFinite(n)?'$'+n.toLocaleString('es-CO',{minimumFractionDigits:0,maximumFractionDigits:2}):''}
+function fdmy(f){return f&&f.length===8?f.slice(6)+'/'+f.slice(4,6)+'/'+f.slice(0,4):''}
+function curLista(){return ($('lista').value||'').trim().toUpperCase()}
+function curUM(){return ($('um').value||'UND').trim().toUpperCase()}
+function snapIdx(){PM={};SNAP.p.forEach(function(r){PM[r[0]+'|'+r[1]+'|'+r[2]]=[r[3],r[4]]});Object.assign(ITEMS,SNAP.items||{})}
+function snapInfo(){var n=SNAP?SNAP.p.length:0;$('snapinfo').innerHTML=SNAP?'Precios actuales de Siesa al <b>'+esc(SNAP.generado)+'</b> ('+n.toLocaleString('es-CO')+' precios). Si alguien cambió precios después, carga un export nuevo (abajo).':'No pude cargar los precios de Siesa; usa «Pegar o subir Excel».'}
+function actual(ref){var x=PM[curLista()+'|'+ref+'|'+curUM()];return x||null}
+function edPintar(){
+  var t=$('te');if(!t)return;
+  if(!SNAP){t.innerHTML='';return}
+  var q=lpNorm($('rfil').value||''),L=curLista(),um=curUM(),f=($('fecha').value||'').replace(/-/g,''),act=$('act').value;
+  var h='<tr><th style="width:90px">Referencia</th><th>Descripción</th><th style="width:44px">UM</th><th style="width:100px;text-align:right">Precio actual ('+esc(L)+')</th><th style="width:92px">Vigente desde</th><th style="width:120px">Precio nuevo</th><th style="width:150px">Diferencia</th><th>Qué pasará en Siesa</th><th style="width:30px"></th></tr>';
+  var n=0,mostradas=0;
+  ED.forEach(function(e,i){
+    var d=(SNAP.desc||{})[e.ref]||'';
+    if(q&&lpNorm(e.ref+' '+d).indexOf(q)<0)return;
+    mostradas++;var a=actual(e.ref);
+    h+='<tr><td><b>'+esc(e.ref)+'</b></td><td>'+esc(d)+'</td><td>'+esc(um)+'</td><td style="text-align:right">'+(a?mon2(a[0]):'<span class="note">sin precio</span>')+'</td><td>'+(a?fdmy(a[1]):'')+'</td><td><input class="nv" data-i="'+i+'" value="'+esc(e.nuevo)+'" size="10" style="text-align:right" placeholder="nuevo"></td><td id="df'+i+'"></td><td id="ef'+i+'" class="note"></td><td><button class="g" data-x="'+i+'" style="padding:2px 8px" title="Quitar">✕</button></td></tr>';
+  });
+  t.innerHTML=ED.length?h:'<tr><td class="note" style="padding:14px">La tabla está vacía. Busca una referencia arriba, o pulsa «Traer todas las de esta lista».</td></tr>';
+  ED.forEach(function(e,i){edCalc(i)});
+  edCnt();
+}
+function edCalc(i){
+  var e=ED[i],c1=$('df'+i),c2=$('ef'+i);if(!c1)return;
+  var a=actual(e.ref),nv=String(e.nuevo).trim()===''?NaN:pnum(e.nuevo),f=($('fecha').value||'').replace(/-/g,'');
+  if(String(e.nuevo).trim()===''){c1.innerHTML='';c2.textContent='Sin cambio (no va en el plano)';return}
+  if(!isFinite(nv)||nv<=0){c1.innerHTML='<span class="bad">Precio inválido</span>';c2.textContent='';return}
+  if(a){var d=nv-a[0],pc=a[0]?d/a[0]*100:0,big=Math.abs(pc)>25;
+    c1.innerHTML='<span'+(big?' class="bad"':'')+'>'+(d>=0?'+':'−')+mon2(Math.abs(d))+' ('+(pc>=0?'+':'−')+Math.abs(pc).toFixed(1).replace('.',',')+' %)'+(big?' ⚠':'')+'</span>';
+    c2.textContent=$('act').value==='0'?'⚠ No cambiará: «Actualiza» está en 0':(a[1]===f?'Corrige la vigencia de esa fecha':'Crea vigencia nueva desde '+fdmy(f));
+  }else{c1.innerHTML='';c2.textContent='Precio nuevo en esta lista (no tenía)'}
+}
+function edCnt(){var n=ED.filter(function(e){return String(e.nuevo).trim()!==''}).length;$('tecnt').textContent=ED.length+' referencia(s) en la tabla · '+n+' con precio nuevo (solo esas van en el plano)'}
+function edAgregar(ref){if(!ED.some(function(e){return e.ref===ref}))ED.unshift({ref:ref,nuevo:''});$('rbus').value='';$('rmenu').style.display='none';edPintar();var inp=document.querySelector('#te input.nv');if(inp)inp.focus()}
+function edMenu(){
+  var q=lpNorm($('rbus').value||'').trim(),m=$('rmenu');if(!SNAP||!q){m.style.display='none';return}
+  var r=[];Object.keys(SNAP.items).forEach(function(ref){var d=(SNAP.desc||{})[ref]||'';if(lpNorm(ref+' '+d).indexOf(q)>=0)r.push([ref,d,actual(ref)])});
+  r.sort(function(a,b){var ea=a[0].toLowerCase()===q?0:a[0].toLowerCase().indexOf(q)===0?1:2,eb=b[0].toLowerCase()===q?0:b[0].toLowerCase().indexOf(q)===0?1:2;return ea-eb||(!!b[2]-!!a[2])||a[0].localeCompare(b[0],'es',{numeric:true})});
+  var tot=r.length;r=r.slice(0,40);
+  m.innerHTML=r.map(function(x){return '<div data-r="'+esc(x[0])+'" style="padding:6px 10px;cursor:pointer;font-size:13px;border-bottom:1px solid #f1f5f9"><b>'+esc(x[0])+'</b> · '+esc(x[1])+' <span style="color:#64748b">— '+(x[2]?mon2(x[2][0])+' en '+esc(curLista()):'sin precio en '+esc(curLista()))+'</span></div>'}).join('')||'<div style="padding:8px 10px;color:#94a3b8;font-size:13px">Sin coincidencias (si la referencia es nueva, usa «Pegar o subir Excel»)</div>';
+  if(tot>40)m.innerHTML+='<div style="padding:6px 10px;color:#94a3b8;font-size:12px">…y '+(tot-40)+' más: escribe más letras para acotar</div>';
+  m.style.display='block';
+}
+$('rbus').addEventListener('input',edMenu);$('rbus').addEventListener('focus',edMenu);
+$('rbus').addEventListener('blur',function(){setTimeout(function(){$('rmenu').style.display='none'},150)});
+$('rmenu').addEventListener('mousedown',function(e){var d=e.target.closest('[data-r]');if(d){e.preventDefault();edAgregar(d.dataset.r)}});
+$('rbus').addEventListener('keydown',function(e){if(e.key==='Enter'){var d=$('rmenu').querySelector('[data-r]');if(d){e.preventDefault();edAgregar(d.dataset.r)}}});
+$('rfil').addEventListener('input',edPintar);
+$('rlimp').onclick=function(){ED=[];edPintar()};
+$('rtodas').onclick=function(){
+  if(!SNAP)return;var L=curLista(),um=curUM(),r=[];
+  SNAP.p.forEach(function(x){if(x[0]===L&&x[2]===um)r.push(x[1])});
+  if(!r.length){alert('Esa lista no tiene precios en '+um+' en los datos cargados.');return}
+  var viejos={};ED.forEach(function(e){viejos[e.ref]=e.nuevo});
+  r.sort(function(a,b){return a.localeCompare(b,'es',{numeric:true})});
+  ED=r.map(function(ref){return {ref:ref,nuevo:viejos[ref]||''}});edPintar();
+};
+$('te').addEventListener('input',function(e){var i=e.target.dataset&&e.target.dataset.i;if(i!=null){ED[+i].nuevo=e.target.value;edCalc(+i);edCnt()}});
+$('te').addEventListener('click',function(e){var x=e.target.dataset&&e.target.dataset.x;if(x!=null){ED.splice(+x,1);edPintar()}});
+['fecha','act','um'].forEach(function(id){$(id).addEventListener('input',function(){ED.forEach(function(e,i){edCalc(i)})});$(id).addEventListener('change',edPintar)});
+$('tabE').onclick=function(){MODO='E';$('modoE').style.display='';$('modoX').style.display='none';$('tabE').className='';$('tabX').className='g'};
+$('tabX').onclick=function(){MODO='X';$('modoE').style.display='none';$('modoX').style.display='';$('tabX').className='';$('tabE').className='g'};
+$('aexp').onchange=function(){var f=this.files[0];if(!f)return;var rd=new FileReader();rd.onload=function(ev){
+  var P=[],IT={};String(ev.target.result).split(/\r?\n/).forEach(function(l){if(l.length>=187&&l.substr(7,4)==='0126'){var ref=l.substr(29,50).trim(),pr=parseFloat(l.substr(167,20));P.push([l.substr(19,3),ref,l.substr(163,4).trim(),pr,l.substr(139,8)]);IT[ref]=l.substr(22,7)}});
+  if(!P.length){alert('Ese archivo no parece un export de lista de precios de Siesa (registro 126).');return}
+  SNAP.p=P;Object.keys(IT).forEach(function(k){SNAP.items[k]=IT[k]});var h=new Date();SNAP.generado=f.name+' (cargado '+h.toLocaleDateString('es-CO')+' '+h.toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'})+')';
+  snapIdx();snapInfo();edPintar()};rd.readAsText(f,'latin1')};
+fetch('precios_snapshot.json?'+Date.now()).then(function(r){return r.json()}).then(function(j){SNAP=j;snapIdx();snapInfo();edPintar()}).catch(function(){snapInfo()});
+(function(){var o=lpInfo;lpInfo=function(){o();edPintar()}})();
 </script></body></html>
