@@ -2505,13 +2505,21 @@ async function decHistoria(forzar) {
 function decMsg() { const e = $('decmsg'); if (e) e.innerHTML = decEstadoHtml(); }
 const decEstadoHtml = () => DEC.cargandoH ? '⏳ ' + esc(DEC.histMsg) + ' <span class="n">La primera vez tarda unos minutos; después los meses cerrados quedan guardados.</span>' : DEC.histErr ? '<span style="color:#b91c1c">⚠ No se pudo leer parte del historial de pagos (' + esc(DEC.histErr) + '). El hábito de pago puede estar incompleto.</span>' : (DEC.porNit ? '✔ Hábito de pago calculado con los pagos de Siesa de los últimos 6 meses' : '') + (DEC.cesAct ? ' · Portafolio de la aseguradora cargado el ' + esc(String(DEC.cesAct).split(' ')[0].slice(0, 10)) : '');
 
-function decMapa() { const m = new Map(); (DEC.ces || []).forEach(c => { [c.nit, String(c.id_cesce || '').slice(0, -1)].forEach(k => { k = decNitK(k); if (k && !m.has(k)) m.set(k, c); }); }); return m; }
+const decNomK = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+function decMapa() {
+  const m = new Map(); (DEC.ces || []).forEach(c => { [c.nit, String(c.id_cesce || '').slice(0, -1)].forEach(k => { k = decNitK(k); if (k && !m.has(k)) m.set(k, c); }); });
+  // Respaldo: si el NIT no cruza (p. ej. la aseguradora lo registró con otro dígito), se cruza por nombre exacto, solo si el nombre es único en el portafolio.
+  const cnt = {}; (DEC.ces || []).forEach(c => { const k = decNomK(c.nombre); if (k) cnt[k] = (cnt[k] || 0) + 1; });
+  (DEC.ces || []).forEach(c => { const k = decNomK(c.nombre); if (k && cnt[k] === 1) m.set('N:' + k, c); });
+  return m;
+}
 // Estaba asegurado cuando se facturó: «En vigor», «Anulado-Mantenimiento» (como en la declaración anterior) o anulado DESPUÉS de la fecha de la factura.
 function decAseg(m, d) {
-  const c = m.get(decNitK(d.nit)); if (!c) return { ok: false }; const e = c.estado;
-  if (e === 'En vigor') return { ok: true, ce: c };
-  if (e === 'Anulado-Mantenimiento') return { ok: true, ce: c, flag: 'En mantenimiento' };
-  if (c.f_anula && d.fecha < c.f_anula) return { ok: true, ce: c, flag: 'Anulado el ' + c.f_anula.split('-').reverse().join('/') + ', después de la venta' };
+  let c = m.get(decNitK(d.nit)), pn = false; if (!c) { c = m.get('N:' + decNomK(d.cli)); pn = !!c; } if (!c) return { ok: false }; const e = c.estado;
+  const w = r => { if (pn && r.ok) r.flag = (r.flag ? r.flag + ' · ' : '') + 'Cruzado por nombre: verifica el NIT'; return r; };
+  if (e === 'En vigor') return w({ ok: true, ce: c });
+  if (e === 'Anulado-Mantenimiento') return w({ ok: true, ce: c, flag: 'En mantenimiento' });
+  if (c.f_anula && d.fecha < c.f_anula) return w({ ok: true, ce: c, flag: 'Anulado el ' + c.f_anula.split('-').reverse().join('/') + ', después de la venta' });
   return { ok: false, ce: c };
 }
 function decHab(nit) {
