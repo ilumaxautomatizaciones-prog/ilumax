@@ -2453,7 +2453,9 @@ function xgExcel(id) {
    Por cada cliente se calcula cómo ha pagado en los últimos 6 meses con los pagos reales de Siesa (factura por factura) para que Cartera decida si lo reporta.
    La plantilla que se descarga es idéntica a la que sube Cartera a la aseguradora: NIT (con el dígito de la aseguradora), fecha de factura, fecha de vencimiento, número de factura y valor. */
 const DEC_BANCO = 'Pagó en el banco (sin RC)';
-const DEC = { mes: '', ces: null, cesAct: '', porNit: null, cargandoC: false, cargandoH: false, histMsg: '', histErr: '', vz: false, excl: {}, calc: null, open: {}, ext: null, cargandoE: false, extErr: '', extSinId: null };
+const NOT_API = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/cartera-notas';
+const notApi = async b => { try { const r = await fetch(NOT_API + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b || {}) }); return await r.json(); } catch (e) { return { error: 'Sin conexión' }; } };
+const DEC = { mes: '', ces: null, cesAct: '', porNit: null, cargandoC: false, cargandoH: false, histMsg: '', histErr: '', vz: false, excl: {}, calc: null, open: {}, notas: null, notasErr: '', ext: null, cargandoE: false, extErr: '', extSinId: null };
 const DEC_MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'], DEC_ABR = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
 const decMesNombre = ym => DEC_MESES[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4);
 const decDd = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5);
@@ -2489,6 +2491,7 @@ async function decVista() {
   decPintar();
   if (!DEC.porNit && !DEC.cargandoH) decHistoria(false);
   if (!DEC.ext && !DEC.cargandoE) decExtracto(false);
+  if (!DEC.notas) decNotasCargar();
 }
 // Pagos reales de los últimos 6 meses (Siesa: factura por factura, con la fecha en que se cerró). Los meses cerrados quedan guardados y no se vuelven a consultar.
 async function decHistoria(forzar) {
@@ -2505,7 +2508,7 @@ async function decHistoria(forzar) {
   }
   const p = {}; docs.forEach(e => { (p[e.nit] || (p[e.nit] = [])).push(e); }); DEC.porNit = p; DEC.cargandoH = false; DEC.histMsg = ''; DEC.calc = null; decPintar();
 }
-const decEstadoHtml = () => decEstadoHtml0() + (DEC.cargandoE ? ' · ⏳ Leyendo el extracto bancario…' : DEC.extErr ? ' · <span style="color:#b91c1c">⚠ No se pudo leer el extracto (' + esc(DEC.extErr) + '): no se revisaron los pagos en el banco.</span>' : DEC.ext ? ' · ✔ Extracto bancario revisado' + (DEC.extSinId && DEC.extSinId.n ? ' · ' + DEC.extSinId.n + ' pagos del banco sin identificar (' + fm(DEC.extSinId.v) + '): revísalos en la pestaña Extracto' : '') : '');
+const decEstadoHtml = () => decEstadoHtml0() + (DEC.notasErr ? ' · <span style="color:#b91c1c">⚠ No se pudieron leer las notas de Cartera (' + esc(DEC.notasErr) + ')</span>' : '') + (DEC.cargandoE ? ' · ⏳ Leyendo el extracto bancario…' : DEC.extErr ? ' · <span style="color:#b91c1c">⚠ No se pudo leer el extracto (' + esc(DEC.extErr) + '): no se revisaron los pagos en el banco.</span>' : DEC.ext ? ' · ✔ Extracto bancario revisado' + (DEC.extSinId && DEC.extSinId.n ? ' · ' + DEC.extSinId.n + ' pagos del banco sin identificar (' + fm(DEC.extSinId.v) + '): revísalos en la pestaña Extracto' : '') : '');
 function decMsg() { const e = $('decmsg'); if (e) e.innerHTML = decEstadoHtml(); }
 const decEstadoHtml0 = () => DEC.cargandoH ? '⏳ ' + esc(DEC.histMsg) + ' <span class="n">La primera vez tarda unos minutos; después los meses cerrados quedan guardados.</span>' : DEC.histErr ? '<span style="color:#b91c1c">⚠ No se pudo leer parte del historial de pagos (' + esc(DEC.histErr) + '). El hábito de pago puede estar incompleto.</span>' : (DEC.porNit ? '✔ Hábito de pago calculado con los pagos de Siesa de los últimos 6 meses' : '') + (DEC.cesAct ? ' · Portafolio de la aseguradora cargado el ' + esc(String(DEC.cesAct).split(' ')[0].slice(0, 10)) : '');
 
@@ -2572,17 +2575,47 @@ async function decExtracto(forzar) {
   } catch (e) { DEC.extErr = e.message || 'no se pudo leer el extracto'; DEC.ext = null; }
   DEC.cargandoE = false; DEC.calc = null; decPintar();
 }
+async function decNotasCargar() {
+  const j = await notApi({ accion: 'listar' });
+  if (j && j.ok) { DEC.notas = new Map((j.rows || []).map(r => [r.tipo + '|' + r.consec, r])); DEC.notasErr = ''; } else { DEC.notasErr = (j && j.error) || 'sin respuesta'; DEC.notas = new Map(); }
+  decMsg(); if ($('xg_dec')) xgPaint('dec');
+}
+function decDocsNit(nit) {
+  if (DEC._ixD !== D.docsL) { DEC._ixD = D.docsL; DEC._ix = {}; D.docsL.forEach(d => { if (d.saldo > 0.5 && /^1305/.test(String(d.cuenta || '')) && (d.tipo === 'VE' || d.tipo === 'VZ')) { const k = decNitK(d.nit); (DEC._ix[k] || (DEC._ix[k] = [])).push(d); } }); }
+  return DEC._ix[nit] || [];
+}
+const decNotaDe = d => (DEC.notas && DEC.notas.get(d.tipo + '|' + Number(d.consec))) || null;
+const decNotaTxt = d => { const n = decNotaDe(d); return n ? n.nota : ''; };
+const decNotasDe = c => decDocsNit(c.nit).map(d => ({ num: decNum(d), nota: decNotaTxt(d) })).filter(x => x.nota);
+function decNotaHtml(d) {
+  const n = decNotaDe(d), id = d.tipo + '_' + Number(d.consec);
+  return '<span id="dn_' + id + '">' + (n ? '<span style="color:#0f172a">' + esc(n.nota) + '</span> <span style="font-size:10px;color:#64748b">· ' + esc(n.usuario || '') + ' · ' + decFd(String(n.actualizado || '').slice(0, 10)) + '</span> ' : '')
+    + '<button class="btn g" style="padding:1px 8px;font-size:11px" onclick="decNotaEd(\'' + d.tipo + '\',' + Number(d.consec) + ',\'' + decNitK(d.nit) + '\')">' + (n ? '✎ Editar' : '＋ Nota') + '</button></span>';
+}
+function decNotaEd(tipo, consec, nit) {
+  const e = $('dn_' + tipo + '_' + consec); if (!e) return; const n = DEC.notas && DEC.notas.get(tipo + '|' + consec);
+  e.innerHTML = '<textarea id="dnt_' + tipo + '_' + consec + '" rows="3" maxlength="1000" placeholder="Ej.: no se ha pagado porque el cliente está en proceso de…" style="width:min(420px,60vw);padding:6px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;font-size:12px;display:block"></textarea>'
+    + '<button class="btn" style="padding:2px 10px;font-size:11.5px;margin-top:4px" onclick="decNotaGuardar(\'' + tipo + '\',' + consec + ',\'' + nit + '\')">Guardar</button> <button class="btn g" style="padding:2px 10px;font-size:11.5px;margin-top:4px" onclick="xgPaint(\'dec\')">Cancelar</button>' + (n ? ' <span class="n">Déjala vacía para borrarla</span>' : '');
+  const t = $('dnt_' + tipo + '_' + consec); if (t) { t.value = n ? n.nota : ''; t.focus(); }
+}
+async function decNotaGuardar(tipo, consec, nit) {
+  const t = $('dnt_' + tipo + '_' + consec); if (!t) return; const nota = t.value.trim();
+  const j = await notApi({ accion: 'guardar', tipo, consec, nit, nota });
+  if (!(j && j.ok)) { alert('No se pudo guardar la nota: ' + ((j && j.error) || 'sin respuesta')); return; }
+  if (!DEC.notas) DEC.notas = new Map(); if (nota) DEC.notas.set(tipo + '|' + consec, j.fila); else DEC.notas.delete(tipo + '|' + consec);
+  xgPaint('dec');
+}
 function decAbrir(id) { DEC.open[id] = !DEC.open[id]; xgPaint('dec'); }
 const decFd = f => f ? String(f).slice(8, 10) + '/' + String(f).slice(5, 7) + '/' + String(f).slice(0, 4) : '';
 function decDetalle(c) {
   const inc = new Set(c.rows.map(x => x.d.tipo + x.d.consec + '|' + x.d.cuota));
-  const L = D.docsL.filter(d => decNitK(d.nit) === c.nit && d.saldo > 0.5 && /^1305/.test(String(d.cuenta || '')) && (d.tipo === 'VE' || d.tipo === 'VZ')).sort((a, b) => (b.dv || 0) - (a.dv || 0) || a.fecha.localeCompare(b.fecha));
+  const L = decDocsNit(c.nit).slice().sort((a, b) => (b.dv || 0) - (a.dv || 0) || a.fecha.localeCompare(b.fecha));
   const tot = L.reduce((s, d) => s + d.saldo, 0), mora = L.filter(d => d.dv > 0).reduce((s, d) => s + d.saldo, 0);
   const th = t => '<th style="text-align:left;padding:3px 12px;background:#e2e8f0;color:#0f172a;white-space:nowrap">' + t + '</th>', td = (v, al) => '<td style="padding:3px 12px;text-align:' + (al || 'left') + ';white-space:nowrap">' + v + '</td>';
-  const rows = L.map(d => '<tr>' + td('<b>' + esc(decNum(d)) + '</b>') + td(decFd(d.fecha)) + td(decFd(d.vcto)) + td(d.dv > 0 ? '<b style="color:' + (d.dv > 5 ? '#b91c1c' : '#b45309') + '">' + d.dv + ' días</b>' : '<span style="color:#16a34a">al día</span>') + td(fm(d.saldo), 'right') + td(esc(d.vend || '')) + td(inc.has(d.tipo + d.consec + '|' + d.cuota) ? '<span class="pill p-ok">en esta declaración</span>' : '') + '</tr>').join('');
+  const rows = L.map(d => '<tr>' + td('<b>' + esc(decNum(d)) + '</b>') + td(decFd(d.fecha)) + td(decFd(d.vcto)) + td(d.dv > 0 ? '<b style="color:' + (d.dv > 5 ? '#b91c1c' : '#b45309') + '">' + d.dv + ' días</b>' : '<span style="color:#16a34a">al día</span>') + td(fm(d.saldo), 'right') + td(esc(d.vend || '')) + td(inc.has(d.tipo + d.consec + '|' + d.cuota) ? '<span class="pill p-ok">en esta declaración</span>' : '') + '<td style="padding:3px 12px;white-space:normal;min-width:280px">' + decNotaHtml(d) + '</td></tr>').join('');
   const ban = c.extDet && c.extDet.length ? '<div style="margin:6px 0;font-size:12px;color:#1d4ed8">💡 <b>En el extracto del banco, sin RC aún:</b> ' + c.extDet.map(x => esc(decFd(x.fecha)) + ' · ' + esc(x.banco) + ' · ' + fm(x.monto) + ' (' + esc(x.est) + ')').join(' | ') + '. Cartera debe confirmar a qué factura corresponde.</div>' : '';
   return '<div style="font-weight:700;margin-bottom:4px">Facturas abiertas de ' + esc(c.nombre) + ' · ' + L.length + ' · saldo ' + fm(tot) + (mora ? ' · <span style="color:#b91c1c">en mora ' + fm(mora) + '</span>' : '') + '</div>' + ban
-    + '<table style="border-collapse:collapse;font-size:12px;width:auto;min-width:70%"><thead><tr>' + th('Factura') + th('Fecha') + th('Vence') + th('Mora') + th('Saldo') + th('Ejecutivo') + th('') + '</tr></thead><tbody>' + (rows || '<tr><td colspan="7" style="padding:6px 10px;color:#64748b">Sin facturas abiertas</td></tr>') + '</tbody></table>';
+    + '<table style="border-collapse:collapse;font-size:12px;width:auto;min-width:70%"><thead><tr>' + th('Factura') + th('Fecha') + th('Vence') + th('Mora') + th('Saldo') + th('Ejecutivo') + th('') + th('Nota de Cartera') + '</tr></thead><tbody>' + (rows || '<tr><td colspan="8" style="padding:6px 10px;color:#64748b">Sin facturas abiertas</td></tr>') + '</tbody></table>';
 }
 function decCalcular() {
   if (DEC.calc) return DEC.calc;
@@ -2621,6 +2654,7 @@ const DEC_COLS = [
   { k: 'pct', t: '% pagado a tiempo', num: 1, v: r => r.nPag ? Math.round(r.pct) : '' },
   { k: 'npag', t: 'Pagadas en 6 meses', num: 1, v: r => r.nPag },
   { k: 'mora', t: 'Vencidas hoy', num: 1, v: r => r.moraN, h: r => r.moraN ? '<span style="color:#b91c1c;font-weight:700">' + r.moraN + ' · ' + r.moraMax + ' d</span>' : '0' },
+  { k: 'notas', t: 'Notas de Cartera', wrap: 1, v: r => decNotasDe(r).map(x => x.num + ': ' + x.nota).join(' | '), h: r => { const L = decNotasDe(r); return L.length ? '📝 ' + L.map(x => '<b>' + esc(x.num) + '</b> ' + esc(x.nota)).join('<br>') : ''; } },
   { k: 'ext', t: 'Pagos en el banco sin RC', num: 1, sum: 1, v: r => Math.round(r.extMonto || 0), h: r => r.extMonto ? '<b style="color:#1d4ed8">' + fm(r.extMonto) + '</b>' : '' },
   { k: 'sug', t: 'Sugerencia', v: r => r.sug, h: r => decPill(r.sug) }
 ];
@@ -2679,22 +2713,22 @@ async function decExcel() {
     const wf = wb.addWorksheet('Facturas', { properties: { tabColor: { argb: 'FF16A34A' } }, views: [{ state: 'frozen', xSplit: 3, ySplit: 1 }] });
     const CAT = { 'Paga rápido': ['FFDCFCE7', 'FF166534'], 'Paga a tiempo': ['FFDCFCE7', 'FF166534'], 'Se atrasa poco': ['FFFEF3C7', 'FF92400E'], 'Se atrasa': ['FFFEE2E2', 'FF991B1B'], 'Con mora': ['FFFEE2E2', 'FF991B1B'], 'Poco historial': ['FFDBEAFE', 'FF1E40AF'] };
     // ---------- Facturas
-    const FC = [['NIT aseguradora', 15], ['Cliente', 38], ['Número factura', 15], ['Fecha factura', 13], ['Vencimiento', 13], ['Valor', 16], ['Plazo (días)', 10], ['Saldo abierto hoy', 16], ['Cómo paga', 16], ['¿Se reporta?', 12], ['Ejecutivo', 26], ['Días de mora', 11]];
+    const FC = [['NIT aseguradora', 15], ['Cliente', 38], ['Número factura', 15], ['Fecha factura', 13], ['Vencimiento', 13], ['Valor', 16], ['Plazo (días)', 10], ['Saldo abierto hoy', 16], ['Cómo paga', 16], ['¿Se reporta?', 12], ['Ejecutivo', 26], ['Días de mora', 11], ['Nota de Cartera', 50]];
     wf.columns = FC.map(c => ({ width: c[1] })); hdr(wf.addRow(FC.map(c => c[0])));
     Fa.forEach(({ c, x }, i) => {
       const k = i + 2, r = wf.addRow([Number(c.id), c.nombre, decNum(x.d), dt(x.d.fecha), dt(x.d.vcto), x.d.db, { formula: `E${k}-D${k}`, result: x.plazo }, x.d.saldo,
-        { formula: `INDEX(Clientes!$G$2:$G$${LC},MATCH(A${k},Clientes!$B$2:$B$${LC},0))`, result: c.cat }, { formula: `INDEX(Clientes!$A$2:$A$${LC},MATCH(A${k},Clientes!$B$2:$B$${LC},0))`, result: ex.has(c.id) ? 'No' : 'Sí' }, x.d.vend || '', x.d.dv > 0 ? x.d.dv : 0]);
+        { formula: `INDEX(Clientes!$G$2:$G$${LC},MATCH(A${k},Clientes!$B$2:$B$${LC},0))`, result: c.cat }, { formula: `INDEX(Clientes!$A$2:$A$${LC},MATCH(A${k},Clientes!$B$2:$B$${LC},0))`, result: ex.has(c.id) ? 'No' : 'Sí' }, x.d.vend || '', x.d.dv > 0 ? x.d.dv : 0, decNotaTxt(x.d)]);
       r.getCell(1).numFmt = '0'; r.getCell(4).numFmt = r.getCell(5).numFmt = 'dd/mm/yyyy'; r.getCell(6).numFmt = r.getCell(8).numFmt = MON; r.getCell(7).numFmt = '0';
       [3, 4, 5, 7, 9, 10, 12].forEach(j => r.getCell(j).alignment = { horizontal: 'center' }); r.eachCell(cc => { cc.border = BORD; });
     });
-    { const t = wf.addRow(['', 'TOTAL (filas visibles)', '', '', '', { formula: `SUBTOTAL(109,F2:F${LF})`, result: Fa.reduce((s, z) => s + z.x.d.db, 0) }, '', { formula: `SUBTOTAL(109,H2:H${LF})`, result: Fa.reduce((s, z) => s + z.x.d.saldo, 0) }, '', '', '', '']);
+    { const t = wf.addRow(['', 'TOTAL (filas visibles)', '', '', '', { formula: `SUBTOTAL(109,F2:F${LF})`, result: Fa.reduce((s, z) => s + z.x.d.db, 0) }, '', { formula: `SUBTOTAL(109,H2:H${LF})`, result: Fa.reduce((s, z) => s + z.x.d.saldo, 0) }, '', '', '', '', '']);
       t.eachCell({ includeEmpty: true }, c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); }); t.getCell(6).numFmt = t.getCell(8).numFmt = MON; }
-    wf.autoFilter = `A1:L${LF}`;
+    wf.autoFilter = `A1:M${LF}`;
     wf.addConditionalFormatting({ ref: `L2:L${LF}`, rules: [{ type: 'cellIs', operator: 'greaterThan', formulae: ['5'], style: dx('FFFEE2E2', 'FF991B1B') }, { type: 'cellIs', operator: 'greaterThan', formulae: ['0'], style: dx('FFFEF3C7', 'FF92400E') }] });
     wf.addConditionalFormatting({ ref: `J2:J${LF}`, rules: [{ type: 'cellIs', operator: 'equal', formulae: ['"Sí"'], style: dx('FFDCFCE7', 'FF166534') }, { type: 'cellIs', operator: 'equal', formulae: ['"No"'], style: dx('FFFEE2E2', 'FF991B1B') }] });
     wf.addConditionalFormatting({ ref: `I2:I${LF}`, rules: Object.entries(CAT).map(([t, v]) => ({ type: 'cellIs', operator: 'equal', formulae: ['"' + t + '"'], style: dx(v[0], v[1]) })) });
     // ---------- Clientes
-    const CC = [['Reportar', 10], ['NIT aseguradora', 15], ['Cliente', 38], ['Estado en la aseguradora', 26], ['Facturas', 10], ['Valor a declarar', 17], ['Cómo paga', 16], ['Nota', 62], ['Días prom. de pago', 11], ['Plazo prom. (días)', 11], ['% pagado a tiempo', 11], ['Pagadas en 6 meses', 11], ['Facturas vencidas hoy', 11], ['Máx. días de mora', 11], ['Sugerencia', 24], ['Prima estimada', 16], ['Ejecutivo', 26], ['Pagos en el banco sin RC', 17], ['Detalle del pago en el banco', 60]];
+    const CC = [['Reportar', 10], ['NIT aseguradora', 15], ['Cliente', 38], ['Estado en la aseguradora', 26], ['Facturas', 10], ['Valor a declarar', 17], ['Cómo paga', 16], ['Nota', 62], ['Días prom. de pago', 11], ['Plazo prom. (días)', 11], ['% pagado a tiempo', 11], ['Pagadas en 6 meses', 11], ['Facturas vencidas hoy', 11], ['Máx. días de mora', 11], ['Sugerencia', 24], ['Prima estimada', 16], ['Ejecutivo', 26], ['Pagos en el banco sin RC', 17], ['Detalle del pago en el banco', 60], ['Notas de Cartera', 60]];
     wc.columns = CC.map(c => ({ width: c[1] })); hdr(wc.addRow(CC.map(c => c[0])));
     const TASA = 'Resumen!$C$38', tasaJs = 0;
     Lc.forEach((c, i) => {
@@ -2702,16 +2736,16 @@ async function decExcel() {
       const r = wc.addRow([rep, Number(c.id), c.nombre, c.estado + (c.flag ? ' · ' + c.flag : ''),
         { formula: `COUNTIFS(Facturas!$A$2:$A$${LF},B${k})`, result: c.n }, { formula: `SUMIFS(Facturas!$F$2:$F$${LF},Facturas!$A$2:$A$${LF},B${k})`, result: Math.round(c.valor) },
         c.cat, c.nota, fin(c.nPag ? Math.round(c.avgDias) : null), fin(c.nPag ? Math.round(c.avgPlazo) : null), fin(c.nPag ? c.pct / 100 : null), c.nPag, c.moraN, c.moraN ? c.moraMax : 0, c.sug,
-        { formula: `IF(A${k}="Sí",F${k}*${TASA},0)`, result: 0 }, c.vend || '', Math.round(c.extMonto || 0), (c.extDet || []).map(x => decFd(x.fecha) + ' ' + x.banco + ' ' + fm(x.monto) + ' (' + x.est + ')').join(' | ')]);
+        { formula: `IF(A${k}="Sí",F${k}*${TASA},0)`, result: 0 }, c.vend || '', Math.round(c.extMonto || 0), (c.extDet || []).map(x => decFd(x.fecha) + ' ' + x.banco + ' ' + fm(x.monto) + ' (' + x.est + ')').join(' | '), decNotasDe(c).map(x => x.num + ': ' + x.nota).join(' | ')]);
       r.getCell(1).dataValidation = { type: 'list', allowBlank: false, formulae: ['"Sí,No"'], showErrorMessage: true, errorTitle: 'Reportar', error: 'Elige Sí o No' };
-      r.getCell(2).numFmt = '0'; r.getCell(6).numFmt = r.getCell(16).numFmt = r.getCell(18).numFmt = MON; r.getCell(11).numFmt = '0%'; r.getCell(19).alignment = { wrapText: true, vertical: 'middle' };
+      r.getCell(2).numFmt = '0'; r.getCell(6).numFmt = r.getCell(16).numFmt = r.getCell(18).numFmt = MON; r.getCell(11).numFmt = '0%'; r.getCell(19).alignment = r.getCell(20).alignment = { wrapText: true, vertical: 'middle' };
       r.getCell(8).alignment = { wrapText: true, vertical: 'middle' }; r.getCell(3).alignment = { wrapText: true, vertical: 'middle' };
       [1, 2, 5, 7, 9, 10, 11, 12, 13, 14, 15].forEach(j => { const cl = r.getCell(j); cl.alignment = { horizontal: 'center', vertical: 'middle' }; }); r.getCell(1).font = { bold: true };
       r.eachCell(cc => { cc.border = BORD; });
     });
-    { const t = wc.addRow(['', '', 'TOTAL (filas visibles)', '', { formula: `SUBTOTAL(109,E2:E${LC})`, result: 0 }, { formula: `SUBTOTAL(109,F2:F${LC})`, result: 0 }, '', '', '', '', '', '', '', '', '', { formula: `SUBTOTAL(109,P2:P${LC})`, result: 0 }, '', { formula: `SUBTOTAL(109,R2:R${LC})`, result: 0 }, '']);
+    { const t = wc.addRow(['', '', 'TOTAL (filas visibles)', '', { formula: `SUBTOTAL(109,E2:E${LC})`, result: 0 }, { formula: `SUBTOTAL(109,F2:F${LC})`, result: 0 }, '', '', '', '', '', '', '', '', '', { formula: `SUBTOTAL(109,P2:P${LC})`, result: 0 }, '', { formula: `SUBTOTAL(109,R2:R${LC})`, result: 0 }, '', '']);
       t.eachCell({ includeEmpty: true }, c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); }); t.getCell(6).numFmt = t.getCell(16).numFmt = t.getCell(18).numFmt = MON; }
-    wc.autoFilter = `A1:S${LC}`;
+    wc.autoFilter = `A1:T${LC}`;
     wc.addConditionalFormatting({ ref: `A2:A${LC}`, rules: [{ type: 'cellIs', operator: 'equal', formulae: ['"Sí"'], style: dx('FFDCFCE7', 'FF166534') }, { type: 'cellIs', operator: 'equal', formulae: ['"No"'], style: dx('FFFEE2E2', 'FF991B1B') }] });
     wc.addConditionalFormatting({ ref: `C2:F${LC}`, rules: [{ type: 'expression', formulae: ['$A2="No"'], style: { font: { color: { argb: 'FF94A3B8' }, strike: true } } }] });
     wc.addConditionalFormatting({ ref: `G2:G${LC}`, rules: Object.entries(CAT).map(([t, v]) => ({ type: 'cellIs', operator: 'equal', formulae: ['"' + t + '"'], style: dx(v[0], v[1]) })) });
