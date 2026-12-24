@@ -2594,7 +2594,7 @@ function decEncabezado() {
   return '<div class="bar" style="flex-wrap:wrap;gap:8px"><label class="n" style="display:flex;align-items:center;gap:6px">Ventas del mes <select onchange="decMes(this.value)" style="padding:7px;border:1px solid #cbd5e1;border-radius:8px">' + decMeses().map(m => '<option value="' + m + '"' + (m === DEC.mes ? ' selected' : '') + '>' + decMesNombre(m) + '</option>').join('') + '</select></label>'
     + '<label class="chk"><input type="checkbox" ' + (DEC.vz ? 'checked' : '') + ' onchange="decVz(this.checked)"> Incluir facturas VZ</label>'
     + '<button class="btn g" onclick="decSinBuenos()" title="Quita de la declaración a los clientes que pagan rápido o a tiempo">☐ Desmarcar a los que pagan bien</button><button class="btn g" onclick="decTodos()">☑ Marcar a todos</button>'
-    + '<button class="btn" onclick="decPlantilla()">⬇ Descargar plantilla de la aseguradora</button><button class="btn g" onclick="xgExcel(\'dec\')">⬇ Excel del análisis</button><button class="btn g" onclick="decHistoria(true)" title="Vuelve a leer los pagos desde Siesa">↻ Releer pagos</button></div>'
+    + '<button class="btn" onclick="decPlantilla()">⬇ Descargar plantilla de la aseguradora</button><button class="btn g" onclick="decExcel()">⬇ Excel del análisis</button><button class="btn g" onclick="decHistoria(true)" title="Vuelve a leer los pagos desde Siesa">↻ Releer pagos</button></div>'
     + '<div id="decmsg" style="font-size:12px;margin:0 2px 8px">' + decEstadoHtml() + '</div>';
 }
 function decPintar() {
@@ -2611,12 +2611,127 @@ function decRefrescar() {
   const k = $('decKpis'); if (k) k.innerHTML = decKpis();
   xgInit('decf', DEC_FCOLS, { rows: decFilas() }); xgPaint('decf'); xgPaint('dec');
 }
+// Excel del análisis de la declaración de ventas: Resumen (con prima), Clientes y Facturas, con fórmulas, colores y filtros
+async function decExcel() {
+  const C = decCalcular(); if (!C.cli.length) { alert('No hay clientes asegurados con facturas en ' + decMesNombre(DEC.mes) + '.'); return; }
+  try {
+    if (typeof ExcelJS === 'undefined') await loadJs('https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js');
+    const AZ = 'FF0F172A', AM = 'FFF5C518', fill = a => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: a } }), dt = x => new Date(x + 'T12:00:00Z');
+    const MON = '"$" #,##0', bd = { style: 'thin', color: { argb: 'FFE2E8F0' } }, BORD = { top: bd, left: bd, bottom: bd, right: bd };
+    const dx = (f, c) => ({ font: { color: { argb: c } }, fill: { type: 'pattern', pattern: 'solid', bgColor: { argb: f } } });
+    const ex = new Set(decEx()), Lc = C.cli.slice().sort((a, b) => b.valor - a.valor), n = Lc.length, LC = n + 1;
+    const Fa = []; Lc.forEach(c => c.rows.slice().sort((a, b) => a.d.fecha.localeCompare(b.d.fecha)).forEach(x => Fa.push({ c, x }))); const NF = Fa.length, LF = NF + 1;
+    const fin = x => (typeof x === 'number' && Number.isFinite(x)) ? x : null;
+    const hdr = row => { row.eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }; c.border = BORD; }); row.height = 34; };
+    const wb = new ExcelJS.Workbook(); wb.calcProperties = { fullCalcOnLoad: true }; wb.creator = 'ILUMAX';
+    const wr = wb.addWorksheet('Resumen', { properties: { tabColor: { argb: AM } }, views: [{ showGridLines: false }] });
+    const wc = wb.addWorksheet('Clientes', { properties: { tabColor: { argb: 'FF2563EB' } }, views: [{ state: 'frozen', xSplit: 3, ySplit: 1 }] });
+    const wf = wb.addWorksheet('Facturas', { properties: { tabColor: { argb: 'FF16A34A' } }, views: [{ state: 'frozen', xSplit: 3, ySplit: 1 }] });
+    const CAT = { 'Paga rápido': ['FFDCFCE7', 'FF166534'], 'Paga a tiempo': ['FFDCFCE7', 'FF166534'], 'Se atrasa poco': ['FFFEF3C7', 'FF92400E'], 'Se atrasa': ['FFFEE2E2', 'FF991B1B'], 'Con mora': ['FFFEE2E2', 'FF991B1B'], 'Poco historial': ['FFDBEAFE', 'FF1E40AF'] };
+    // ---------- Facturas
+    const FC = [['NIT aseguradora', 15], ['Cliente', 38], ['Número factura', 15], ['Fecha factura', 13], ['Vencimiento', 13], ['Valor', 16], ['Plazo (días)', 10], ['Saldo abierto hoy', 16], ['Cómo paga', 16], ['¿Se reporta?', 12]];
+    wf.columns = FC.map(c => ({ width: c[1] })); hdr(wf.addRow(FC.map(c => c[0])));
+    Fa.forEach(({ c, x }, i) => {
+      const k = i + 2, r = wf.addRow([Number(c.id), c.nombre, decNum(x.d), dt(x.d.fecha), dt(x.d.vcto), x.d.db, { formula: `E${k}-D${k}`, result: x.plazo }, x.d.saldo,
+        { formula: `INDEX(Clientes!$G$2:$G$${LC},MATCH(A${k},Clientes!$B$2:$B$${LC},0))`, result: c.cat }, { formula: `INDEX(Clientes!$A$2:$A$${LC},MATCH(A${k},Clientes!$B$2:$B$${LC},0))`, result: ex.has(c.id) ? 'No' : 'Sí' }]);
+      r.getCell(1).numFmt = '0'; r.getCell(4).numFmt = r.getCell(5).numFmt = 'dd/mm/yyyy'; r.getCell(6).numFmt = r.getCell(8).numFmt = MON; r.getCell(7).numFmt = '0';
+      [3, 4, 5, 7, 9, 10].forEach(j => r.getCell(j).alignment = { horizontal: 'center' }); r.eachCell(cc => { cc.border = BORD; });
+    });
+    { const t = wf.addRow(['', 'TOTAL (filas visibles)', '', '', '', { formula: `SUBTOTAL(109,F2:F${LF})`, result: Fa.reduce((s, z) => s + z.x.d.db, 0) }, '', { formula: `SUBTOTAL(109,H2:H${LF})`, result: Fa.reduce((s, z) => s + z.x.d.saldo, 0) }, '', '']);
+      t.eachCell({ includeEmpty: true }, c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); }); t.getCell(6).numFmt = t.getCell(8).numFmt = MON; }
+    wf.autoFilter = `A1:J${LF}`;
+    wf.addConditionalFormatting({ ref: `J2:J${LF}`, rules: [{ type: 'cellIs', operator: 'equal', formulae: ['"Sí"'], style: dx('FFDCFCE7', 'FF166534') }, { type: 'cellIs', operator: 'equal', formulae: ['"No"'], style: dx('FFFEE2E2', 'FF991B1B') }] });
+    wf.addConditionalFormatting({ ref: `I2:I${LF}`, rules: Object.entries(CAT).map(([t, v]) => ({ type: 'cellIs', operator: 'equal', formulae: ['"' + t + '"'], style: dx(v[0], v[1]) })) });
+    // ---------- Clientes
+    const CC = [['Reportar', 10], ['NIT aseguradora', 15], ['Cliente', 38], ['Estado en la aseguradora', 26], ['Facturas', 10], ['Valor a declarar', 17], ['Cómo paga', 16], ['Nota', 62], ['Días prom. de pago', 11], ['Plazo prom. (días)', 11], ['% pagado a tiempo', 11], ['Pagadas en 6 meses', 11], ['Facturas vencidas hoy', 11], ['Máx. días de mora', 11], ['Sugerencia', 22], ['Prima estimada', 16]];
+    wc.columns = CC.map(c => ({ width: c[1] })); hdr(wc.addRow(CC.map(c => c[0])));
+    const TASA = 'Resumen!$C$38', tasaJs = 0;
+    Lc.forEach((c, i) => {
+      const k = i + 2, rep = ex.has(c.id) ? 'No' : 'Sí';
+      const r = wc.addRow([rep, Number(c.id), c.nombre, c.estado + (c.flag ? ' · ' + c.flag : ''),
+        { formula: `COUNTIFS(Facturas!$A$2:$A$${LF},B${k})`, result: c.n }, { formula: `SUMIFS(Facturas!$F$2:$F$${LF},Facturas!$A$2:$A$${LF},B${k})`, result: Math.round(c.valor) },
+        c.cat, c.nota, fin(c.nPag ? Math.round(c.avgDias) : null), fin(c.nPag ? Math.round(c.avgPlazo) : null), fin(c.nPag ? c.pct / 100 : null), c.nPag, c.moraN, c.moraN ? c.moraMax : 0, c.sug,
+        { formula: `IF(A${k}="Sí",F${k}*${TASA},0)`, result: 0 }]);
+      r.getCell(1).dataValidation = { type: 'list', allowBlank: false, formulae: ['"Sí,No"'], showErrorMessage: true, errorTitle: 'Reportar', error: 'Elige Sí o No' };
+      r.getCell(2).numFmt = '0'; r.getCell(6).numFmt = r.getCell(16).numFmt = MON; r.getCell(11).numFmt = '0%';
+      r.getCell(8).alignment = { wrapText: true, vertical: 'middle' }; r.getCell(3).alignment = { wrapText: true, vertical: 'middle' };
+      [1, 2, 5, 7, 9, 10, 11, 12, 13, 14, 15].forEach(j => { const cl = r.getCell(j); cl.alignment = { horizontal: 'center', vertical: 'middle' }; }); r.getCell(1).font = { bold: true };
+      r.eachCell(cc => { cc.border = BORD; });
+    });
+    { const t = wc.addRow(['', '', 'TOTAL (filas visibles)', '', { formula: `SUBTOTAL(109,E2:E${LC})`, result: 0 }, { formula: `SUBTOTAL(109,F2:F${LC})`, result: 0 }, '', '', '', '', '', '', '', '', '', { formula: `SUBTOTAL(109,P2:P${LC})`, result: 0 }]);
+      t.eachCell({ includeEmpty: true }, c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); }); t.getCell(6).numFmt = t.getCell(16).numFmt = MON; }
+    wc.autoFilter = `A1:P${LC}`;
+    wc.addConditionalFormatting({ ref: `A2:A${LC}`, rules: [{ type: 'cellIs', operator: 'equal', formulae: ['"Sí"'], style: dx('FFDCFCE7', 'FF166534') }, { type: 'cellIs', operator: 'equal', formulae: ['"No"'], style: dx('FFFEE2E2', 'FF991B1B') }] });
+    wc.addConditionalFormatting({ ref: `C2:F${LC}`, rules: [{ type: 'expression', formulae: ['$A2="No"'], style: { font: { color: { argb: 'FF94A3B8' }, strike: true } } }] });
+    wc.addConditionalFormatting({ ref: `G2:G${LC}`, rules: Object.entries(CAT).map(([t, v]) => ({ type: 'cellIs', operator: 'equal', formulae: ['"' + t + '"'], style: dx(v[0], v[1]) })) });
+    wc.addConditionalFormatting({ ref: `O2:O${LC}`, rules: [{ type: 'cellIs', operator: 'equal', formulae: ['"Podría no reportarse"'], style: dx('FFDCFCE7', 'FF166534') }, { type: 'cellIs', operator: 'equal', formulae: ['"Reportar (con mora)"'], style: dx('FFFEE2E2', 'FF991B1B') }] });
+    wc.addConditionalFormatting({ ref: `K2:K${LC}`, rules: [{ type: 'colorScale', cfvo: [{ type: 'num', value: 0 }, { type: 'num', value: 0.5 }, { type: 'num', value: 1 }], color: [{ argb: 'FFFCA5A5' }, { argb: 'FFFDE68A' }, { argb: 'FF86EFAC' }] }] });
+    wc.addConditionalFormatting({ ref: `M2:N${LC}`, rules: [{ type: 'cellIs', operator: 'greaterThan', formulae: ['0'], style: dx('FFFEE2E2', 'FF991B1B') }] });
+    // ---------- Resumen
+    const RG = x => `Clientes!$${x}$2:$${x}$${LC}`, B = r => wr.getCell('B' + r), V = r => wr.getCell('C' + r);
+    wr.columns = [{ width: 3 }, { width: 54 }, { width: 24 }, { width: 24 }, { width: 24 }, { width: 30 }];
+    const sec = (r, t) => { wr.mergeCells(`B${r}:F${r}`); const c = B(r); c.value = t; c.font = { bold: true, size: 12, color: { argb: AZ } }; c.fill = fill(AM); c.alignment = { vertical: 'middle' }; wr.getRow(r).height = 24; };
+    wr.mergeCells('B1:F1'); B(1).value = '🛡️ Declaración de ventas a la aseguradora · ' + decMesNombre(DEC.mes); B(1).font = { bold: true, size: 17, color: { argb: 'FFFFFFFF' } }; B(1).fill = fill(AZ); B(1).alignment = { vertical: 'middle' }; wr.getRow(1).height = 36;
+    wr.mergeCells('B2:F2'); B(2).value = 'Generado el ' + D.hoy.split('-').reverse().join('/') + ' · Cambia «Sí/No» en la columna Reportar de la hoja Clientes y todo se recalcula. Lo amarillo lo editas tú.'; B(2).font = { italic: true, color: { argb: 'FF64748B' } };
+    const nota = (r, t) => { const c = wr.getCell('D' + r); c.value = t; c.font = { italic: true, size: 10, color: { argb: 'FF64748B' } }; };
+    const kp = (r, lab, v, fmt, bold, color) => { B(r).value = lab; V(r).value = v; V(r).numFmt = fmt; V(r).alignment = { horizontal: 'right' }; V(r).font = { bold: !!bold, size: bold ? 13 : 11, color: color ? { argb: color } : undefined }; [B(r), V(r)].forEach(c => { c.border = BORD; }); };
+    const vRep = Lc.filter(c => !ex.has(c.id)).reduce((s, c) => s + c.valor, 0), vNo = Lc.filter(c => ex.has(c.id)).reduce((s, c) => s + c.valor, 0);
+    const nRep = Lc.filter(c => !ex.has(c.id)).length, fRep = Lc.filter(c => !ex.has(c.id)).reduce((s, c) => s + c.n, 0), bien = Lc.filter(c => !ex.has(c.id) && c.sug === 'Podría no reportarse');
+    sec(4, 'A DECLARAR');
+    kp(5, 'Clientes asegurados con facturas del mes', { formula: `COUNTA(${RG('B')})`, result: n }, '#,##0');
+    kp(6, 'Clientes que se reportan', { formula: `COUNTIF(${RG('A')},"Sí")`, result: nRep }, '#,##0');
+    kp(7, 'Facturas a declarar', { formula: `SUMIFS(${RG('E')},${RG('A')},"Sí")`, result: fRep }, '#,##0');
+    kp(8, 'VALOR A DECLARAR', { formula: `SUMIFS(${RG('F')},${RG('A')},"Sí")`, result: Math.round(vRep) }, MON, 1, 'FF166534'); V(8).fill = fill('FFDCFCE7');
+    kp(9, 'Valor que decidiste no reportar', { formula: `SUMIFS(${RG('F')},${RG('A')},"No")`, result: Math.round(vNo) }, MON, 0, 'FF991B1B');
+    kp(10, 'Clientes que pagan bien y siguen marcados', { formula: `COUNTIFS(${RG('A')},"Sí",${RG('O')},"Podría no reportarse")`, result: bien.length }, '#,##0'); nota(10, 'Podrías sacarlos de la declaración');
+    kp(11, 'Valor de esos clientes', { formula: `SUMIFS(${RG('F')},${RG('A')},"Sí",${RG('O')},"Podría no reportarse")`, result: Math.round(bien.reduce((s, c) => s + c.valor, 0)) }, MON);
+    kp(12, 'Crédito del mes sin cobertura (no asegurado)', Math.round(C.sin.reduce((s, d) => s + d.db, 0)), MON); nota(12, C.sin.length + ' facturas · no se pueden declarar');
+    kp(13, 'Facturas VZ no incluidas', Math.round((C.vz && C.vz.v) || 0), MON); nota(13, DEC.vz ? 'Incluidas en esta declaración' : ((C.vz && C.vz.n) || 0) + ' facturas de clientes asegurados');
+    sec(15, 'PRIMA DE LA PÓLIZA  (cifras de tu cuadro: edita lo amarillo)');
+    const inp = c => { c.fill = fill('FFFEF9C3'); c.font = { color: { argb: 'FF0000FF' }, bold: true }; c.border = BORD; };
+    kp(16, 'Prima anual (sin IVA)', 40317600, MON); inp(V(16)); kp(17, 'Tope anual de ventas declaradas', 6000000000, MON); inp(V(17));
+    ['Mes', 'Prima cobrada', 'Ventas declaradas', 'Tasa (prima ÷ ventas)'].forEach((t, i) => { wr.getCell(19, 2 + i).value = t; }); hdr(wr.getRow(19));
+    const MES = ['Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio'], PR = [3196620.75, 3072568.94, 2406627.77, 3752239.31], VT = [548845858, 482454764, 423227961, 643344452];
+    MES.forEach((m, i) => { const r = 20 + i; B(r).value = m; B(r).font = { bold: true }; B(r).border = BORD;
+      const a = wr.getCell('C' + r), b = wr.getCell('D' + r), t = wr.getCell('E' + r); if (i < 4) { a.value = PR[i]; b.value = VT[i]; } a.numFmt = b.numFmt = MON; inp(a); inp(b);
+      t.value = { formula: `IF(AND(ISNUMBER(C${r}),ISNUMBER(D${r}),D${r}>0),C${r}/D${r},"")`, result: i < 4 ? PR[i] / VT[i] : '' }; t.numFmt = '0.00%'; t.border = BORD; t.alignment = { horizontal: 'center' }; });
+    const pSum = PR.reduce((s, x) => s + x, 0), vSum = VT.reduce((s, x) => s + x, 0), tasa = pSum / vSum, disp = (40317600 - pSum) / 8, pEst = vRep * tasa;
+    B(32).value = 'TOTAL consumido'; wr.getCell('C32').value = { formula: 'SUM(C20:C31)', result: pSum }; wr.getCell('D32').value = { formula: 'SUM(D20:D31)', result: vSum }; wr.getCell('E32').value = { formula: 'IF(D32>0,C32/D32,0)', result: tasa };
+    ['B', 'C', 'D', 'E'].forEach(l => { const c = wr.getCell(l + '32'); c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); }); wr.getCell('C32').numFmt = wr.getCell('D32').numFmt = MON; wr.getCell('E32').numFmt = '0.00%'; wr.getCell('E32').alignment = { horizontal: 'center' };
+    { const c = wr.getCell('F20'); c.value = 'Fuente: tu cuadro de prima (24/12/2026)'; c.font = { italic: true, size: 10, color: { argb: 'FF64748B' } }; }
+    kp(34, 'Prima consumida a la fecha', { formula: 'C32', result: pSum }, MON);
+    kp(35, 'Saldo de prima', { formula: 'C16-C32', result: 40317600 - pSum }, MON, 1);
+    kp(36, 'Meses que faltan (contando el que declaras)', { formula: '12-COUNT(C20:C31)', result: 8 }, '0');
+    kp(37, 'Prima disponible por mes', { formula: 'IF(C36>0,C35/C36,0)', result: disp }, MON, 1);
+    kp(38, 'Tasa promedio estimada (prima ÷ ventas declaradas)', { formula: 'E32', result: tasa }, '0.00%'); nota(38, 'La real depende del riesgo de cada cliente');
+    kp(39, 'PRIMA ESTIMADA DE ESTA DECLARACIÓN', { formula: 'C8*C38', result: pEst }, MON, 1, 'FF1E3A8A'); V(39).fill = fill('FFDBEAFE');
+    kp(40, 'Diferencia contra lo disponible del mes', { formula: 'C39-C37', result: pEst - disp }, MON);
+    kp(41, 'Estado', { formula: 'IF(C39<=C37,"✔ Dentro del tope","⚠ Se pasa del tope")', result: pEst <= disp ? '✔ Dentro del tope' : '⚠ Se pasa del tope' }, '@', 1);
+    kp(42, 'Valor máximo a declarar para quedar en el tope', { formula: 'IF(C38>0,C37/C38,0)', result: disp / tasa }, MON);
+    kp(43, 'Falta por sacar de la declaración', { formula: 'MAX(0,C8-C42)', result: Math.max(0, vRep - disp / tasa) }, MON, 1, 'FF991B1B');
+    kp(44, 'Saldo anual de ventas por declarar', { formula: 'C17-D32', result: 6000000000 - vSum }, MON);
+    wr.mergeCells('B45:F45'); B(45).value = 'Es una estimación: la aseguradora cobra por cliente según su riesgo y su monto. La prima real puede variar.'; B(45).font = { italic: true, size: 10, color: { argb: 'FF64748B' } };
+    wr.addConditionalFormatting({ ref: 'C41', rules: [{ type: 'expression', formulae: ['ISNUMBER(SEARCH("✔",C41))'], style: dx('FFDCFCE7', 'FF166534') }, { type: 'expression', formulae: ['ISNUMBER(SEARCH("⚠",C41))'], style: dx('FFFEE2E2', 'FF991B1B') }] });
+    wr.addConditionalFormatting({ ref: 'C40', rules: [{ type: 'cellIs', operator: 'greaterThan', formulae: ['0'], style: dx('FFFEE2E2', 'FF991B1B') }, { type: 'cellIs', operator: 'lessThanOrEqual', formulae: ['0'], style: dx('FFDCFCE7', 'FF166534') }] });
+    sec(47, 'CÓMO PAGAN LOS CLIENTES');
+    ['Categoría', 'Clientes', 'Valor (todos)', 'Valor que se reporta', 'Peso'].forEach((t, i) => { wr.getCell(48, 2 + i).value = t; }); hdr(wr.getRow(48));
+    Object.keys(CAT).forEach((t, i) => { const r = 49 + i, col = CAT[t];
+      B(r).value = t; B(r).fill = fill(col[0]); B(r).font = { bold: true, color: { argb: col[1] } }; B(r).border = BORD;
+      const cl = Lc.filter(c => c.cat === t), cs = cl.length, vt = cl.reduce((s, c) => s + c.valor, 0), vr = cl.filter(c => !ex.has(c.id)).reduce((s, c) => s + c.valor, 0);
+      wr.getCell('C' + r).value = { formula: `COUNTIF(${RG('G')},B${r})`, result: cs }; wr.getCell('D' + r).value = { formula: `SUMIFS(${RG('F')},${RG('G')},B${r})`, result: Math.round(vt) }; wr.getCell('E' + r).value = { formula: `SUMIFS(${RG('F')},${RG('G')},B${r},${RG('A')},"Sí")`, result: Math.round(vr) };
+      wr.getCell('F' + r).value = { formula: `REPT("█",IF(MAX($D$49:$D$54)>0,ROUND(D${r}/MAX($D$49:$D$54)*22,0),0))`, result: '' }; wr.getCell('F' + r).font = { color: { argb: col[1] } };
+      wr.getCell('D' + r).numFmt = wr.getCell('E' + r).numFmt = MON; wr.getCell('C' + r).alignment = { horizontal: 'center' }; ['C', 'D', 'E', 'F'].forEach(l => { wr.getCell(l + r).border = BORD; }); });
+    B(55).value = 'TOTAL'; wr.getCell('C55').value = { formula: 'SUM(C49:C54)', result: n }; wr.getCell('D55').value = { formula: 'SUM(D49:D54)', result: Math.round(vRep + vNo) }; wr.getCell('E55').value = { formula: 'SUM(E49:E54)', result: Math.round(vRep) };
+    ['B', 'C', 'D', 'E', 'F'].forEach(l => { const c = wr.getCell(l + '55'); c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fill(AZ); }); wr.getCell('D55').numFmt = wr.getCell('E55').numFmt = MON; wr.getCell('C55').alignment = { horizontal: 'center' };
+    const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = 'Declaracion_ventas_analisis_' + DEC_ABR[+DEC.mes.slice(5, 7) - 1] + '_' + DEC.mes.slice(0, 4) + '.xlsx'; a.click();
+  } catch (e) { alert('No se pudo armar el Excel: ' + e.message); }
+}
 function decPlantilla() {
   const R = decFilas(); if (!R.length) { alert('No hay facturas para declarar con lo que tienes marcado.'); return; }
   const H = ['NIT', 'FECHA DE FACTURA ', 'FECHA DE VENCIMIENTO ', 'NUMERO FACTURA', 'VALOR'], ws = {}, enc = (r, c) => XLSX.utils.encode_cell({ r, c });
   const ser = iso => Math.round((Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 864e5);
   H.forEach((h, i) => { ws[enc(0, i)] = { t: 's', v: h }; });
-  R.forEach((f, i) => { const r = i + 1; ws[enc(r, 0)] = { t: 'n', v: Number(f.id) }; ws[enc(r, 1)] = { t: 'n', v: ser(f.fecha), z: 'mm-dd-yy' }; ws[enc(r, 2)] = { t: 'n', v: ser(f.vcto), z: 'mm-dd-yy' }; ws[enc(r, 3)] = { t: 's', v: f.num }; ws[enc(r, 4)] = { t: 'n', v: Math.round(f.valor), z: '#.##000' }; });
+  R.forEach((f, i) => { const r = i + 1; ws[enc(r, 0)] = { t: 'n', v: Number(f.id) }; ws[enc(r, 1)] = { t: 'n', v: ser(f.fecha), z: 'd/m/yyyy' }; ws[enc(r, 2)] = { t: 'n', v: ser(f.vcto), z: 'd/m/yyyy' }; ws[enc(r, 3)] = { t: 's', v: f.num }; ws[enc(r, 4)] = { t: 'n', v: Math.round(f.valor), z: '#.##000' }; });
   ws['!ref'] = 'A1:E' + (R.length + 1); ws['!cols'] = [{ wch: 16 }, { wch: 20 }, { wch: 25 }, { wch: 18 }, { wch: 20 }];
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Plantilla');
   XLSX.writeFile(wb, 'PLANTILLA_DECLARACIÓN_DE_VENTAS_' + DEC_ABR[+DEC.mes.slice(5, 7) - 1] + '_' + DEC.mes.slice(0, 4) + '.xlsx');
