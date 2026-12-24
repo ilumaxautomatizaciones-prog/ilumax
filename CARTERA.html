@@ -154,7 +154,7 @@ function pintar() {
   $('out').style.display = '';
   const pos = sumB(D.cls), venc = D.cls.reduce((s, c) => s + c.b[1] + c.b[2] + c.b[3] + c.b[4], 0), v90 = D.cls.reduce((s, c) => s + c.b[4], 0), fav = D.cls.reduce((s, c) => s + c.fav, 0);
   const rec30 = D.recs.filter(r => Date.parse(hoy) - Date.parse(r.fecha) < 30 * 864e5).reduce((s, r) => s + r.valor, 0);
-  const tabs = [['cli', '👥 Saldo por cliente'], ['fac', '🧾 Facturas'], ['con', '🧮 Conciliación'], ['ven', '🧑‍💼 Vencidas por vendedor'], ['rec', '💵 Recaudos'], ['ppe', '📊 Ppto vs Ejecución'], ['ext', '🏦 Extracto bancario'], ['tes', '💰 Tesorería'], ['ct', '📦 Contados por despachar'], ['ccl', '🪪 Clientes'], ['ofac', '🛡️ OFAC'], ['cpv', '✉️ Correos a proveedores'], ['eje', '👁 Vista ejecutivo']];
+  const tabs = [['cli', '👥 Saldo por cliente'], ['fac', '🧾 Facturas'], ['con', '🧮 Conciliación'], ['ven', '🧑‍💼 Vencidas por vendedor'], ['rec', '💵 Recaudos'], ['ppe', '📊 Ppto vs Ejecución'], ['ext', '🏦 Extracto bancario'], ['tes', '💰 Tesorería'], ['ct', '📦 Contados por despachar'], ['ccl', '🪪 Clientes'], ['dec', '🛡️ Declaración de ventas'], ['ofac', '🛡️ OFAC'], ['cpv', '✉️ Correos a proveedores'], ['eje', '👁 Vista ejecutivo']];
   if (GIR.ok === undefined) girCheck();
   $('app').innerHTML = '<div class="kpis">'
     + kpiK('cli', 'Cartera por cobrar', fm(pos), D.cls.filter(c => c.tot > 0).length + ' clientes con saldo')
@@ -448,6 +448,8 @@ function vista(soloTabla) {
     c.innerHTML = '<div id="cbaBox" style="padding:4px 2px"></div>'; cbaVista(); cbaAbrir();
   } else if (TAB === 'ccl') {
     cclVista();
+  } else if (TAB === 'dec') {
+    decVista();
   } else if (TAB === 'ofac') {
     ofacVista();
   } else if (TAB === 'cpv') {
@@ -2444,6 +2446,166 @@ function xgExcel(id) {
   const g = XG[id], V = xgView(id), cols = g.cols.filter(c => !g.hide.has(c.k)); if (!V.length) { alert('No hay filas para exportar.'); return; }
   const ws = XLSX.utils.json_to_sheet(V.map(r => { const o = {}; cols.forEach(c => { const v = xgV(c, r); o[c.t] = c.num && v !== '' ? Number(v) : v; }); return o; })), wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'VISTA'); XLSX.writeFile(wb, (g.nombre || id) + '.xlsx');
+}
+
+/* ===== Declaración de ventas a la aseguradora (Cesce) =====
+   Facturas del mes a crédito, de clientes asegurados y que siguen en cartera (lo ya pagado no se reporta: gasta prima de la bolsa).
+   Por cada cliente se calcula cómo ha pagado en los últimos 6 meses con los pagos reales de Siesa (factura por factura) para que Cartera decida si lo reporta.
+   La plantilla que se descarga es idéntica a la que sube Cartera a la aseguradora: NIT (con el dígito de la aseguradora), fecha de factura, fecha de vencimiento, número de factura y valor. */
+const DEC = { mes: '', ces: null, cesAct: '', porNit: null, cargandoC: false, cargandoH: false, histMsg: '', histErr: '', vz: false, excl: {}, calc: null };
+const DEC_MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'], DEC_ABR = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
+const decMesNombre = ym => DEC_MESES[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4);
+const decDd = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 864e5);
+const decNitK = v => String(v == null ? '' : v).replace(/\D/g, '').replace(/^0+/, '');
+function decMeses() { const y = +D.hoy.slice(0, 4), m = +D.hoy.slice(5, 7), o = []; for (let i = 0; i < 7; i++) { let mm = m - i, yy = y; while (mm < 1) { mm += 12; yy--; } o.push(yy + '-' + String(mm).padStart(2, '0')); } return o; }
+function decExclLeer() { try { DEC.excl = JSON.parse(localStorage.getItem('dv_excl') || '{}') || {}; } catch (e) { DEC.excl = {}; } }
+const decEx = () => DEC.excl[DEC.mes] || (DEC.excl[DEC.mes] = []);
+const decIsEx = id => decEx().includes(String(id));
+function decGuardar() { try { localStorage.setItem('dv_excl', JSON.stringify(DEC.excl)); } catch (e) { } }
+function decSet(id, on) { const a = decEx(), i = a.indexOf(String(id)); if (on && i >= 0) a.splice(i, 1); if (!on && i < 0) a.push(String(id)); decGuardar(); decRefrescar(); }
+function decMes(v) { DEC.mes = v; DEC.calc = null; decPintar(); }
+function decVz(on) { DEC.vz = !!on; DEC.calc = null; decPintar(); }
+function decTodos() { DEC.excl[DEC.mes] = []; decGuardar(); decRefrescar(); }
+function decSinBuenos() { const a = decEx(); (DEC.calc.cli || []).forEach(c => { if (c.sug === 'Podría no reportarse' && !a.includes(String(c.id))) a.push(String(c.id)); }); decGuardar(); decRefrescar(); }
+
+async function decVista() {
+  DEC.calc = null;
+  if (!DEC.mes) { DEC.mes = decMeses()[1]; decExclLeer(); }
+  const c = $('cont');
+  if (!DEC.ces) {
+    if (DEC.cargandoC) return; DEC.cargandoC = true; c.innerHTML = cargaHtml('Cargando portafolio de la aseguradora');
+    const j = await cesApi({ accion: 'listar' }); DEC.cargandoC = false;
+    if (!(j && j.ok)) { c.innerHTML = '<div class="err">' + esc((j && j.error) || 'No se pudo cargar el portafolio de la aseguradora') + ' <button class="btn" onclick="decVista()">Reintentar</button></div>'; return; }
+    DEC.ces = j.rows || []; DEC.cesAct = j.actualizado || '';
+  }
+  decPintar();
+  if (!DEC.porNit && !DEC.cargandoH) decHistoria(false);
+}
+// Pagos reales de los últimos 6 meses (Siesa: factura por factura, con la fecha en que se cerró). Los meses cerrados quedan guardados y no se vuelven a consultar.
+async function decHistoria(forzar) {
+  if (DEC.cargandoH) return; DEC.cargandoH = true; DEC.histErr = ''; const hoy = D.hoy, ms = decMeses().reverse(), docs = new Map();
+  for (let i = 0; i < ms.length; i++) {
+    const ym = ms[i]; DEC.histMsg = 'Leyendo los pagos de ' + decMesNombre(ym) + ' (' + (i + 1) + ' de ' + ms.length + ')…'; decMsg();
+    const desde = ym + '-01', ult = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).toISOString().slice(0, 10), hasta = ult > hoy ? hoy : ult;
+    const r = await recApi({ accion: 'recaudo', desde, hasta, contadoDias: '1', cache: true, refrescar: !!forzar });
+    if (r && r.ok) (r.filas || []).forEach(f => {
+      const m = /^([A-Z]+)(\d+)/.exec(String(f.doc || '')); if (!m || (m[1] !== 'VE' && m[1] !== 'VZ') || !f.fFac || !f.vcto || !(f.plazo > 1)) return;
+      const k = decNitK(f.nit) + '|' + f.doc, e = docs.get(k) || { nit: decNitK(f.nit), doc: f.doc, fFac: f.fFac, vcto: f.vcto, plazo: f.plazo, pago: '' };
+      if (String(f.fecha) > e.pago) e.pago = String(f.fecha); docs.set(k, e);
+    }); else DEC.histErr = (r && r.error) || 'sin respuesta de Siesa';
+  }
+  const p = {}; docs.forEach(e => { (p[e.nit] || (p[e.nit] = [])).push(e); }); DEC.porNit = p; DEC.cargandoH = false; DEC.histMsg = ''; DEC.calc = null; decPintar();
+}
+function decMsg() { const e = $('decmsg'); if (e) e.innerHTML = decEstadoHtml(); }
+const decEstadoHtml = () => DEC.cargandoH ? '⏳ ' + esc(DEC.histMsg) + ' <span class="n">La primera vez tarda unos minutos; después los meses cerrados quedan guardados.</span>' : DEC.histErr ? '<span style="color:#b91c1c">⚠ No se pudo leer parte del historial de pagos (' + esc(DEC.histErr) + '). El hábito de pago puede estar incompleto.</span>' : (DEC.porNit ? '✔ Hábito de pago calculado con los pagos de Siesa de los últimos 6 meses' : '') + (DEC.cesAct ? ' · Portafolio de la aseguradora cargado el ' + esc(String(DEC.cesAct).split(' ')[0].slice(0, 10)) : '');
+
+function decMapa() { const m = new Map(); (DEC.ces || []).forEach(c => { [c.nit, String(c.id_cesce || '').slice(0, -1)].forEach(k => { k = decNitK(k); if (k && !m.has(k)) m.set(k, c); }); }); return m; }
+// Estaba asegurado cuando se facturó: «En vigor», «Anulado-Mantenimiento» (como en la declaración anterior) o anulado DESPUÉS de la fecha de la factura.
+function decAseg(m, d) {
+  const c = m.get(decNitK(d.nit)); if (!c) return { ok: false }; const e = c.estado;
+  if (e === 'En vigor') return { ok: true, ce: c };
+  if (e === 'Anulado-Mantenimiento') return { ok: true, ce: c, flag: 'En mantenimiento' };
+  if (c.f_anula && d.fecha < c.f_anula) return { ok: true, ce: c, flag: 'Anulado el ' + c.f_anula.split('-').reverse().join('/') + ', después de la venta' };
+  return { ok: false, ce: c };
+}
+function decHab(nit) {
+  const lim = new Date(Date.parse(D.hoy) - 180 * 864e5).toISOString().slice(0, 10), P = ((DEC.porNit || {})[nit] || []).filter(p => p.pago >= lim), n = P.length;
+  const avg = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0, dias = P.map(p => decDd(p.pago, p.fFac)), atr = P.map(p => Math.max(0, decDd(p.pago, p.vcto)));
+  const aT = P.filter(p => decDd(p.pago, p.vcto) <= 3).length, pct = n ? aT / n * 100 : 0, ad = avg(dias), at = avg(atr), pl = avg(P.map(p => p.plazo));
+  const ab = D.docsL.filter(d => decNitK(d.nit) === nit && d.saldo > 0.5 && d.dv > 5 && /^1305/.test(String(d.cuenta || '')) && (d.tipo === 'VE' || d.tipo === 'VZ')), mn = ab.length, mm = ab.reduce((s, d) => Math.max(s, d.dv), 0), mv = ab.reduce((s, d) => s + d.saldo, 0);
+  let cat, nota, sug = 'Reportar';
+  if (!DEC.porNit) { cat = 'Calculando…'; nota = ''; }
+  else if (mn) { cat = 'Con mora'; nota = 'Tiene ' + mn + ' factura' + (mn > 1 ? 's' : '') + ' vencida' + (mn > 1 ? 's' : '') + ' (hasta ' + mm + ' días, ' + fm(mv) + ')' + (n ? '; las que pagó en 6 meses las pagó en ~' + Math.round(ad) + ' días' : ''); sug = 'Reportar (con mora)'; }
+  else if (n < 3) { cat = 'Poco historial'; nota = n ? 'Solo ' + n + ' factura' + (n > 1 ? 's' : '') + ' a crédito pagada' + (n > 1 ? 's' : '') + ' en 6 meses (~' + Math.round(ad) + ' días)' : 'Sin facturas a crédito pagadas en los últimos 6 meses'; }
+  else if (pct >= 90 && ad <= 15) { cat = 'Paga rápido'; nota = 'Paga en ~' + Math.round(ad) + ' días (' + n + ' facturas en 6 meses, ' + Math.round(pct) + '% a tiempo; plazo ~' + Math.round(pl) + ' días)'; sug = 'Podría no reportarse'; }
+  else if (pct >= 90) { cat = 'Paga a tiempo'; nota = 'Paga a tiempo: ~' + Math.round(ad) + ' días de ' + Math.round(pl) + ' de plazo (' + n + ' facturas en 6 meses)'; sug = 'Podría no reportarse'; }
+  else if (at <= 15) { cat = 'Se atrasa poco'; nota = 'Se atrasa ~' + Math.round(at) + ' días en promedio (' + (n - aT) + ' de ' + n + ' facturas tarde)'; }
+  else { cat = 'Se atrasa'; nota = 'Se atrasa ~' + Math.round(at) + ' días en promedio (' + (n - aT) + ' de ' + n + ' facturas tarde)'; }
+  return { nPag: n, avgDias: ad, avgPlazo: pl, avgAtr: at, pct, moraN: mn, moraMax: mm, moraVal: mv, cat, nota, sug };
+}
+function decCalcular() {
+  if (DEC.calc) return DEC.calc;
+  const mes = DEC.mes, ini = mes + '-01', fin = mes + '-31', tipos = DEC.vz ? ['VE', 'VZ'] : ['VE'], m = decMapa(), fac = [], sin = [], vz = { n: 0, v: 0 };
+  D.docsL.forEach(d => {
+    if (!d.fecha || d.fecha < ini || d.fecha > fin || d.saldo <= 0.5 || !/^1305/.test(String(d.cuenta || ''))) return;
+    if (d.tipo !== 'VE' && d.tipo !== 'VZ') return; const plazo = decDd(d.vcto, d.fecha); if (!(plazo > 1)) return;
+    if (!tipos.includes(d.tipo)) { const a = decAseg(m, d); if (a.ok) { vz.n++; vz.v += d.db; } return; }
+    const a = decAseg(m, d); if (!a.ok) { sin.push(d); return; } fac.push({ d, ce: a.ce, flag: a.flag || '', plazo });
+  });
+  const por = {}; fac.forEach(x => { const k = String(x.ce.id_cesce), c = por[k] || (por[k] = { id: k, nit: decNitK(x.d.nit), nombre: x.ce.nombre || x.d.cli, estado: x.ce.estado, flag: x.flag, n: 0, valor: 0, rows: [] }); c.n++; c.valor += x.d.db; c.rows.push(x); if (x.flag && !c.flag) c.flag = x.flag; });
+  const cli = Object.values(por); cli.forEach(c => Object.assign(c, decHab(c.nit)));
+  DEC.calc = { cli, sin, vz, nFac: fac.length }; return DEC.calc;
+}
+const decNum = d => d.tipo + '-' + String(d.consec).padStart(7, '0');
+function decFilas() {
+  const C = decCalcular(), ex = new Set(decEx()), R = [];
+  C.cli.forEach(c => { if (ex.has(c.id)) return; c.rows.forEach(x => R.push({ id: c.id, nombre: c.nombre, num: decNum(x.d), fecha: x.d.fecha, vcto: x.d.vcto, valor: x.d.db, plazo: x.plazo, saldo: x.d.saldo, cat: c.cat })); });
+  return R.sort((a, b) => Number(a.id) - Number(b.id) || a.fecha.localeCompare(b.fecha) || a.num.localeCompare(b.num));
+}
+const DEC_PILL = { 'Paga rápido': 'p-ok', 'Paga a tiempo': 'p-ok', 'Se atrasa poco': 'p-or', 'Se atrasa': 'p-rd', 'Con mora': 'p-rd', 'Poco historial': 'p-bl', 'Podría no reportarse': 'p-ok', 'Reportar (con mora)': 'p-rd' };
+const decPill = t => t ? (DEC_PILL[t] ? '<span class="pill ' + DEC_PILL[t] + '">' + esc(t) + '</span>' : esc(t)) : '';
+const DEC_COLS = [
+  { k: 'rep', t: 'Reportar', v: r => decIsEx(r.id) ? 'No' : 'Sí', h: r => '<input type="checkbox" ' + (decIsEx(r.id) ? '' : 'checked') + ' onclick="event.stopPropagation()" onchange="decSet(\'' + r.id + '\',this.checked)" style="width:18px;height:18px;cursor:pointer">' },
+  { k: 'id', t: 'NIT aseguradora', v: r => r.id, h: r => '<b>' + esc(r.id) + '</b>' },
+  { k: 'nombre', t: 'Cliente', v: r => r.nombre, wrap: 1 },
+  { k: 'est', t: 'Estado en la aseguradora', v: r => r.estado + (r.flag ? ' · ' + r.flag : ''), wrap: 1 },
+  { k: 'n', t: 'Facturas', num: 1, v: r => r.n },
+  { k: 'valor', t: 'Valor a declarar', num: 1, sum: 1, v: r => Math.round(r.valor), h: r => fm(r.valor) },
+  { k: 'cat', t: 'Cómo paga', v: r => r.cat, h: r => decPill(r.cat) },
+  { k: 'nota', t: 'Nota', v: r => r.nota, wrap: 1 },
+  { k: 'dias', t: 'Días prom. de pago', num: 1, v: r => r.nPag ? Math.round(r.avgDias) : '' },
+  { k: 'plz', t: 'Plazo prom. (días)', num: 1, v: r => r.nPag ? Math.round(r.avgPlazo) : '' },
+  { k: 'pct', t: '% pagado a tiempo', num: 1, v: r => r.nPag ? Math.round(r.pct) : '' },
+  { k: 'npag', t: 'Pagadas en 6 meses', num: 1, v: r => r.nPag },
+  { k: 'mora', t: 'Vencidas hoy', num: 1, v: r => r.moraN, h: r => r.moraN ? '<span style="color:#b91c1c;font-weight:700">' + r.moraN + ' · ' + r.moraMax + ' d</span>' : '0' },
+  { k: 'sug', t: 'Sugerencia', v: r => r.sug, h: r => decPill(r.sug) }
+];
+const DEC_FCOLS = [
+  { k: 'id', t: 'NIT', v: r => r.id },
+  { k: 'nombre', t: 'Cliente', v: r => r.nombre, wrap: 1 },
+  { k: 'num', t: 'Número factura', v: r => r.num },
+  { k: 'fecha', t: 'Fecha de factura', date: 1, v: r => r.fecha },
+  { k: 'vcto', t: 'Fecha de vencimiento', date: 1, v: r => r.vcto },
+  { k: 'valor', t: 'Valor', num: 1, sum: 1, v: r => Math.round(r.valor), h: r => fm(r.valor) },
+  { k: 'plazo', t: 'Plazo (días)', num: 1, v: r => r.plazo },
+  { k: 'saldo', t: 'Saldo abierto hoy', num: 1, sum: 1, v: r => Math.round(r.saldo), h: r => fm(r.saldo) },
+  { k: 'cat', t: 'Cómo paga', v: r => r.cat, h: r => decPill(r.cat) }
+];
+function decKpis() {
+  const C = decCalcular(), ex = new Set(decEx()), inc = C.cli.filter(c => !ex.has(c.id)), exc = C.cli.filter(c => ex.has(c.id)), sug = C.cli.filter(c => c.sug === 'Podría no reportarse' && !ex.has(c.id));
+  const nF = inc.reduce((s, c) => s + c.n, 0), vF = inc.reduce((s, c) => s + c.valor, 0), vX = exc.reduce((s, c) => s + c.valor, 0), vS = C.sin.reduce((s, d) => s + d.db, 0);
+  return '<div class="kpis">' + kpi('A declarar', fm(vF), nF + ' facturas · ' + inc.length + ' clientes') + kpi('No se reportan (tú decidiste)', fm(vX), exc.length + ' clientes') + kpi('Pagan bien y siguen marcados', String(sug.length), sug.length ? fm(sug.reduce((s, c) => s + c.valor, 0)) + ' · podrías sacarlos' : 'ninguno') + kpi('Crédito del mes sin cobertura', fm(vS), C.sin.length + ' facturas · no se declaran') + (DEC.vz ? '' : kpi('Facturas VZ (no incluidas)', fm(C.vz.v), C.vz.n + ' facturas de asegurados')) + '</div>';
+}
+function decEncabezado() {
+  return '<div class="bar" style="flex-wrap:wrap;gap:8px"><label class="n" style="display:flex;align-items:center;gap:6px">Ventas del mes <select onchange="decMes(this.value)" style="padding:7px;border:1px solid #cbd5e1;border-radius:8px">' + decMeses().map(m => '<option value="' + m + '"' + (m === DEC.mes ? ' selected' : '') + '>' + decMesNombre(m) + '</option>').join('') + '</select></label>'
+    + '<label class="chk"><input type="checkbox" ' + (DEC.vz ? 'checked' : '') + ' onchange="decVz(this.checked)"> Incluir facturas VZ</label>'
+    + '<button class="btn g" onclick="decSinBuenos()" title="Quita de la declaración a los clientes que pagan rápido o a tiempo">☐ Desmarcar a los que pagan bien</button><button class="btn g" onclick="decTodos()">☑ Marcar a todos</button>'
+    + '<button class="btn" onclick="decPlantilla()">⬇ Descargar plantilla de la aseguradora</button><button class="btn g" onclick="xgExcel(\'dec\')">⬇ Excel del análisis</button><button class="btn g" onclick="decHistoria(true)" title="Vuelve a leer los pagos desde Siesa">↻ Releer pagos</button></div>'
+    + '<div id="decmsg" style="font-size:12px;margin:0 2px 8px">' + decEstadoHtml() + '</div>';
+}
+function decPintar() {
+  const c = $('cont'); if (!c || TAB !== 'dec') return; const C = decCalcular();
+  c.innerHTML = '<div class="card"><h2>🛡️ Declaración de ventas a la aseguradora · ' + esc(decMesNombre(DEC.mes)) + '</h2><div style="padding:0 14px 8px;font-size:12px;color:#64748b">Entran solo las facturas del mes <b>a crédito</b>, de clientes <b>asegurados</b> (estaba asegurado cuando se facturó) y que <b>siguen en cartera</b>: lo que ya se pagó no se reporta porque gasta prima. «Cómo paga» sale de los pagos reales de Siesa de los últimos 6 meses (a tiempo = hasta 3 días después del vencimiento). Tú decides quién se reporta con la casilla: la decisión queda guardada en este navegador. El portafolio de la aseguradora se sube cada semana en la pestaña «Clientes».</div>'
+    + '<div style="padding:0 14px">' + decEncabezado() + '<div id="decKpis">' + decKpis() + '</div></div></div>'
+    + '<div class="card"><h2>Clientes asegurados con facturas del mes (' + C.cli.length + ')</h2>' + xgBar('dec') + '<div class="tw" id="xg_dec"></div></div>'
+    + '<div class="card"><h2 id="decfh">Facturas que quedan en la plantilla</h2>' + xgBar('decf') + '<div class="tw" id="xg_decf"></div></div>';
+  xgInit('dec', DEC_COLS, { rows: C.cli, limit: 800, nombre: 'Declaracion_ventas_clientes_' + DEC.mes }); if (!XG.dec.sort) XG.dec.sort = { k: 'valor', dir: -1 };
+  xgInit('decf', DEC_FCOLS, { rows: decFilas(), limit: 800, nombre: 'Declaracion_ventas_facturas_' + DEC.mes }); if (!XG.decf.sort) XG.decf.sort = { k: 'id', dir: 1 };
+  xgPaint('dec'); xgPaint('decf');
+}
+function decRefrescar() {
+  const k = $('decKpis'); if (k) k.innerHTML = decKpis();
+  xgInit('decf', DEC_FCOLS, { rows: decFilas() }); xgPaint('decf'); xgPaint('dec');
+}
+function decPlantilla() {
+  const R = decFilas(); if (!R.length) { alert('No hay facturas para declarar con lo que tienes marcado.'); return; }
+  const H = ['NIT', 'FECHA DE FACTURA ', 'FECHA DE VENCIMIENTO ', 'NUMERO FACTURA', 'VALOR'], ws = {}, enc = (r, c) => XLSX.utils.encode_cell({ r, c });
+  const ser = iso => Math.round((Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) - Date.UTC(1899, 11, 30)) / 864e5);
+  H.forEach((h, i) => { ws[enc(0, i)] = { t: 's', v: h }; });
+  R.forEach((f, i) => { const r = i + 1; ws[enc(r, 0)] = { t: 'n', v: Number(f.id) }; ws[enc(r, 1)] = { t: 'n', v: ser(f.fecha), z: 'mm-dd-yy' }; ws[enc(r, 2)] = { t: 'n', v: ser(f.vcto), z: 'mm-dd-yy' }; ws[enc(r, 3)] = { t: 's', v: f.num }; ws[enc(r, 4)] = { t: 'n', v: Math.round(f.valor), z: '#.##000' }; });
+  ws['!ref'] = 'A1:E' + (R.length + 1); ws['!cols'] = [{ wch: 16 }, { wch: 20 }, { wch: 25 }, { wch: 18 }, { wch: 20 }];
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Plantilla');
+  XLSX.writeFile(wb, 'PLANTILLA_DECLARACIÓN_DE_VENTAS_' + DEC_ABR[+DEC.mes.slice(5, 7) - 1] + '_' + DEC.mes.slice(0, 4) + '.xlsx');
 }
 
 /* ===== Rotación de pagos al exterior (giros COE-FOR-002 unificados) · solo con el PIN de giros ===== */
