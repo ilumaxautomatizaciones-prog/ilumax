@@ -35888,6 +35888,7 @@ async function cargarCentro() {
   try {
     // Cargar tabla por tabla para identificar cuál falla
     try { CT.tareas    = await sb.get('mis_tareas',   'order=fecha_limite.asc.nullslast,prioridad.asc') || []; } catch(e){ console.warn('mis_tareas:', e.message); CT.tareas=[]; }
+    try { CT.notas = await sb.get('mis_tareas_notas', 'order=creado_en.desc') || []; } catch(e){ console.warn('mis_tareas_notas:', e.message); CT.notas=[]; }
     try { CT.rutinas = await sb.get('ti_rutinas', 'order=nro.asc,titulo.asc') || []; } catch(e){ console.warn('ti_rutinas:', e.message); CT.rutinas=[]; }
     try { CT.manuales  = await sb.get('manuales',     'order=categoria.asc,titulo.asc') || []; } catch(e){ console.warn('manuales:', e.message); CT.manuales=[]; }
     try { CT.contactos = await sb.get('contactos_ti', 'order=favorito.desc,empresa.asc') || []; } catch(e){ console.warn('contactos_ti:', e.message); CT.contactos=[]; }
@@ -35949,6 +35950,7 @@ function renderCentroShell(el) {
     <!-- TABS -->
     <div style="display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap;">
       <button id="ct-tab-tareas"    class="flt on" onclick="ctTab('tareas')"    style="font-size:11px;padding:7px 14px;">📌 Tareas</button>
+      <button id="ct-tab-segtareas" class="flt" onclick="ctTab('segtareas')" style="font-size:11px;padding:7px 14px;">📈 Seguimiento</button>
       <button id="ct-tab-funciones" class="flt" onclick="ctTab('funciones')" style="font-size:11px;padding:7px 14px;">🎯 Funciones del cargo</button>
       <button id="ct-tab-manuales"  class="flt"    onclick="ctTab('manuales')"  style="font-size:11px;padding:7px 14px;">📖 Manuales</button>
       <button id="ct-tab-contactos" class="flt"    onclick="ctTab('contactos')" style="font-size:11px;padding:7px 14px;">📞 Contactos TI</button>
@@ -36907,7 +36909,7 @@ async function cmExcel(){
 // ── TABS ──────────────────────────────────────────────────────────────
 function ctTab(tab) {
   CT.tabActivo = tab;
-  ['tareas','funciones','manuales','contactos','tramites','briefing','reporte','comisiones','zona','facturas','proveedores','seguridad','consumo'].forEach(t => {
+  ['tareas','segtareas','funciones','manuales','contactos','tramites','briefing','reporte','comisiones','zona','facturas','proveedores','seguridad','consumo'].forEach(t => {
     const btn = document.getElementById('ct-tab-'+t);
     if(btn) btn.classList.toggle('on', t===tab);
   });
@@ -36915,6 +36917,7 @@ function ctTab(tab) {
   if(!el) return;
   if(tab==='tareas')    renderCtTareas(el);
   if(tab==='manuales')  renderCtManuales(el);
+  if(tab==='segtareas') renderCtSegTareas(el);
   if(tab==='funciones') renderCtFunciones(el);
   if(tab==='contactos') renderCtContactos(el);
   if(tab==='tramites')  renderCtTramites(el);
@@ -39397,6 +39400,7 @@ function renderCtTareas(el) {
               <div style="width:50px;height:4px;background:var(--b1);border-radius:2px;overflow:hidden;">
                 <div style="width:${Math.min(pct,100)}%;height:100%;background:${pct>=100?'#22c55e':'#2563eb'};border-radius:2px;"></div>
               </div>${pct}%</div>`:''}
+            ${(t.avance>0&&t.estado!=='Completado')?`<div style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--mu);"><div style="width:50px;height:4px;background:var(--b1);border-radius:2px;overflow:hidden;"><div style="width:${t.avance}%;height:100%;background:#2563eb;"></div></div>${t.avance}%</div>`:''}${(()=>{const N=ctNotasDe(t.id);const f=N.reduce((a,n)=>a+((n.fotos||[]).length),0);return N.length?`<span style="font-size:10px;color:var(--mu);">📝 ${N.length}${f?' · 📷 '+f:''}</span>`:'';})()}
             ${t.notif_wa?'<span style="font-size:10px;">📱</span>':''}${String(t.etiquetas||'').startsWith('rutina:')?`<span onclick="event.stopPropagation();ctrManualDe('${t.etiquetas}')" style="font-size:10px;color:var(--bl);font-weight:700;">📖 Manual</span>`:''}
           </div>
         </div>`;
@@ -39451,6 +39455,12 @@ function ctNuevaTarea(asignadaPor='') {
         <input class="inp" id="ct-t-hora" type="time" value="08:00"></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div class="fg"><label class="fl">Fecha de inicio</label>
+        <input class="inp" id="ct-t-ini" type="date"></div>
+      <div class="fg"><label class="fl">Avance: <b id="ct-t-avv">0%</b></label>
+        <input id="ct-t-avance" type="range" min="0" max="100" step="5" value="0" style="width:100%" oninput="ctAvanceVer(this.value)"></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
       <div class="fg"><label class="fl">Horas estimadas</label>
         <input class="inp" id="ct-t-hest" type="number" min="0" step="0.5" value="0"></div>
       <div class="fg"><label class="fl">Horas reales</label>
@@ -39464,6 +39474,7 @@ function ctNuevaTarea(asignadaPor='') {
       <button class="btn btn-g btn-sm" onclick="ctCerrarModal()">Cancelar</button>
       <button class="btn btn-bl btn-sm" onclick="ctGuardarTarea(null)">💾 Guardar</button>
     </div>`;
+  b.style.maxWidth = '500px';
   m.style.display = 'flex';
 }
 
@@ -39495,9 +39506,15 @@ async function ctEditarTarea(id) {
           <option value="Baja" ${t.prioridad==='Baja'?'selected':''}>🟢 Baja</option>
         </select></div>
       <div class="fg"><label class="fl">Estado</label>
-        <select class="inp" id="ct-t-estado">${estadoOpts}</select></div>
+        <select class="inp" id="ct-t-estado" onchange="ctEstadoCambio(this)">${estadoOpts}</select></div>
       <div class="fg"><label class="fl">Fecha límite</label>
         <input class="inp" id="ct-t-fecha" type="date" value="${t.fecha_limite||''}"></div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div class="fg"><label class="fl">Fecha de inicio</label>
+        <input class="inp" id="ct-t-ini" type="date" value="${t.fecha_inicio||''}"></div>
+      <div class="fg"><label class="fl">Avance: <b id="ct-t-avv">${t.estado==='Completado'?100:(t.avance||0)}%</b></label>
+        <input id="ct-t-avance" type="range" min="0" max="100" step="5" value="${t.estado==='Completado'?100:(t.avance||0)}" style="width:100%" oninput="ctAvanceVer(this.value)"></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
       <div class="fg"><label class="fl">Hora alerta</label>
@@ -39511,11 +39528,12 @@ async function ctEditarTarea(id) {
       <input type="checkbox" id="ct-t-wa" ${t.notif_wa?'checked':''}>
       <label for="ct-t-wa" style="font-size:12px;cursor:pointer;">📱 Alertar por WhatsApp</label>
     </div>
-    <div style="display:flex;gap:8px;justify-content:flex-end;">
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-bottom:12px;">
       <button class="btn btn-rd btn-sm" onclick="ctEliminarTarea('${id}')">🗑 Eliminar</button>
       <button class="btn btn-g btn-sm"  onclick="ctCerrarModal()">Cancelar</button>
       <button class="btn btn-bl btn-sm" onclick="ctGuardarTarea('${id}')">💾 Guardar</button>
-    </div>`;
+    </div>` + ctBitacoraHtml(id);
+  b.style.maxWidth = '640px'; CT._pegadas = [];
   m.style.display = 'flex';
 }
 
@@ -39532,8 +39550,13 @@ async function ctGuardarTarea(id) {
     horas_est:    parseFloat((document.getElementById('ct-t-hest')||{}).value)||0,
     horas_real:   parseFloat((document.getElementById('ct-t-hreal')||{}).value)||0,
     notif_wa:     (document.getElementById('ct-t-wa')||{}).checked||false,
+    fecha_inicio: (document.getElementById('ct-t-ini')||{}).value||null,
+    avance:       Math.max(0, Math.min(100, parseInt((document.getElementById('ct-t-avance')||{}).value)||0)),
     actualizado:  new Date().toISOString()
   };
+  const prev = id ? CT.tareas.find(t=>t.id===id) : null;
+  if(payload.estado==='Completado'){ payload.avance = 100; if(!prev || prev.estado!=='Completado') payload.completado_en = new Date().toISOString(); }
+  else if(prev && prev.estado==='Completado'){ payload.completado_en = null; }
   if(!payload.titulo){ toast('El título es obligatorio','err'); return; }
   try {
     if(id) {
@@ -39567,6 +39590,139 @@ async function ctEliminarTarea(id) {
     toast('Tarea eliminada','ok');
   } catch(e){ toast('Error: '+e.message,'err'); }
 }
+
+// ══════════════════════════════════════════════════════════════════════
+// 📈 SEGUIMIENTO DE TAREAS (Centro de Trabajo): bitácora con notas y fotos por tarea (`mis_tareas_notas`), fecha de inicio y % de avance
+// (`mis_tareas.fecha_inicio/avance`), tablero de cumplimiento interactivo y informe imprimible (hechas / en proceso / pendientes).
+// ══════════════════════════════════════════════════════════════════════
+const CT_GRUPOS = { 'checklist-cierre-2026': 'Checklist cierre de año 2026', 'presupuesto-ti-2027': 'Presupuesto TI 2027' };
+const CT_MESES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const ctGrupoDe = t => { const e = String(t.etiquetas || '').trim(); return e.startsWith('rutina:') ? 'Rutinas del cargo' : (CT_GRUPOS[e] || e || 'Sin grupo'); };
+const ctHoy = () => new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+const ctFec = d => d ? String(d).slice(8, 10) + '/' + String(d).slice(5, 7) + '/' + String(d).slice(0, 4) : '—';
+const ctFecDT = s => s ? new Date(new Date(s).getTime() - 5 * 3600e3).toISOString().slice(0, 10) : '';
+const ctMesTxt = m => /^\d{4}-\d{2}$/.test(m) ? CT_MESES[Number(m.slice(5)) - 1] + ' ' + m.slice(0, 4) : m;
+const ctNotasDe = id => (CT.notas || []).filter(n => n.tarea_id === id);
+const STT = { grupo: '', kpi: '', cat: '', mes: '', rut: false };
+const FGXT = { rows: [], cols: [], sort: null, f: {}, hide: new Set(), limit: 800, box: 'fgx_stt', xl: 'Seguimiento_tareas', rowClick: 'sttFila' };
+const STT_EST = { 'Pendiente': ['#ffedd5', '#9a3412'], 'En proceso': ['#dbeafe', '#1e40af'], 'Completado': ['#dcfce7', '#166534'], 'Cancelado': ['#e2e8f0', '#475569'] };
+const STT_SIT = { 'Vencida': ['#fee2e2', '#991b1b'], 'Vence hoy/mañana': ['#fef3c7', '#92400e'], 'En fecha': ['#dcfce7', '#166534'], 'Hecha': ['#dcfce7', '#166534'], 'Sin fecha': ['#e2e8f0', '#475569'], 'Cancelada': ['#e2e8f0', '#475569'] };
+const sttChip = (m, v) => { const c = m[v] || ['#e2e8f0', '#475569']; return '<span style="font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:20px;background:' + c[0] + ';color:' + c[1] + ';white-space:nowrap">' + reabastEsc(v) + '</span>'; };
+const sttBarra = p => '<div style="display:flex;align-items:center;gap:5px;justify-content:flex-end"><div style="width:60px;height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden"><div style="width:' + p + '%;height:100%;background:' + (p >= 100 ? '#22c55e' : '#2563eb') + '"></div></div><b style="font-size:11px;min-width:30px;text-align:right">' + p + '%</b></div>';
+
+function sttFilas() {
+  const hoy = ctHoy(), man = new Date(Date.now() - 5 * 3600e3 + 86400e3).toISOString().slice(0, 10);
+  return (CT.tareas || []).filter(t => STT.rut || !String(t.etiquetas || '').startsWith('rutina:')).map(t => {
+    const N = ctNotasDe(t.id), comp = t.estado === 'Completado', lim = t.fecha_limite || '', fin = comp ? ctFecDT(t.completado_en) : '';
+    const sit = comp ? 'Hecha' : t.estado === 'Cancelado' ? 'Cancelada' : !lim ? 'Sin fecha' : lim < hoy ? 'Vencida' : lim <= man ? 'Vence hoy/mañana' : 'En fecha';
+    return { id: t.id, titulo: t.titulo || '', grupo: ctGrupoDe(t), cat: t.categoria || 'General', prio: t.prioridad || '', estado: t.estado || '', avance: comp ? 100 : (t.avance || 0), ini: t.fecha_inicio || '', lim, fin,
+      atiempo: comp && lim && fin ? (fin <= lim ? 'Sí' : 'No') : '', sit, mes: lim ? lim.slice(0, 7) : 'Sin fecha', nn: N.length, nf: N.reduce((s, n) => s + ((n.fotos || []).length), 0), ult: N[0] ? N[0].texto : '', raw: t };
+  });
+}
+const sttKpiOk = (k, r) => !k || (k === 'hechas' ? r.estado === 'Completado' : k === 'proc' ? r.estado === 'En proceso' : k === 'pend' ? r.estado === 'Pendiente' : k === 'venc' ? r.sit === 'Vencida' : k === 'abiertas' ? (r.estado === 'Pendiente' || r.estado === 'En proceso') : k === 'notas' ? r.nn > 0 : true);
+const STT_COLS = [
+  { k: 'titulo', t: 'Tarea', v: r => r.titulo, wrap: 1, h: r => '<b>' + reabastEsc(r.titulo) + '</b>' },
+  { k: 'grupo', t: 'Grupo', v: r => r.grupo },
+  { k: 'cat', t: 'Categoría', v: r => r.cat },
+  { k: 'prio', t: 'Prioridad', v: r => r.prio },
+  { k: 'estado', t: 'Estado', v: r => r.estado, h: r => sttChip(STT_EST, r.estado) },
+  { k: 'avance', t: 'Avance', num: 1, v: r => r.avance, h: r => sttBarra(r.avance) },
+  { k: 'ini', t: 'Inicio', date: 1, v: r => r.ini, h: r => ctFec(r.ini) },
+  { k: 'lim', t: 'Fecha límite', date: 1, v: r => r.lim, h: r => ctFec(r.lim) },
+  { k: 'fin', t: 'Terminada el', date: 1, v: r => r.fin, h: r => ctFec(r.fin) },
+  { k: 'atiempo', t: 'A tiempo', v: r => r.atiempo, h: r => r.atiempo ? (r.atiempo === 'Sí' ? '✅ Sí' : '⚠️ No') : '' },
+  { k: 'sit', t: 'Situación', v: r => r.sit, h: r => sttChip(STT_SIT, r.sit) },
+  { k: 'nn', t: 'Notas', num: 1, sum: 1, v: r => r.nn, h: r => r.nn || '' },
+  { k: 'nf', t: 'Fotos', num: 1, sum: 1, v: r => r.nf, h: r => r.nf || '' },
+  { k: 'ult', t: 'Última nota', v: r => r.ult, wrap: 1, h: r => reabastEsc(String(r.ult || '').slice(0, 140)) }
+];
+function sttSet(k, v) { STT[k] = STT[k] === v ? '' : v; renderCtSegTareas(document.getElementById('ct-tab-content')); }
+function sttFila(id) { ctEditarTarea(id); }
+function sttMetricas(L) {
+  const B = L.filter(r => r.estado !== 'Cancelado'), n = B.length, h = B.filter(r => r.estado === 'Completado').length, p = B.filter(r => r.estado === 'En proceso').length, pe = B.filter(r => r.estado === 'Pendiente').length, v = B.filter(r => r.sit === 'Vencida').length;
+  const ct = B.filter(r => r.atiempo), a = n ? Math.round(B.reduce((s, r) => s + r.avance, 0) / n) : 0;
+  return { n, h, p, pe, v, pc: n ? Math.round(h / n * 100) : 0, avance: a, pt: ct.length ? Math.round(ct.filter(r => r.atiempo === 'Sí').length / ct.length * 100) : null };
+}
+function renderCtSegTareas(el) {
+  if (!el) return;
+  const all = sttFilas(), grupos = [...new Set(all.map(r => r.grupo))].sort(), A = all.filter(r => !STT.grupo || r.grupo === STT.grupo), M = sttMetricas(A);
+  const F = A.filter(r => sttKpiOk(STT.kpi, r) && (!STT.cat || r.cat === STT.cat) && (!STT.mes || r.mes === STT.mes));
+  const kp = (v, t, c, k) => '<div onclick="sttSet(\'kpi\',\'' + k + '\')" title="Clic para ver esas tareas en la tabla" style="cursor:pointer;background:var(--w);border:' + (STT.kpi === k ? '2px solid #f5c518' : '1px solid var(--b1)') + ';border-radius:12px;padding:10px 14px;min-width:130px"><div style="font-size:22px;font-weight:800;color:' + (c || 'inherit') + '">' + v + '</div><div style="font-size:11px;color:var(--mu)">' + t + '</div></div>';
+  const barras = (titulo, clave, items) => { const mx = Math.max(1, ...items.map(i => i.n)); return '<div style="flex:1 1 320px;background:var(--w);border:1px solid var(--b1);border-radius:12px;padding:10px 12px"><div style="font-size:10px;font-weight:800;color:var(--mu);text-transform:uppercase;letter-spacing:.6px;margin-bottom:6px">' + titulo + '</div>' + (items.map(i => '<div data-v="' + reabastEsc(i.k) + '" onclick="sttSet(\'' + clave + '\',this.dataset.v)" title="Clic para ver estas tareas" style="cursor:pointer;display:flex;align-items:center;gap:8px;padding:3px 4px;border-radius:6px;' + (STT[clave] === i.k ? 'background:#fef9c3;outline:1px solid #f5c518' : '') + '"><div style="width:120px;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + reabastEsc(i.t) + '</div><div style="flex:1;height:10px;background:#e2e8f0;border-radius:5px;overflow:hidden;position:relative"><div style="width:' + (i.n / mx * 100) + '%;height:100%;background:#bfdbfe;position:absolute"></div><div style="width:' + (i.h / mx * 100) + '%;height:100%;background:#22c55e;position:absolute"></div></div><div style="font-size:11px;min-width:42px;text-align:right"><b>' + i.h + '</b>/' + i.n + '</div></div>').join('') || '<div class="empty">Sin datos</div>') + '</div>'; };
+  const por = f => { const o = {}; A.filter(r => r.estado !== 'Cancelado').forEach(r => { const k = f(r); (o[k] = o[k] || { k, t: k, n: 0, h: 0 }); o[k].n++; if (r.estado === 'Completado') o[k].h++; }); return Object.values(o); };
+  const porCat = por(r => r.cat).sort((a, b) => b.n - a.n), porMes = por(r => r.mes).sort((a, b) => a.k.localeCompare(b.k)).map(i => ({ ...i, t: ctMesTxt(i.k) }));
+  el.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><label style="font-size:12px;font-weight:700">Grupo:</label><select class="inp" style="width:auto;max-width:280px" onchange="STT.grupo=this.value;STT.cat=\'\';STT.mes=\'\';STT.kpi=\'\';renderCtSegTareas(document.getElementById(\'ct-tab-content\'))"><option value="">Todas las tareas</option>' + grupos.map(g => '<option value="' + reabastEsc(g) + '"' + (g === STT.grupo ? ' selected' : '') + '>' + reabastEsc(g) + '</option>').join('') + '</select>'
+    + '<label style="font-size:12px;display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox"' + (STT.rut ? ' checked' : '') + ' onchange="STT.rut=this.checked;renderCtSegTareas(document.getElementById(\'ct-tab-content\'))"> Incluir rutinas automáticas del cargo</label></div>'
+    + '<div style="background:var(--w);border:1px solid var(--b1);border-radius:12px;padding:12px 14px;margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px"><div><span style="font-size:30px;font-weight:800;color:' + (M.pc >= 80 ? '#16a34a' : M.pc >= 50 ? '#f59e0b' : '#ef4444') + '">' + M.pc + '%</span> <span style="font-size:12px;color:var(--mu)">de cumplimiento · ' + M.h + ' de ' + M.n + ' tareas terminadas</span></div><div style="font-size:12px;color:var(--mu)">Avance promedio <b>' + M.avance + '%</b>' + (M.pt != null ? ' · Terminadas a tiempo <b>' + M.pt + '%</b>' : '') + '</div></div><div style="height:12px;background:#e2e8f0;border-radius:6px;overflow:hidden;margin-top:8px"><div style="width:' + M.pc + '%;height:100%;background:#22c55e"></div></div></div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">' + kp(M.n, 'Tareas (sin canceladas)', '', 'todas') + kp(M.h, 'Hechas', '#16a34a', 'hechas') + kp(M.p, 'En proceso', '#2563eb', 'proc') + kp(M.pe, 'Pendientes', '#b45309', 'pend') + kp(M.v, 'Vencidas', M.v ? '#b91c1c' : '', 'venc') + kp(A.filter(r => r.nn > 0).length, 'Con notas / fotos', '', 'notas') + '</div>'
+    + '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px">' + barras('Por categoría (verde = hechas)', 'cat', porCat) + barras('Por mes de fecha límite (plan)', 'mes', porMes) + '</div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><button class="btn btn-g btn-sm" onclick="FGXA=FGXT;fgxCols(event)">▦ Columnas</button><button class="btn btn-g btn-sm" onclick="STT.kpi=\'\';STT.cat=\'\';STT.mes=\'\';FGXA=FGXT;fgxLimpiar();renderCtSegTareas(document.getElementById(\'ct-tab-content\'))">✖ Quitar filtros y orden</button><button class="btn btn-g btn-sm" onclick="FGXA=FGXT;fgxExcel()">⬇ Excel de esta vista</button>'
+    + '<span style="flex:1"></span><select class="inp" id="stt-que" style="width:auto"><option value="todo">Informe: todo</option><option value="hechas">Solo hechas</option><option value="proc">Solo en proceso</option><option value="pend">Solo pendientes</option></select><label style="font-size:12px;display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" id="stt-fotos" checked> Con notas y fotos</label><button class="btn btn-bl btn-sm" onclick="sttImprimir()">🖨 Imprimir informe</button></div>'
+    + '<div style="font-size:11px;color:var(--mu);margin-bottom:6px">Clic en un indicador o en una barra para filtrar; clic en una fila para abrir la tarea, escribir notas y subir fotos. El informe imprime lo que ves en la tabla.</div>'
+    + '<style>#fgx_stt table{font-size:11.5px;width:100%}#fgx_stt th,#fgx_stt td{padding:4px 5px!important}#fgx_stt th{font-size:10.5px}#fgx_stt tbody tr:hover td{background:#fef9c3!important}</style><div class="tw" id="fgx_stt" style="max-height:62vh;overflow:auto"></div>';
+  FGXT.rows = F; FGXT.cols = STT_COLS; FGXA = FGXT; fgxPaint();
+}
+function sttImprimir() {
+  FGXA = FGXT; const V = fgxView(), que = (document.getElementById('stt-que') || {}).value || 'todo', conFotos = !!(document.getElementById('stt-fotos') || {}).checked, e = reabastEsc;
+  const M = sttMetricas(V), quien = (CU && CU.nombre) || '';
+  const orden = (a, b) => (a.lim || '9999').localeCompare(b.lim || '9999') || a.titulo.localeCompare(b.titulo);
+  const sec = [['hechas', '✅ Tareas hechas', V.filter(r => r.estado === 'Completado').sort((a, b) => (b.fin || '').localeCompare(a.fin || ''))], ['proc', '🔵 En proceso', V.filter(r => r.estado === 'En proceso').sort(orden)], ['pend', '⏳ Pendientes (por fecha límite)', V.filter(r => r.estado === 'Pendiente').sort(orden)]].filter(s => que === 'todo' || s[0] === que);
+  const notas = r => { if (!conFotos) return ''; const N = ctNotasDe(r.id).slice().reverse().slice(-6); return N.length ? '<div class="nt">' + N.map(n => '<div><b>' + ctFec(ctFecDT(n.creado_en)) + '</b> ' + e(n.texto || '') + ((n.fotos || []).length ? '<div class="ft">' + n.fotos.map(u => '<img src="' + e(u) + '">').join('') + '</div>' : '') + '</div>').join('') + '</div>' : ''; };
+  const tabla = L => L.length ? '<table><thead><tr><th>#</th><th>Tarea</th><th>Categoría</th><th>Prior.</th><th>Inicio</th><th>Límite</th><th>Avance</th><th>Terminada</th></tr></thead><tbody>' + L.map((r, i) => '<tr><td>' + (i + 1) + '</td><td><b>' + e(r.titulo) + '</b>' + notas(r) + '</td><td>' + e(r.cat) + '</td><td>' + e(r.prio) + '</td><td>' + ctFec(r.ini) + '</td><td' + (r.sit === 'Vencida' ? ' class="v"' : '') + '>' + ctFec(r.lim) + (r.sit === 'Vencida' ? '<br>vencida' : '') + '</td><td><div class="pb"><i style="width:' + r.avance + '%"></i></div>' + r.avance + '%</td><td>' + ctFec(r.fin) + (r.atiempo ? '<br>' + (r.atiempo === 'Sí' ? 'a tiempo' : 'con retraso') : '') + '</td></tr>').join('') + '</tbody></table>' : '<div class="vacio">Sin tareas en esta sección.</div>';
+  const filtros = [STT.grupo && 'Grupo: ' + STT.grupo, STT.cat && 'Categoría: ' + STT.cat, STT.mes && 'Mes: ' + ctMesTxt(STT.mes), STT.kpi && 'Indicador: ' + STT.kpi].filter(Boolean).join(' · ') || 'Todas las tareas';
+  const html = '<!doctype html><html><head><meta charset="utf-8"><title>Informe de seguimiento de tareas</title><style>body{font-family:Arial,sans-serif;font-size:11px;color:#0f172a;margin:18px}h1{font-size:18px;margin:0}h2{font-size:13px;margin:16px 0 6px;border-bottom:2px solid #0f172a;padding-bottom:3px}.sub{color:#64748b;margin:2px 0 10px}.k{display:flex;gap:8px;margin:8px 0}.k div{flex:1;border:1px solid #cbd5e1;border-radius:8px;padding:7px 9px}.k b{display:block;font-size:17px}.big{height:12px;background:#e2e8f0;border-radius:6px;overflow:hidden;margin:6px 0}.big i{display:block;height:100%;background:#22c55e}table{width:100%;border-collapse:collapse;margin-top:4px}th{background:#0f172a;color:#fff;text-align:left;padding:4px 5px;font-size:10px}td{border-bottom:1px solid #e2e8f0;padding:4px 5px;vertical-align:top}tr{page-break-inside:avoid}.v{color:#b91c1c;font-weight:700}.pb{height:6px;background:#e2e8f0;border-radius:3px;overflow:hidden;width:60px}.pb i{display:block;height:100%;background:#2563eb}.nt{margin-top:4px;padding-left:8px;border-left:3px solid #cbd5e1;color:#334155;font-weight:400}.nt div{margin-bottom:3px}.ft img{height:90px;margin:3px 4px 0 0;border:1px solid #cbd5e1;border-radius:4px}.vacio{color:#64748b;padding:6px}.f{display:flex;gap:40px;margin-top:40px}.f div{flex:1;border-top:1px solid #0f172a;padding-top:3px;text-align:center}.pie{margin-top:14px;color:#64748b;font-size:9px}@media print{body{margin:8mm}}</style></head><body>'
+    + '<h1>Informe de seguimiento de tareas</h1><div class="sub">ILUMAX · Área de TI · ' + e(filtros) + '</div>'
+    + '<div class="big"><i style="width:' + M.pc + '%"></i></div><div><b>' + M.pc + '% de cumplimiento</b> (' + M.h + ' de ' + M.n + ' tareas terminadas) · avance promedio ' + M.avance + '%' + (M.pt != null ? ' · terminadas a tiempo ' + M.pt + '%' : '') + '</div>'
+    + '<div class="k"><div><b>' + M.n + '</b>Tareas</div><div><b>' + M.h + '</b>Hechas</div><div><b>' + M.p + '</b>En proceso</div><div><b>' + M.pe + '</b>Pendientes</div><div><b>' + M.v + '</b>Vencidas</div></div>'
+    + sec.map(s => '<h2>' + s[1] + ' (' + s[2].length + ')</h2>' + tabla(s[2])).join('')
+    + '<div class="f"><div>Elaboró (TI)</div><div>Revisó</div></div><div class="pie">Generado desde el portal ILUMAX el ' + new Date().toLocaleString('es-CO') + (quien ? ' por ' + e(quien) : '') + '. El % de cumplimiento es tareas hechas ÷ tareas del informe (sin canceladas).</div></body></html>';
+  const w = window.open('', '_blank'); if (!w) { toast('El navegador bloqueó la ventana: permite ventanas emergentes para este sitio.', 'er'); return; }
+  w.document.open(); w.document.write(html); w.document.close();
+  const go = () => { try { w.focus(); w.print(); } catch (x) { } }; let fin = false; const una = () => { if (!fin) { fin = true; go(); } };
+  const im = [...w.document.images]; let k = im.length; if (!k) { setTimeout(una, 500); return; }
+  im.forEach(i => { if (i.complete) { if (--k <= 0) una(); } else i.onload = i.onerror = () => { if (--k <= 0) una(); }; }); setTimeout(una, 6000);
+}
+
+// ── Bitácora de una tarea: notas con fotos ──
+async function ctSubirFoto(file, id) {
+  let blob = file, ext = ((file.name || '').split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  if (/^image\//.test(file.type)) { try { blob = await rdgComprimir(file); ext = 'jpg'; } catch (x) { blob = file; } }
+  const nombre = id + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext, path = 'tareas/' + nombre, fd = new FormData(); fd.append('', blob, nombre);
+  const r = await fetch(SB_URL + '/storage/v1/object/soportes/' + path, { method: 'POST', headers: { 'apikey': SB_KEY, 'Authorization': 'Bearer ' + SB_KEY }, body: fd });
+  if (!r.ok) throw new Error('no se pudo subir la foto (' + r.status + ')');
+  return SB_URL + '/storage/v1/object/public/soportes/' + path;
+}
+function ctBitacoraHtml(id) {
+  const N = ctNotasDe(id), e = reabastEsc;
+  return '<div id="ct-bit" style="border-top:1px solid var(--b1);margin-top:6px;padding-top:12px"><div style="font-size:13px;font-weight:800;margin-bottom:8px">📝 Bitácora de avance (' + N.length + ')</div>'
+    + '<textarea class="inp" id="ct-n-txt" rows="2" placeholder="¿Qué se hizo? Escribe la nota y, si quieres, pega o adjunta fotos…" style="resize:vertical;width:100%" onpaste="ctNotaPegar(event)"></textarea>'
+    + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0 10px"><input type="file" id="ct-n-fotos" accept="image/*" multiple style="font-size:11px;max-width:230px" onchange="ctNotaConteo()"><span id="ct-n-cuenta" style="font-size:11px;color:var(--mu)"></span><span style="flex:1"></span><button class="btn btn-bl btn-sm" id="ct-n-btn" onclick="ctNotaAgregar(\'' + id + '\')">➕ Agregar nota</button></div>'
+    + (N.length ? N.map(n => '<div style="background:var(--bg,#f8fafc);border:1px solid var(--b1);border-radius:10px;padding:8px 10px;margin-bottom:6px"><div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--mu)"><span>' + ctFec(ctFecDT(n.creado_en)) + ' ' + new Date(n.creado_en).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Bogota' }) + (n.autor ? ' · ' + e(n.autor) : '') + '</span><span style="cursor:pointer" title="Eliminar nota" onclick="ctNotaEliminar(\'' + id + '\',\'' + n.id + '\')">✕</span></div>' + (n.texto ? '<div style="font-size:12px;white-space:pre-wrap;margin-top:3px">' + e(n.texto) + '</div>' : '') + ((n.fotos || []).length ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">' + n.fotos.map(u => '<a href="' + e(u) + '" target="_blank" rel="noopener"><img src="' + e(u) + '" loading="lazy" style="height:84px;border-radius:8px;border:1px solid var(--b1)"></a>').join('') + '</div>' : '') + '</div>').join('') : '<div style="font-size:11px;color:var(--mu)">Aún no hay notas. Cada nota queda con fecha y hora y sale en el informe impreso.</div>') + '</div>';
+}
+function ctNotaPegar(ev) {
+  const it = [...((ev.clipboardData && ev.clipboardData.items) || [])].filter(i => i.kind === 'file' && /^image\//.test(i.type)); if (!it.length) return;
+  CT._pegadas = (CT._pegadas || []).concat(it.map(i => i.getAsFile()).filter(Boolean)); ctNotaConteo(); ev.preventDefault();
+}
+function ctNotaConteo() { const i = document.getElementById('ct-n-fotos'), n = ((i && i.files && i.files.length) || 0) + (CT._pegadas || []).length, s = document.getElementById('ct-n-cuenta'); if (s) s.textContent = n ? n + ' foto(s) lista(s) para subir' : ''; }
+async function ctNotaAgregar(id) {
+  const txt = ((document.getElementById('ct-n-txt') || {}).value || '').trim(), inp = document.getElementById('ct-n-fotos'), files = [...((inp && inp.files) || []), ...(CT._pegadas || [])], btn = document.getElementById('ct-n-btn');
+  if (!txt && !files.length) { toast('Escribe una nota o agrega una foto', 'er'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = files.length ? 'Subiendo fotos…' : 'Guardando…'; }
+  try {
+    const urls = []; for (const f of files) urls.push(await ctSubirFoto(f, id));
+    const res = await sb.post('mis_tareas_notas', { tarea_id: id, texto: txt, fotos: urls, autor: (CU && CU.nombre) || 'TI' });
+    CT.notas = [res[0], ...(CT.notas || [])]; CT._pegadas = [];
+    sb.patch('mis_tareas', 'id=eq.' + id, { actualizado: new Date().toISOString() }).catch(() => { });
+    const b = document.getElementById('ct-bit'); if (b) b.outerHTML = ctBitacoraHtml(id);
+    toast('✅ Nota guardada', 'ok');
+  } catch (x) { if (btn) { btn.disabled = false; btn.textContent = '➕ Agregar nota'; } toast('No se pudo guardar la nota: ' + (x.message || x), 'er'); }
+}
+async function ctNotaEliminar(id, nid) {
+  if (!confirm('¿Eliminar esta nota?')) return;
+  try { await sb.delete('mis_tareas_notas', 'id=eq.' + nid); CT.notas = (CT.notas || []).filter(n => n.id !== nid); const b = document.getElementById('ct-bit'); if (b) b.outerHTML = ctBitacoraHtml(id); toast('Nota eliminada', 'ok'); } catch (x) { toast('Error: ' + (x.message || x), 'er'); }
+}
+function ctAvanceVer(v) { const s = document.getElementById('ct-t-avv'); if (s) s.textContent = v + '%'; }
+function ctEstadoCambio(sel) { if (sel.value === 'Completado') { const a = document.getElementById('ct-t-avance'); if (a) { a.value = 100; ctAvanceVer(100); } } }
 
 // ── TAB MANUALES ───────────────────────────────────────────────────────
 function renderCtManuales(el) {
