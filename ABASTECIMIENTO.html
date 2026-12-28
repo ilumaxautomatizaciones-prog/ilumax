@@ -808,6 +808,7 @@ body:not(.sync-manual) [data-sync-manual]{display:none!important;}
     <div class="page" id="pg-fichas"><div id="fichas-mod"></div></div>
     <div class="page" id="pg-comext"><div id="comext-content"></div></div>
     <div class="page" id="pg-inv"><div id="inv-content"></div></div>
+    <div class="page" id="pg-presup"><div id="presup-mod"></div></div>
   </div>
 </div>
 <div class="ov" id="mo-det"><div class="mo"><div class="mh"><div class="mt" id="mo-det-t">Detalle</div><div class="mx" onclick="closeMo('mo-det')">✕</div></div><div class="mb" id="mo-det-b"></div><div class="mf" id="mo-det-f"></div></div></div>
@@ -21751,7 +21752,7 @@ function conExcel() {
   const wb = XLSX.utils.book_new(), w1 = XLSX.utils.aoa_to_sheet(A), w2 = XLSX.utils.aoa_to_sheet(D); w1['!cols'] = [10, 18, 42, 14, 14, 10, 12, 16, 12, 20, 18].map(w => ({ wch: w })); w2['!cols'] = [10, 42, 12, 14, 14, 14, 50].map(w => ({ wch: w }));
   XLSX.utils.book_append_sheet(wb, w1, 'Resumen'); XLSX.utils.book_append_sheet(wb, w2, 'Movimiento diario'); XLSX.writeFile(wb, 'Control_consumo_' + CON.mes + '.xlsx');
 }
-const pgMap = { consumo: renderConsumoMod, ctj: renderCtjMod, reabast: renderReabastMod, comext: renderComextMod, inv: renderInvAbast, tesoreria: renderTesoreriaMod, compras: renderComprasMod, innov: renderInnovMod, onepage: renderOnePageMod, autom: renderAutomMod, calidad: renderCalidadMod, fichas: renderFichasMod };
+const pgMap = { consumo: renderConsumoMod, ctj: renderCtjMod, reabast: renderReabastMod, comext: renderComextMod, inv: renderInvAbast, presup: renderPpcMod, tesoreria: renderTesoreriaMod, compras: renderComprasMod, innov: renderInnovMod, onepage: renderOnePageMod, autom: renderAutomMod, calidad: renderCalidadMod, fichas: renderFichasMod };
 // ================= ONE PAGE OPERACIONES =================
 const OP = { d: null, mes: null, cargando: false, pre: null };
 const OP_M = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -22055,9 +22056,84 @@ function opExcel() {
   const ws = XLSX.utils.aoa_to_sheet(A), wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'One Page'); ws['!cols'] = [{ wch: 42 }].concat(Array(14).fill({ wch: 11 })); XLSX.writeFile(wb, 'One_Page_Operaciones_2026.xlsx');
 }
 
-const ABAST_TABS = [['reabast', '🔁', 'Abastecimiento'], ['comext', '🌐', 'Comercio Exterior'], ['inv', '📦', 'Inventario'], ['tesoreria', '💸', 'Tesorería'], ['ctj', '💳', 'Compras tarjeta'], ['consumo', '📈', 'Control de consumo'], ['compras', '🛒', 'Módulo de compras'], ['innov', '💡', 'Innovación'], ['onepage', '📊', 'One Page'], ['autom', '🤖', 'Automatización'], ['calidad', '🧪', 'Calidad'], ['fichas', '📄', 'Fichas técnicas']];
+/* ===== Presupuesto de compras 2027 (como la hoja PRESUPUESTO COMPRAS de Luis): cuánto comprar por referencia y por mes ===== */
+const PPC = { anio: 2027, p: { lt: 120, fl: 0.3, fv: 0.5, fr: 30 }, ver: 'u', f: 'todas', rows: null, dem: null, cargando: false, msg: '' };
+const PPC_MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+async function ppcCfgCargar() { try { const r = await sb.get('configuracion', 'clave=eq.ppto_compras_params&select=valor'); if (r && r[0]) { const o = JSON.parse(r[0].valor); ['lt', 'fl', 'fv', 'fr'].forEach(k => { if (o[k] != null && isFinite(Number(o[k]))) PPC.p[k] = Number(o[k]); }); } } catch (e) { /* valores por defecto */ } }
+async function ppcCfgGuardar() { try { await sb.upsert('configuracion', { clave: 'ppto_compras_params', valor: JSON.stringify(PPC.p), tipo: 'json' }, 'clave'); } catch (e) { console.warn('ppto compras params', e); } }
+async function renderPpcMod() {
+  const el = cxD('presup-mod'); if (!el || PPC.cargando) return; PPC.cargando = true;
+  try {
+    el.innerHTML = cargaHtml('Cargando inventario, tránsito y presupuesto de ventas');
+    await ppcCfgCargar();
+    const oc = (async () => { try { if (!REABAST.ordenesCompra) await cargarOC(); } catch (e) { } try { await cblCargar(); } catch (e) { } try { await invCanalesCargar(); } catch (e) { } })();
+    await ivsCfg(); if (IVS.bodegas && IVS.bodegas.length) INV_BODEGAS_CUENTAN = IVS.bodegas.slice();
+    const dem = {}; for (let off = 0; ; off += 1000) { const pg = await sb.get('presupuesto_mensual_referencia', 'select=referencia,mes,unidades&anio=eq.' + PPC.anio + '&order=referencia,mes&limit=1000&offset=' + off) || []; pg.forEach(r => { const k = pvClaveRef(r.referencia); (dem[k] = dem[k] || { ref: String(r.referencia).trim(), m: new Array(12).fill(0) }).m[Number(r.mes) - 1] += Number(r.unidades) || 0; }); if (pg.length < 1000) break; }
+    PPC.dem = dem;
+    await Promise.all([renderInventarioMod(), oc]);
+    ppcCalcular(); ppcPintar();
+  } catch (e) { el.innerHTML = '<div class="alert">No se pudo armar el presupuesto de compras: ' + cxE(e.message || e) + ' <button class="btn" onclick="renderPpcMod()">Reintentar</button></div>'; }
+  finally { PPC.cargando = false; }
+}
+// Mismo cálculo de la hoja: zona amarilla = ADU×lead time; verde = ADU×frecuencia; roja = ADU×lead time×factor lead time×(1+factor variabilidad).
+// Si el flujo neto (stock + tránsito − demanda + compras previas) está en amarilla+roja o por debajo, se compra hasta completar amarilla+verde+roja.
+function ppcCalcular() {
+  const P = PPC.p, C = ivsCalc(), por = {}; C.refs.forEach(p => { por[pvClaveRef(p.ref)] = p; });
+  const M = (REABAST && REABAST.referenciasMaestro) || {}, mk = {}; Object.keys(M).forEach(k => { mk[pvClaveRef(k)] = M[k]; });
+  const rows = [];
+  Object.keys(PPC.dem).forEach(k => {
+    const d = PPC.dem[k]; if (/^LIBRE-/i.test(d.ref)) return;
+    const tot = d.m.reduce((a, b) => a + b, 0); if (tot <= 0) return;
+    const p = por[k] || {}, mm = mk[k] || {}, fob = Number(mm.fob_usd) || 0, stock = Number(p.disp) || 0, tr = (C.pendRef[k] || []).reduce((a, x) => a + (Number(x.pend) || 0), 0);
+    const adu1 = d.m.slice(0, 6).reduce((a, b) => a + b, 0) / 6 / 30, adu2 = d.m.slice(6).reduce((a, b) => a + b, 0) / 6 / 30;
+    let flujo = stock + tr; const compra = [], flu = [];
+    for (let i = 0; i < 12; i++) {
+      const adu = i < 2 ? adu1 : adu2, am = adu * P.lt, ve = adu * P.fr, ro = adu * P.lt * P.fl * (1 + P.fv);
+      flu.push(flujo); const c = flujo <= am + ro ? Math.max(am + ve + ro - flujo, 0) : 0; compra.push(Math.round(c)); flujo = flujo - d.m[i] + c;
+    }
+    const tc = compra.reduce((a, b) => a + b, 0);
+    rows.push({ k, ref: d.ref, est: p.est || (por[k] ? '' : 'SIN INVENTARIO'), desc: p.desc || mm.nombre_comercial || mm.descripcion_en || '', linea: mm.linea || '', cat: mm.categoria || '', marca: mm.marca_producto || '', fob, moq: Number(mm.moq) || 0, stock, tr, dem: d.m, demT: tot, compra, flu, tc, usd: tc * fob, usdM: compra.map(c => c * fob) });
+  });
+  rows.sort((a, b) => b.usd - a.usd || b.tc - a.tc); PPC.rows = rows;
+}
+function ppcCols() {
+  const N = v => cxN(v), U = v => '$ ' + Number(v || 0).toLocaleString('es-CO', { maximumFractionDigits: 0 });
+  const cols = [
+    { k: 'est', t: 'Estado', v: r => r.est }, { k: 'ref', t: 'Referencia', v: r => r.ref, h: r => '<b>' + cxE(r.ref) + '</b>' }, { k: 'desc', t: 'Nombre', v: r => r.desc, wrap: 1 },
+    { k: 'linea', t: 'Línea', v: r => r.linea }, { k: 'cat', t: 'Categoría', v: r => r.cat }, { k: 'marca', t: 'Marca', v: r => r.marca },
+    { k: 'fob', t: 'FOB unit. USD', v: r => r.fob, num: 1, dec: 1, h: r => r.fob ? Number(r.fob).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 3 }) : '<span style="color:#dc2626" title="Sin FOB en Referencias (SKU)">sin FOB</span>' },
+    { k: 'moq', t: 'MOQ', v: r => r.moq, num: 1, h: r => r.moq ? N(r.moq) : '—' },
+    { k: 'stock', t: 'Stock hoy', v: r => Math.round(r.stock), num: 1, sum: 1, h: r => N(r.stock) }, { k: 'tr', t: 'Tránsito', v: r => Math.round(r.tr), num: 1, sum: 1, h: r => N(r.tr) },
+    { k: 'demT', t: 'Demanda ' + PPC.anio, v: r => Math.round(r.demT), num: 1, sum: 1, h: r => N(r.demT) }];
+  PPC_MES.forEach((m, i) => cols.push(PPC.ver === 'u'
+    ? { k: 'c' + i, t: 'Compra ' + m, v: r => r.compra[i], num: 1, sum: 1, h: r => r.compra[i] ? '<b>' + N(r.compra[i]) + '</b>' : '<span style="color:#cbd5e1">0</span>' }
+    : { k: 'c' + i, t: 'FOB USD ' + m, v: r => Math.round(r.usdM[i]), num: 1, sum: 1, h: r => r.usdM[i] ? '<b>' + U(r.usdM[i]) + '</b>' : '<span style="color:#cbd5e1">0</span>' }));
+  cols.push({ k: 'tc', t: 'Total compra (und)', v: r => r.tc, num: 1, sum: 1, h: r => '<b>' + N(r.tc) + '</b>' }, { k: 'usd', t: 'Total FOB USD', v: r => Math.round(r.usd), num: 1, sum: 1, h: r => '<b>' + U(r.usd) + '</b>' });
+  return cols;
+}
+function ppcFiltradas() { const R = PPC.rows || []; return PPC.f === 'compra' ? R.filter(r => r.tc > 0) : PPC.f === 'sinfob' ? R.filter(r => !r.fob && r.tc > 0) : PPC.f === 'sinstock' ? R.filter(r => r.stock + r.tr <= 0) : R; }
+function ppcPintar() {
+  const el = cxD('presup-mod'); if (!el) return; const R = PPC.rows || [], P = PPC.p;
+  if (!cxD('ppc-css')) { const s = document.createElement('style'); s.id = 'ppc-css'; s.textContent = '#presup-mod .kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:12px}#presup-mod .k{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;border-top:3px solid #f5c518;cursor:pointer}#presup-mod .k.on{outline:2px solid #2563eb}#presup-mod .k b{display:block;font-size:20px;font-weight:800}#presup-mod .k span{font-size:11.5px;color:#64748b}#presup-mod .k.r{border-top-color:#dc2626}'
+    + '#presup-mod .pp{display:flex;gap:10px;flex-wrap:wrap;align-items:end;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;margin-bottom:12px}#presup-mod .pp label{font-size:11px;color:#64748b;display:block}#presup-mod .pp input{width:80px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:6px;font:inherit}'
+    + '#xg_ppc{border:1px solid #e2e8f0;border-radius:12px;background:#fff;overflow:auto;max-height:70vh}#xg_ppc table{border-collapse:collapse;font-size:12px}#xg_ppc th{background:#0f172a!important;color:#fff!important;position:sticky;top:0;padding:6px 6px;text-align:left;font-size:11px;white-space:normal;line-height:1.2}#xg_ppc td{padding:5px 6px;border-bottom:1px solid #f1f5f9}'; document.head.appendChild(s); }
+  const tc = R.reduce((a, r) => a + r.tc, 0), usd = R.reduce((a, r) => a + r.usd, 0), nc = R.filter(r => r.tc > 0).length, sf = R.filter(r => !r.fob && r.tc > 0).length, ss = R.filter(r => r.stock + r.tr <= 0).length;
+  const kp = (f, v, l, c) => '<div class="k ' + (c || '') + (PPC.f === f ? ' on' : '') + '" onclick="PPC.f=\'' + f + '\';ppcPintar()"><b>' + v + '</b><span>' + l + '</span></div>';
+  const inp = (k, l) => '<div><label>' + l + '</label><input type="number" step="any" value="' + P[k] + '" onchange="ppcParam(\'' + k + '\',this.value)"></div>';
+  el.innerHTML = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px"><h2 style="margin:0;font-size:18px">🎯 Presupuesto de compras ' + PPC.anio + '</h2><button class="btn btn-g btn-sm" style="margin-left:auto" onclick="renderPpcMod()">↻ Recalcular con datos de hoy</button></div>'
+    + '<div class="pp">' + inp('lt', 'Lead time (días)') + inp('fl', 'Factor lead time') + inp('fv', 'Factor variabilidad') + inp('fr', 'Frecuencia de compra (días)')
+    + '<div><label>Ver por mes</label><select class="inp" style="padding:6px 8px" onchange="PPC.ver=this.value;ppcPintar()"><option value="u"' + (PPC.ver === 'u' ? ' selected' : '') + '>Unidades a comprar</option><option value="usd"' + (PPC.ver === 'usd' ? ' selected' : '') + '>FOB USD</option></select></div></div>'
+    + '<div class="kp">' + kp('compra', cxN(nc), 'Referencias con compra (toca para ver)') + kp('todas', cxN(tc), 'Unidades a comprar en ' + PPC.anio) + kp('todas', '$ ' + Math.round(usd).toLocaleString('es-CO'), 'FOB USD a comprar') + kp('sinfob', cxN(sf), 'Con compra pero sin FOB', sf ? 'r' : '') + kp('sinstock', cxN(ss), 'Sin stock ni tránsito', ss ? 'r' : '') + '</div>'
+    + '<div id="cxg_bar_ppc" style="margin-bottom:8px"></div><div id="xg_ppc"></div>'
+    + '<div style="font-size:11.5px;color:#64748b;margin-top:8px;line-height:1.5">Demanda: presupuesto de ventas ' + PPC.anio + ' por referencia (' + cxN(R.length) + ' referencias; se omiten las «LIBRE-»). Stock y tránsito salen del mismo cálculo de la pestaña Inventario (bodegas que cuentan y órdenes pendientes). FOB y MOQ salen de Referencias (SKU). ADU = demanda mensual ÷ 30: ene-feb con el promedio ene-jun y mar-dic con el promedio jul-dic, como la hoja. Zona amarilla = ADU × lead time; verde = ADU × frecuencia; roja = ADU × lead time × factor lead time × (1 + variabilidad). Compra = completar amarilla + verde + roja cuando el flujo neto cae en amarilla + roja. El flujo arranca con stock + tránsito de hoy. El MOQ se muestra pero no redondea la compra (la hoja tampoco).</div>';
+  cxgInit('ppc', ppcCols(), { rows: ppcFiltradas(), limit: 500, nombre: 'Presupuesto_compras_' + PPC.anio });
+  cxD('cxg_bar_ppc').innerHTML = cxgBar('ppc'); cxgPaint('ppc');
+}
+function ppcParam(k, v) { const n = Number(v); if (!isFinite(n) || n < 0) { ppcPintar(); return; } PPC.p[k] = n; ppcCfgGuardar(); ppcCalcular(); ppcPintar(); }
+
+const ABAST_TABS = [['reabast', '🔁', 'Abastecimiento'], ['comext', '🌐', 'Comercio Exterior'], ['inv', '📦', 'Inventario'], ['presup', '🎯', 'Presupuesto'], ['tesoreria', '💸', 'Tesorería'], ['ctj', '💳', 'Compras tarjeta'], ['consumo', '📈', 'Control de consumo'], ['compras', '🛒', 'Módulo de compras'], ['innov', '💡', 'Innovación'], ['onepage', '📊', 'One Page'], ['autom', '🤖', 'Automatización'], ['calidad', '🧪', 'Calidad'], ['fichas', '📄', 'Fichas técnicas']];
 /* Usuarios del área Logística (CEDI, supervisores): solo ven Control de consumo e Inventario */
-function abastTabsPermitidas() { const a = String((CU && CU.area) || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); return CU && CU.rol !== 'admin' && a === 'logistica' ? ['consumo', 'inv'] : null; }
+function abastTabsPermitidas() { const a = String((CU && CU.area) || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); return CU && CU.rol !== 'admin' && a === 'logistica' ? ['consumo', 'inv', 'presup'] : null; }
 function buildNav() {
   const n = document.getElementById('nav'); if (!n) return;
   const perm = abastTabsPermitidas();
