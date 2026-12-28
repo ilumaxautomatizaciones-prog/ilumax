@@ -17598,6 +17598,7 @@ function ocpHtmlEnvio(){
     <div id="ocp-adj-zona">${ocpHtmlAdjuntosCorreo()}</div>
     ${OCP.editable?`<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">
       <button class="btn btn-p btn-sm" style="padding:9px 16px;" id="ocp-btn-enviar" onclick="ocpEnviarOCI()">📨 ${ocpCorreoListo()?(e.enviado_por_erp?'Reenviar':'Enviar')+' correo con los adjuntos':'Abrir correo (y bajar la OC en PDF)'}</button>
+      <button class="btn btn-bl btn-sm" style="padding:9px 16px;" id="ocp-btn-eml" onclick="ocpDescargarEml()" title="Descarga un borrador .eml: al abrirlo sale en Outlook con el correo del proveedor, el CC, el texto, la OC en PDF, las fichas y tu firma">✉️ Descargar borrador .eml (con adjuntos)</button>
       <button class="btn btn-sm" style="padding:9px 16px;background:#0f766e;color:#fff;" onclick="ocpParaLuis()" title="Prepara el correo para Luis: trae el correo del proveedor y el mensaje listos para copiar y reenviar">👤 Enviar a Luis (él lo reenvía al proveedor)</button>
       <button class="btn btn-g btn-sm" onclick="OCP.d.envio.cuerpo='';document.getElementById('ocp-cuerpo').value=ocpMensajeOCI();ocpCambio()"><i class="ic-sync"></i> Regenerar mensaje</button>
     </div>`:''}
@@ -17791,6 +17792,58 @@ async function ocpGuardarMs(){
   }catch(e){ if(typeof toast==='function') toast('No se pudo guardar: '+e.message,'er'); }
 }
 function ocpListaCorreos(txt){ return String(txt||'').split(/[\s,;]+/).filter(x=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)); }
+// Borrador .eml de la OCI: Para/CC, asunto, texto con la firma oficial (imagen) y adjuntos (OC en PDF/Excel, fichas y archivos extra). Se abre en Outlook listo para enviar.
+async function ocpDescargarEml(){
+  const g = id=>{ const e = document.getElementById(id); return e ? e.value : ''; };
+  const para = ocpListaCorreos(g('ocp-para')), cc = ocpListaCorreos(ocpCCActual('envio').join(','));
+  const asunto = g('ocp-asunto'), cuerpo = ocpLimpiarCuerpo(g('ocp-cuerpo')), env = OCP.d.envio;
+  if(!para.length){ if(typeof toast==='function') toast('Escribe primero el correo del proveedor','wa'); return; }
+  const btn = document.getElementById('ocp-btn-eml'), t0 = btn ? btn.textContent : ''; if(btn){ btn.disabled = true; }
+  const paso = t=>{ if(btn) btn.textContent = t; };
+  const MIME = {pdf:'application/pdf', xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls:'application/vnd.ms-excel', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', doc:'application/msword', png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation'};
+  const adj = [], sinBajar = [];
+  try{
+    if(env.incluir_pdf!==false){
+      paso('⏳ OC en PDF…'); const nombre = env.pdf_nombre || ('OC_'+OCP.oc.numero_oc+'_ILUMAX_TRADING.pdf');
+      let blob = null; if(env.pdf_url){ try{ const r = await fetch(env.pdf_url); if(r.ok) blob = await r.blob(); }catch(e){} }
+      if(!blob) blob = await ocpPdfBlob(OCP.ocId);
+      adj.push({nombre, tipo:'application/pdf', b64:arteB64(await blob.arrayBuffer())});
+    }
+    if(env.incluir_excel){
+      paso('⏳ OC en Excel…'); const x = await reabastExcelOCBlob(OCP.ocId, 'china');
+      if(x) adj.push({nombre:x.nombre, tipo:MIME.xlsx, b64:arteB64(await x.blob.arrayBuffer())}); else sinBajar.push('OC en Excel');
+    }
+    for(const a of (env.adjuntos_extra||[])){
+      paso('⏳ '+String(a.nombre).slice(0,24)+'…');
+      try{ const r = await fetch(a.url); if(!r.ok) throw new Error('HTTP '+r.status); const bl = await r.blob();
+        const ext = (String(a.nombre).match(/\.(\w{2,5})$/)||[,''])[1].toLowerCase(); adj.push({nombre:a.nombre, tipo:MIME[ext]||bl.type||'application/octet-stream', b64:arteB64(await bl.arrayBuffer())}); }
+      catch(e){ sinBajar.push(a.nombre+' ('+a.url+')'); }
+    }
+    if(!adj.length) throw new Error('No hay ningún adjunto: genera la OC en PDF o adjunta archivos');
+    paso('⏳ Armando borrador…');
+    let firma = ''; try{ const rs = await fetch('firma_duvier.jpg?v=1'); if(rs.ok) firma = arteB64(await rs.arrayBuffer()); }catch(e){}
+    const b64 = x=>btoa(unescape(encodeURIComponent(x))), enc = t=>'=?UTF-8?B?'+b64(t)+'?=';
+    const esc = x=>x.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    let txt = cuerpo; const i = txt.search(/\n\s*Best regards,/i); if(i>=0) txt = txt.slice(0,i)+'\n\nBest regards,';
+    if(sinBajar.length) txt += '\n\nLinks (not attached):\n'+sinBajar.map(x=>'- '+x).join('\n');
+    const html = '<html><body style="font-family:Calibri,Arial,sans-serif;font-size:11pt">'+esc(txt).replace(/\n/g,'<br>')+(firma?'<br><br><img src="cid:firma-duvier@ilumax" width="700" style="width:700px;max-width:100%;height:auto" alt="Duvier Trujillo Caicedo - Líder de Automatización y datos - ILUMAX">':'<br><br>Duvier Trujillo Caicedo<br>Líder de Automatización y datos - ILUMAX')+'</body></html>';
+    const k = Date.now().toString(36), M = '----=_ilumaxM_'+k, R = '----=_ilumaxR_'+k;
+    const partes = ['X-Unsent: 1','To: '+para.join(', '), cc.length?'Cc: '+cc.join(', '):null, 'Subject: '+enc(asunto), 'MIME-Version: 1.0', 'Content-Type: multipart/mixed; boundary="'+M+'"','',
+      '--'+M,'Content-Type: multipart/related; boundary="'+R+'"; type="text/html"','',
+      '--'+R,'Content-Type: text/html; charset=utf-8','Content-Transfer-Encoding: base64','',arteB64Lineas(b64(html)),''];
+    if(firma) partes.push('--'+R,'Content-Type: image/jpeg; name="firma.jpg"','Content-Transfer-Encoding: base64','Content-ID: <firma-duvier@ilumax>','Content-Disposition: inline; filename="firma.jpg"','',arteB64Lineas(firma),'');
+    partes.push('--'+R+'--','');
+    adj.forEach(a=>partes.push('--'+M,'Content-Type: '+a.tipo+'; name="'+enc(a.nombre)+'"','Content-Transfer-Encoding: base64','Content-Disposition: attachment; filename="'+enc(a.nombre)+'"','',arteB64Lineas(a.b64),''));
+    partes.push('--'+M+'--','');
+    const eml = partes.filter(x=>x!==null).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([eml],{type:'message/rfc822'})); a.download = 'Borrador '+asunto.replace(/[^\w\- ]/g,'').trim()+'.eml';
+    document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },3000);
+    ocpLog('correo','Borrador .eml descargado para '+para.join(', ')+(cc.length?' · CC '+cc.join(', '):'')+' · adjuntos: '+adj.map(x=>x.nombre).join(', '));
+    comprasCopiarCC(cc);
+    if(typeof toast==='function') toast('📨 Borrador descargado: ábrelo y envíalo desde Outlook ('+adj.length+' adjunto(s)). Luego marca «Lo envié por fuera del ERP».'+(sinBajar.length?' · No pude adjuntar: '+sinBajar.length+' (van como link en el texto)':'')+(firma?'':' · sin imagen de firma'),sinBajar.length||!firma?'wa':'ok');
+  }catch(err){ if(typeof toast==='function') toast('No se pudo armar el borrador: '+err.message,'er'); }
+  if(btn){ btn.disabled = false; btn.textContent = t0; }
+}
 async function ocpEnviarOCI(){
   const para = ocpListaCorreos(document.getElementById('ocp-para').value);
   const cc = ocpListaCorreos(ocpCCActual('envio').join(','));
