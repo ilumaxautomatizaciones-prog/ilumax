@@ -1879,7 +1879,24 @@ async function infMultiples(R, meses, extra) {
 }
 
 // ───────── Ventas perdidas (pedidos de Siesa que no se facturaron completos) ─────────
-const API_PER = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/reporte-ventas-perdidas';
+const API_PER = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/reporte-ventas-perdidas', API_INVDIA = 'https://vgjsfbudhrytvcgptdij.supabase.co/functions/v1/reporte-ventas-invdia';
+// Existencia del día (foto diaria de inventario, bodega BA): se pide aparte para las referencias y fechas (pedido y cierre) de las líneas
+async function perCargarInv(d) {
+  try {
+    const F = (d && d.filas) || [], fe = new Set(), sk = new Set(); F.forEach(f => { if (f[0]) fe.add(f[0]); if (f[13]) fe.add(f[13]); sk.add(f[5]); });
+    if (!fe.size) return;
+    const r = await fetch(API_INVDIA + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ fechas: [...fe], skus: [...sk] }) });
+    const j = await r.json(); if (!r.ok || j.error) return;
+    PER.inv = j; if (TAB === 'per') pintarPer();
+  } catch (e) { /* sin foto: se muestra «sin foto» */ }
+}
+function perExisH(f) { const x = perExis(f); return x ? '<b>' + Math.round(x.e).toLocaleString('es-CO') + '</b>' + (x.c ? '<div style="font-size:10px;color:#64748b">' + Math.round(x.c).toLocaleString('es-CO') + ' comprometidas</div>' : '') + '<div style="font-size:10px;color:#64748b">' + dmy(x.fecha) + '</div>' : '<span style="color:#94a3b8;font-size:11px">sin foto</span>'; }
+// Existencia ese día: primero el día del cierre/anulación; si no hay foto, el día del pedido. null = no hay foto de ninguna de las dos fechas
+function perExis(f) {
+  const I = PER.inv && PER.inv.inv; if (!I) return null; const m = I[f[5]] || {}, fo = (PER.inv.fotos || []);
+  for (const fc of [f[13], f[0]]) { if (fc && fo.indexOf(fc) >= 0) { const v = m[fc]; return { e: v ? v[0] : 0, c: v ? v[1] : 0, fecha: fc }; } }
+  return null;
+}
 const PER = { open: {}, mes: '', d: null, zona: '', ase: 'TODOS', tipo: 'FA', q: '', sub: 'sku', ord: 'v', dir: -1 };
 const PT = { F: 'Cerrado con faltante', A: 'Anulado', P: 'Pendiente' };
 async function cargarPer(mes, force) {
@@ -1890,7 +1907,7 @@ async function cargarPer(mes, force) {
   try {
     const r = await fetch(API_PER + '?k=' + encodeURIComponent(token()) + (mes ? '&mes=' + mes : '') + (force ? '&f=1' : ''), { cache: 'no-store' });
     const d = await r.json(); if (!r.ok || d.error) throw new Error(d.error || 'Error');
-    RVC.put(uC, d);
+    RVC.put(uC, d); perCargarInv(d);
     if (pintoC && JSON.stringify(cC) === JSON.stringify(d)) return;
     PER.d = d; PER.mes = d.mes; if (TAB === 'per') pintarPer();
   } catch (e) { el.innerHTML = '<div class="err"><b>No se pudo cargar.</b><br>' + esc(e.message) + ' <button class="btn" onclick="cargarPer(PER.mes)">Reintentar</button></div>'; }
@@ -1909,9 +1926,12 @@ function perCausa(f, st) {
   if (f[12] === 'A') return { c: 'ANU', t: 'Anulado' + (f[14] ? ' por ' + f[14] : '') + (f[13] ? ' el ' + dmy(f[13]) : '') + (ret.length ? ' · con retención por ' + ret.join('/') : '') };
   if (f[12] === 'P') return { c: 'PEN', t: 'Pendiente' + (ret.length ? ' · retenido por ' + ret.join('/') : '') + (f[17] ? ' · entrega ' + dmy(f[17]) : '') };
   if (ret.length) return { c: 'RET', t: 'Retenido por ' + ret.join('/') + ' · cerrado' + (f[13] ? ' el ' + dmy(f[13]) : '') + ' sin facturar el faltante' + (f[16] ? ' (cód. ' + f[16] + ')' : '') };
-  return { c: 'CER', t: 'Cerrado' + (f[13] ? ' el ' + dmy(f[13]) : '') + ' con faltante, sin anulación ni retención (Siesa no guarda el motivo)' + (f[16] ? ' (cód. ' + f[16] + ')' : '') };
+  const x = perExis(f), cd = f[16] ? ' (cód. ' + f[16] + ')' : '';
+  if (x) return x.e < f[9] ? { c: 'INV', t: 'Sin inventario el ' + dmy(x.fecha) + ': había ' + Math.round(x.e) + ' en bodega y faltaban ' + Math.round(f[9]) + cd }
+    : { c: 'HAB', t: 'Había ' + Math.round(x.e) + ' en bodega el ' + dmy(x.fecha) + ' (faltaban ' + Math.round(f[9]) + '): no fue por inventario. Cerrado' + (f[13] ? ' el ' + dmy(f[13]) : '') + ' sin anulación ni retención' + cd };
+  return { c: 'CER', t: 'Cerrado' + (f[13] ? ' el ' + dmy(f[13]) : '') + ' con faltante, sin anulación ni retención (Siesa no guarda el motivo; aún no hay foto de inventario de esa fecha)' + cd };
 }
-const CAUSA_L = { ANU: 'anulada', RET: 'retenida', INV: 'sin inventario', CER: 'cerrada con faltante', PEN: 'pendiente' };
+const CAUSA_L = { ANU: 'anulada', RET: 'retenida', INV: 'sin inventario ese día', HAB: 'había inventario', CER: 'cerrada con faltante', PEN: 'pendiente' };
 function perResumen(rows, st) { const c = {}; rows.forEach(f => { const k = perCausa(f, st).c; c[k] = (c[k] || 0) + 1; }); return Object.keys(c).map(k => c[k] + ' ' + CAUSA_L[k]).join(' · '); }
 function perRango(rows) { const ds = rows.map(f => f[0]).filter(Boolean).sort(); return ds.length ? (ds[0] === ds[ds.length - 1] ? dmy(ds[0]) : dmy(ds[0]) + ' → ' + dmy(ds[ds.length - 1])) : ''; }
 // Despliegue de cada fila (▸/▾): muestra las líneas (fecha, pedido, cliente, referencia…) que forman ese total
@@ -1954,8 +1974,8 @@ function pintarPer() {
       + rows.slice(0, 400).map(x => { const ab = !!PER.open[PER.sub + '|' + x.k], kf = f => PER.sub === 'zon' ? zonaN(f[3]) : PER.sub === 'ase' ? f[3] : f[2]; return '<tr style="cursor:pointer' + (ab ? ';background:#fffbeb' : '') + '" data-k="' + esc(x.k) + '" onclick="perTog(this)" title="Toca para ver el detalle: pedidos, clientes, referencias y fechas"><td style="font-weight:600;white-space:normal;min-width:180px">' + (ab ? '▾ ' : '▸ ') + esc(x.k) + '</td><td>' + x.docs.size + '</td><td>' + x.n + '</td><td>' + Math.round(x.u).toLocaleString('es-CO') + '</td><td style="font-weight:700">' + $(x.v) + '</td></tr>' + (ab ? perDetHtml(vis.filter(f => kf(f) === x.k), st, 5) : ''); }).join('') + '</tbody></table></div>';
   } else {
     const rows = vis.slice().sort((a, b) => b[11] - a[11]);
-    h += '<div class="tw"><table><thead><tr><th>Fecha</th><th>Pedido</th><th>Cliente</th><th>Asesor</th><th>Referencia</th><th style="text-align:left">Descripción</th><th>Pedida</th><th>Facturada</th><th>Faltante</th><th>Valor</th><th>Estado</th><th style="text-align:left">Por qué no se facturó</th></tr></thead><tbody>'
-      + rows.slice(0, 500).map(f => '<tr><td>' + dmy(f[0]) + '</td><td>' + esc(f[1]) + '</td><td style="text-align:left">' + esc(f[2]) + '</td><td style="text-align:left">' + esc(f[3]) + '</td><td>' + esc(f[5]) + '</td><td style="text-align:left;white-space:normal;min-width:180px">' + esc(f[6]) + '</td><td>' + Math.round(f[7]) + '</td><td>' + Math.round(f[8]) + '</td><td style="font-weight:700">' + Math.round(f[9]) + '</td><td style="font-weight:700">' + $(f[11]) + '</td><td><span class="pill2 ' + f[12].toLowerCase() + '">' + PT[f[12]] + '</span></td><td style="text-align:left;white-space:normal;min-width:260px">' + esc(perCausa(f, st).t) + '</td></tr>').join('') + '</tbody></table></div>' + (rows.length > 500 ? '<div class="hint">Se muestran las 500 de mayor valor; el Excel trae todas.</div>' : '');
+    h += '<div class="tw"><table><thead><tr><th>Fecha</th><th>Pedido</th><th>Cliente</th><th>Asesor</th><th>Referencia</th><th style="text-align:left">Descripción</th><th>Pedida</th><th>Facturada</th><th>Faltante</th><th>Valor</th><th>Estado</th><th>Existencia ese día (BA)</th><th style="text-align:left">Por qué no se facturó</th></tr></thead><tbody>'
+      + rows.slice(0, 500).map(f => '<tr><td>' + dmy(f[0]) + '</td><td>' + esc(f[1]) + '</td><td style="text-align:left">' + esc(f[2]) + '</td><td style="text-align:left">' + esc(f[3]) + '</td><td>' + esc(f[5]) + '</td><td style="text-align:left;white-space:normal;min-width:180px">' + esc(f[6]) + '</td><td>' + Math.round(f[7]) + '</td><td>' + Math.round(f[8]) + '</td><td style="font-weight:700">' + Math.round(f[9]) + '</td><td style="font-weight:700">' + $(f[11]) + '</td><td><span class="pill2 ' + f[12].toLowerCase() + '">' + PT[f[12]] + '</span></td><td>' + perExisH(f) + '</td><td style="text-align:left;white-space:normal;min-width:260px">' + esc(perCausa(f, st).t) + '</td></tr>').join('') + '</tbody></table></div>' + (rows.length > 500 ? '<div class="hint">Se muestran las 500 de mayor valor; el Excel trae todas.</div>' : '');
   }
   h += '<div style="padding:8px 14px;font-size:11px;color:#64748b;line-height:1.5">Faltante = lo pedido menos lo facturado en pedidos de Siesa ya cerrados, más los pedidos anulados. Valor al precio del pedido, sin IVA. Siesa no guarda un motivo escrito: se deduce de la anulación (usuario y fecha), de las retenciones del pedido (margen, cupo, mora…) y, si no hay ninguna, queda como «cerrada con faltante» (Siesa no guarda el motivo). Datos de Siesa con hasta 30 min de retraso (' + fh(d.generado) + ').</div></div>';
   el.innerHTML = h;
