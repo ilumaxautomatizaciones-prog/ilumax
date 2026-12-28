@@ -17808,6 +17808,22 @@ async function ocpGuardarMs(){
 }
 function ocpListaCorreos(txt){ return String(txt||'').split(/[\s,;]+/).filter(x=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)); }
 // Borrador .eml de la OCI: Para/CC, asunto, texto con la firma oficial (imagen) y adjuntos (OC en PDF/Excel, fichas y archivos extra). Se abre en Outlook listo para enviar.
+// Fichas técnicas de compra (PTS) de Calidad, en Excel con su formato, una por referencia de la OCI. Devuelve {fichas:[{nombre,blob}], faltan:[refs sin ficha en la matriz]}
+async function ocpFichasCalidad(onPaso){
+  const fichas = [], faltan = [], vistos = new Set(), refs = [];
+  (OCP.items||[]).forEach(it=>{ const r = ocpNormRef(it.referencia); if(r && !vistos.has(r)){ vistos.add(r); refs.push(r); } });
+  if(onPaso) onPaso('⏳ Fichas: cargando matriz…');
+  await ocpConTiempo(ftmCargar(), 40000, 'No pude cargar la matriz de fichas técnicas');
+  let i = 0;
+  for(const r of refs){
+    i++; if(onPaso) onPaso('⏳ Ficha '+i+'/'+refs.length+' ('+r+')…');
+    const k = ftmK(r), sk = FTM.sku.get(k);
+    if(!sk || !sk.rows.length){ faltan.push(r); continue; }
+    try{ const x = await ocpConTiempo(ftmFTC(k,{blob:true, ord:(OCP.oc&&OCP.oc.numero_oc)||''}), 30000, 'tardó demasiado'); if(x) fichas.push({nombre:x.name, blob:x.blob}); else faltan.push(r); }
+    catch(e){ console.warn('Ficha '+r, e); faltan.push(r+' ('+(e.message||'error')+')'); }
+  }
+  return {fichas, faltan};
+}
 // fetch con límite de tiempo: si el archivo no responde, falla en vez de dejar el botón «pensando» para siempre
 function ocpFetchT(url, ms){ const c = new AbortController(), t = setTimeout(()=>c.abort(), ms||25000); return fetch(url,{signal:c.signal}).finally(()=>clearTimeout(t)); }
 function ocpConTiempo(p, ms, msg){ let t; return Promise.race([p, new Promise((_,rej)=>{ t = setTimeout(()=>rej(new Error(msg)), ms); })]).finally(()=>clearTimeout(t)); }
@@ -17832,6 +17848,11 @@ async function ocpDescargarEml(){
       if(x) adj.push({nombre:x.nombre, tipo:MIME.xlsx, b64:arteB64(await x.blob.arrayBuffer())}); else sinBajar.push('OC en Excel');
     }
     const total = (env.adjuntos_extra||[]).length; let nAdj = 0;
+    let sinFichaCal = [];
+    if(env.incluir_fichas_cal!==false){
+      try{ const fc = await ocpFichasCalidad(paso); for(const f of fc.fichas) adj.push({nombre:f.nombre, tipo:MIME.xlsx, b64:arteB64(await f.blob.arrayBuffer())}); sinFichaCal = fc.faltan; }
+      catch(e){ console.warn('Fichas Calidad', e); sinFichaCal = ['todas: '+(e.message||'error')]; }
+    }
     for(const a of (env.adjuntos_extra||[])){
       paso('⏳ '+(++nAdj)+'/'+total+' '+String(a.nombre).slice(0,22)+'…');
       try{ const r = await ocpFetchT(a.url, 25000); if(!r.ok) throw new Error('HTTP '+r.status); const bl = await r.blob();
@@ -17859,7 +17880,7 @@ async function ocpDescargarEml(){
     document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },3000);
     ocpLog('correo','Borrador .eml descargado para '+para.join(', ')+(cc.length?' · CC '+cc.join(', '):'')+' · adjuntos: '+adj.map(x=>x.nombre).join(', '));
     comprasCopiarCC(cc);
-    if(typeof toast==='function') toast('📨 Borrador descargado: ábrelo y envíalo desde Outlook ('+adj.length+' adjunto(s)). Luego marca «Lo envié por fuera del ERP».'+(sinBajar.length?' · No pude adjuntar: '+sinBajar.length+' (van como link en el texto)':'')+(firma?'':' · sin imagen de firma')+(pdfFallo?' · ⚠ SIN el PDF de la OC ('+pdfFallo+'): adjúntalo a mano (botón «Abrir correo (y bajar la OC en PDF)» o «Generar PDF de la OCI») antes de enviar':''),sinBajar.length||!firma||pdfFallo?'wa':'ok');
+    if(typeof toast==='function') toast('📨 Borrador descargado: ábrelo y envíalo desde Outlook ('+adj.length+' adjunto(s)). Luego marca «Lo envié por fuera del ERP».'+(sinBajar.length?' · No pude adjuntar: '+sinBajar.length+' (van como link en el texto)':'')+(firma?'':' · sin imagen de firma')+(sinFichaCal.length?' · ⚠ Sin ficha técnica de Calidad: '+sinFichaCal.slice(0,6).join(', ')+(sinFichaCal.length>6?' y '+(sinFichaCal.length-6)+' más':''):'')+(pdfFallo?' · ⚠ SIN el PDF de la OC ('+pdfFallo+'): adjúntalo a mano (botón «Abrir correo (y bajar la OC en PDF)» o «Generar PDF de la OCI») antes de enviar':''),sinBajar.length||!firma||pdfFallo||sinFichaCal.length?'wa':'ok');
   }catch(err){ if(typeof toast==='function') toast('No se pudo armar el borrador: '+err.message,'er'); }
   if(btn){ btn.disabled = false; btn.textContent = t0; }
 }
@@ -17874,6 +17895,7 @@ async function ocpEnviarOCI(){
     try{
       if(env.incluir_pdf!==false){ btn.textContent = '⏳ Generando PDF…'; await ocpGenerarPdf(); if(env.pdf_nombre) bajados.push(env.pdf_nombre); }
       if(env.incluir_excel){ btn.textContent = '⏳ Generando Excel…'; const x = await reabastExcelOCBlob(OCP.ocId, 'china'); if(x){ ocpDescargar(x.blob, x.nombre); bajados.push(x.nombre); } }
+      if(env.incluir_fichas_cal!==false){ try{ const fc = await ocpFichasCalidad(t=>{ btn.textContent = t; }); fc.fichas.forEach(f=>{ ocpDescargar(f.blob, f.nombre); bajados.push(f.nombre); }); if(fc.faltan.length && typeof toast==='function') toast('Sin ficha técnica en Calidad: '+fc.faltan.join(', '),'wa'); }catch(e){ console.warn(e); } }
       for(const a of (env.adjuntos_extra||[])){ try{ const r = await fetch(a.url); if(r.ok){ ocpDescargar(await r.blob(), a.nombre); bajados.push(a.nombre); } }catch(e){} }
       const asunto = document.getElementById('ocp-asunto').value, cuerpo = ocpLimpiarCuerpo(document.getElementById('ocp-cuerpo').value);
       const url = 'https://outlook.office.com/mail/deeplink/compose?to='+encodeURIComponent(para.join(','))+(cc.length?'&cc='+encodeURIComponent(cc.join(',')):'')+'&subject='+encodeURIComponent(asunto)+'&body='+encodeURIComponent(cuerpo);
@@ -17894,6 +17916,11 @@ async function ocpEnviarOCI(){
       const x = await reabastExcelOCBlob(OCP.ocId, 'china'); if(!x) throw new Error('No se pudo generar el Excel de la OC');
       const url = await ocSubirAdjunto(new File([x.blob], x.nombre, {type:x.blob.type}));
       Object.assign(env, {excel_url:url, excel_nombre:x.nombre}); adjuntos.push({url, nombre:x.nombre});
+    }
+    if(env.incluir_fichas_cal!==false){
+      btn.textContent = '⏳ Fichas técnicas…'; const fc = await ocpFichasCalidad(t=>{ btn.textContent = t; });
+      for(const f of fc.fichas){ const url = await ocSubirAdjunto(new File([f.blob], f.nombre, {type:f.blob.type})); adjuntos.push({url, nombre:f.nombre}); }
+      if(fc.faltan.length && !confirm('Estas referencias no tienen ficha técnica en Calidad y el correo saldría sin ella:\n'+fc.faltan.join(', ')+'\n\n¿Enviar de todos modos?')) throw new Error('Envío cancelado: faltan fichas técnicas');
     }
     (env.adjuntos_extra||[]).forEach(a=> adjuntos.push({url:a.url, nombre:a.nombre}));
     if(!adjuntos.length) throw new Error('No hay ningún adjunto seleccionado');
@@ -17976,6 +18003,8 @@ function ocpHtmlAdjuntosCorreo(){
       📄 OC en PDF ${e.pdf_url?`· <a href="${ocpEsc(e.pdf_url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">${ocpEsc(e.pdf_nombre)}</a>`:'<span class="arte-mu">(se genera al enviar)</span>'}</label>
     <label class="arte-chk ${e.incluir_excel?'ok':''}" style="margin-bottom:4px;"><input type="checkbox" ${ed} ${e.incluir_excel?'checked':''} onchange="ocpSet('envio.incluir_excel',this.checked);this.closest('.arte-chk').classList.toggle('ok',this.checked)">
       📊 OC en Excel <span class="arte-mu">(se genera al enviar)</span></label>
+    <label class="arte-chk ${e.incluir_fichas_cal!==false?'ok':''}" style="margin-bottom:4px;"><input type="checkbox" ${ed} ${e.incluir_fichas_cal!==false?'checked':''} onchange="ocpSet('envio.incluir_fichas_cal',this.checked);this.closest('.arte-chk').classList.toggle('ok',this.checked)">
+      📄 Fichas técnicas de Calidad (Excel, una por referencia) <span class="arte-mu">(se generan al enviar)</span></label>
     ${extra.map((a,k)=>`<div class="arte-adj"><span class="arte-adj-t">📎</span><a href="${ocpEsc(a.url)}" target="_blank" rel="noopener">${ocpEsc(a.nombre)}</a>${OCP.editable?`<span class="arte-x" title="Quitar" onclick="ocpQuitarAdjuntoCorreo(${k})">✕</span>`:''}</div>`).join('')}
     ${OCP.editable?`<label class="btn btn-g btn-sm" style="cursor:pointer;margin-top:4px;">📎 Adjuntar archivo (OC firmada, fichas, artes…)<input type="file" multiple style="display:none;" onchange="ocpAdjuntarCorreo(this)"></label> <button type="button" class="btn btn-g btn-sm" style="margin-top:4px;" title="Agrega al correo la ficha técnica de compra de cada referencia de esta OC" onclick="ocpAnexarFichasCompra()">📄 Anexar fichas técnicas de compra</button>`:''}
   </div>`;
@@ -24989,10 +25018,10 @@ const FTM_TR = (() => {
 
 // ── Ficha técnica de compra (PTS) en Excel con el formato de la plantilla: hoja GOVERNING TERMS + hoja PROCUREMENT SPECS, todo en inglés para el fabricante ──
 const FTM_SECES = { gen: 'Características', ele: 'Datos Eléctricos', opt: 'Datos Ópticos', fis: 'Datos Físicos', log: 'Datos Logísticos', sen: 'Datos de Sensor', bat: 'Datos Batería', sol: 'Datos Panel Solar' };
-async function ftmFTC(k) {
-  const s = FTM.sku.get(k), e = s && ftmEval(k); if (!s) return;
-  try { await comprasCargarExcelJS(); } catch (er) { toast('No se pudo cargar ExcelJS (revisa tu conexión)', 'er'); return; }
-  const ord = ((document.getElementById('ftm-ord') || {}).value || e.orden || '').trim(), cod = String(s.cod), campos = FTM_CAMPOS;
+async function ftmFTC(k, opt) {
+  const s = FTM.sku.get(k), e = s && ftmEval(k); if (!s) return null;
+  try { await comprasCargarExcelJS(); } catch (er) { if (opt) throw new Error('No se pudo cargar ExcelJS (revisa tu conexión)'); toast('No se pudo cargar ExcelJS (revisa tu conexión)', 'er'); return null; }
+  const ord = String(opt && opt.ord != null ? opt.ord : ((document.getElementById('ftm-ord') || {}).value || e.orden || '')).trim(), cod = String(s.cod), campos = FTM_CAMPOS;
   let en = ''; try { const r = Object.values(REABAST.referenciasMaestro || {}).find(x => ftmK(x.referencia) === k); en = (r && r.descripcion_en) || ''; } catch (er) { }
   const F = 'Bookman Old Style', thin = { style: 'thin' }, BT = { top: thin, left: thin, bottom: thin, right: thin }, med = { style: 'medium' };
   const fill = c => ({ type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + c } });
@@ -25048,7 +25077,9 @@ async function ftmFTC(k) {
     const rl = r + n - 1; w.mergeCells(rl, 1, rl, 2); const a = w.getCell(rl, 1); a.value = t; a.font = ft({ bold: true }); a.alignment = { horizontal: 'right', vertical: 'middle' }; w.getRow(rl).height = 18;
     w.mergeCells(r, 3, rl, 3); for (let y = r; y <= rl; y++) w.getCell(y, 3).border = BT; w.getCell(r, 3).border = BT; r = rl + 2;
   });
-  const buf = await wb.xlsx.writeBuffer(), name = 'PTS-' + cod + (ord ? '-' + ord : '') + '.xlsx', u = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(u); a.remove(); }, 1500);
+  const buf = await wb.xlsx.writeBuffer(), name = 'PTS-' + cod + (ord ? '-' + ord : '') + '.xlsx';
+  if (opt && opt.blob) return { blob: new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name, extra };
+  const u = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(u); a.remove(); }, 1500);
   toast('Ficha de compra generada en inglés: ' + name + (extra.length ? ' · revisa la traducción de: ' + extra.slice(0, 4).join(', ') : ''), extra.length ? 'wa' : 'ok');
 }
 // chip en el formulario de OC: al elegir un ítem trae el estado de su ficha técnica
