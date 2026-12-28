@@ -6888,10 +6888,10 @@ async function ocSuspender(id){
   catch(e){ toast('No se pudo suspender: '+e.message,'er'); }
 }
 // Cancelar una OC: sale de seguimientos, tableros, Comercio Exterior y de toda lista de pendientes. Las líneas de BL aún no ingresadas pasan a «Cancelado» (se pueden restaurar al reactivar).
-async function ocCancelar(id){
+async function ocCancelar(id, auto){
   const o = (REABAST.ordenesCompra||[]).find(x=>x.id===id); if(!o) return;
   if(!(reabastPuedeAprobar() || reabastEsAdmin() || (typeof cblPuede==='function' && cblPuede()))){ toast('Solo quien aprueba, Compras, Comercio Exterior o un administrador puede cancelar órdenes','wa'); return; }
-  const m = prompt('Cancelar la OC '+o.numero_oc+'.\nDejará de aparecer en seguimientos, tableros, Comercio Exterior y listas de pendientes (no se borra; se puede reactivar).\n\nMotivo de la cancelación:', '');
+  const m = auto || prompt('Cancelar la OC '+o.numero_oc+'.\nDejará de aparecer en seguimientos, tableros, Comercio Exterior y listas de pendientes (no se borra; se puede reactivar).\n\nMotivo de la cancelación:', '');
   if(m===null) return; if(!m.trim()){ alert('Escribe el motivo de la cancelación.'); return; }
   const d = {estado_general:'cancelada', suspendida_motivo:m.trim(), suspendida_en:new Date().toISOString(), suspendida_por:(typeof CU!=='undefined' && CU && (CU.nombre||CU.email))||''};
   try{
@@ -20112,6 +20112,7 @@ async function crearOC(){
 // Siesa es el origen: cuando Compras crea una OCI en Siesa (consecutivo 235 en adelante), el portal la detecta
 // (configuracion.siesa_compras, que sincroniza sync-siesa-auto) y pregunta antes de crearla definitivamente aquí.
 const OCI_SIESA_DESDE = 235;
+const OCI_SIESA_SYNC_DESDE = 228;   // las OCI desde esta se comparan con Siesa para detectar anulaciones y cambios
 const ocDesdeSiesa = o => /desde siesa/i.test(String((o&&o.creado_por)||'')+' '+String((o&&o.notas)||''));
 const ocDesdeSiesaBdg = o => ocDesdeSiesa(o) ? '<span title="Esta OC se creó a partir de una OCI de Siesa" style="display:inline-block;background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;border-radius:10px;padding:1px 8px;font-size:10.5px;font-weight:700;margin-left:6px;">📥 Creada desde Siesa</span>' : '';
 // ¿El número ya existe en el portal pero con otros ítems? (otra OCI con el mismo consecutivo)
@@ -20128,30 +20129,98 @@ async function siesaOciPendientes(){
   const r = await sb.get('configuracion','clave=in.(siesa_compras,oci_siesa_ignoradas)',{fresh:true});
   const val = k => { const x=(r||[]).find(y=>y.clave===k); if(!x) return null; try{ return typeof x.valor==='string' ? JSON.parse(x.valor) : x.valor; }catch(e){ return null; } };
   const sc = val('siesa_compras'), ign = new Set((val('oci_siesa_ignoradas')||[]).map(String));
-  if(!sc || !Array.isArray(sc.filas)) return {lista:[], todas:[], ign, fecha:null};
+  if(!sc || !Array.isArray(sc.filas)) return {lista:[], cambios:[], todas:[], ign, fecha:null};
   const existentes = new Set((REABAST.ordenesCompra||[]).map(o=>ceNum(o.numero_oc).replace(/-\d+$/,'')));
   const por = new Map();
   sc.filas.forEach(f=>{
-    if(f.t!=='OCI' || !(f.c>=OCI_SIESA_DESDE)) return;
+    if(f.t!=='OCI' || !(f.c>=OCI_SIESA_SYNC_DESDE)) return;
     const num = 'OCI'+f.c;
     if(!por.has(num)) por.set(num,{num, c:f.c, fecha:f.f, est:f.est, pv:f.pv, lineas:[], enPortal:existentes.has(num), ignorada:ign.has(num), anulada:/anulad/i.test(f.est||'')});
     por.get(num).lineas.push({ref:String(f.ref||'').trim(), cant:Number(f.ped)||0, usd:Number(f.pu)||0, bod:f.bod});
   });
   const todas = [...por.values()].sort((a,b)=>b.c-a.c);
-  return {lista: todas.filter(o=>!o.enPortal && !o.ignorada && !o.anulada).sort((a,b)=>a.c-b.c), todas, ign, fecha:sc.fecha};
+  const cambios = []; todas.forEach(o=>{ try{ const cb = siesaOciCambios(o); if(cb){ o.cambio = cb; cambios.push(o); } }catch(e){} });
+  return {lista: todas.filter(o=>o.c>=OCI_SIESA_DESDE && !o.enPortal && !o.ignorada && !o.anulada).sort((a,b)=>a.c-b.c), cambios: cambios.sort((a,b)=>a.c-b.c), todas, ign, fecha:sc.fecha};
+}
+// ¿La OCI ya creada en el portal cambió en Siesa (anulada, ítems, cantidades, precios)? Siesa es el origen: se ofrece actualizarla.
+function siesaOciCambios(o){
+  if(o.c<OCI_SIESA_SYNC_DESDE || !o.enPortal) return null;
+  const oc = (REABAST.ordenesCompra||[]).find(x=>ceNum(x.numero_oc)===o.num); if(!oc) return null;
+  const est = oc.estado_general||'activa';
+  if(o.anulada) return est==='cancelada' ? null : {oc, tipo:'anulada', difs:[]};
+  if(est==='cancelada' || !/aprobad/i.test(o.est||'') || siesaOciChoque(o)) return null;
+  const m1 = new Map(); o.lineas.forEach(l=>{ const a = m1.get(l.ref)||{cant:0,usd:l.usd}; a.cant += l.cant; a.usd = l.usd||a.usd; m1.set(l.ref,a); });
+  const m2 = new Map(); (REABAST.ocItems[oc.id]||[]).forEach(i=>{ const k = String(i.referencia||'').trim(), a = m2.get(k)||{cant:0,usd:Number(i.precio_fob_usd)||0,ids:[]}; a.cant += Number(i.cantidad)||0; a.ids.push(i.id); m2.set(k,a); });
+  const difs = [];
+  m1.forEach((sv,ref)=>{ const p = m2.get(ref);
+    if(!p) difs.push({k:'nueva',ref,desp:sv.cant,usd:sv.usd});
+    else { if(Math.abs(p.cant-sv.cant)>0.5) difs.push({k:'cant',ref,antes:p.cant,desp:sv.cant,ids:p.ids,usd:sv.usd}); if(sv.usd && Math.abs((p.usd||0)-sv.usd)>0.004) difs.push({k:'precio',ref,antes:p.usd,desp:sv.usd,ids:p.ids}); } });
+  m2.forEach((p,ref)=>{ if(!m1.has(ref)) difs.push({k:'quitada',ref,antes:p.cant,ids:p.ids}); });
+  return difs.length ? {oc, tipo:'items', difs} : null;
+}
+function siesaOciCambioHtml(o){
+  const E = reabastEsc, cb = o.cambio, n = x => Number(x).toLocaleString('es-CO');
+  const det = cb.tipo==='anulada' ? '<div style="font-size:13px;color:#b91c1c;"><b>Anulada en Siesa.</b> En el portal sigue activa.</div>'
+    : '<table style="font-size:11.5px;margin-top:6px;"><thead><tr><th>Referencia</th><th>Cambio</th></tr></thead><tbody>'+cb.difs.map(d=>'<tr><td><b>'+E(d.ref)+'</b></td><td>'+(d.k==='nueva'?'Nueva en Siesa: '+n(d.desp)+' und':d.k==='quitada'?'Ya no está en Siesa (portal: '+n(d.antes)+' und)':d.k==='cant'?'Cantidad: '+n(d.antes)+' → <b>'+n(d.desp)+'</b>':'Precio FOB: US$ '+(Math.round(d.antes*100)/100)+' → <b>US$ '+(Math.round(d.desp*100)/100)+'</b>')+'</td></tr>').join('')+'</tbody></table>';
+  return '<div style="border:1.5px solid #f59e0b;background:#fffbeb;border-radius:10px;padding:12px;margin-bottom:12px;"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;"><b style="font-size:15px;">🔄 '+E(o.num)+' cambió en Siesa</b><span class="arte-mu">estado en Siesa: <b>'+E(o.est||'—')+'</b> · proveedor: '+E(cb.oc.proveedor||'—')+'</span></div>'+det
+    +'<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-p btn-sm" id="oci-up-'+o.c+'" onclick="siesaOciActualizar('+o.c+')">'+(cb.tipo==='anulada'?'Cancelar '+E(o.num)+' en el portal':'Actualizar '+E(o.num)+' con lo de Siesa')+'</button></div></div>';
+}
+async function siesaOciActualizar(c){
+  const o = (SIESA_OCI.todas||[]).find(x=>x.c===c); if(!o || !o.cambio) return; const cb = o.cambio, oc = cb.oc;
+  if(!(reabastEsAdmin() || reabastPuedeAprobar())){ toast('Solo un administrador o quien aprueba puede actualizar órdenes','wa'); return; }
+  const btn = document.getElementById('oci-up-'+c);
+  try{
+    if(cb.tipo==='anulada'){
+      if(!confirm('La '+o.num+' está ANULADA en Siesa. ¿Cancelarla en el portal? Dejará de contar en seguimientos, llegadas y pagos (se puede reactivar).')) return;
+      if(btn){ btn.disabled = true; btn.textContent = 'Cancelando…'; }
+      await ocCancelar(oc.id, 'Anulada en Siesa ('+o.num+')');
+    } else {
+      if(!confirm('¿Actualizar '+o.num+' en el portal con lo que tiene Siesa?\n\n'+cb.difs.length+' cambio(s) en ítems: cantidades, precios, ítems nuevos o retirados.')) return;
+      if(btn){ btn.disabled = true; btn.textContent = 'Actualizando…'; }
+      const trm = Number(oc.trm)||OC_TRM_APROX, factor = Number(oc.factor_landeo)||OC_FACTOR_LANDEO_DEFECTO, maestro = REABAST.referenciasMaestro||{}, nuevas = [], notas = [];
+      for(const d of cb.difs){
+        if(d.k==='cant'){ await sbReabast.patch('oc_items','id=eq.'+d.ids[0],{cantidad:d.desp}); for(const x of d.ids.slice(1)) await sbReabast.delete('oc_items','id=eq.'+x); notas.push({campo:'Cantidad '+d.ref, antes:d.antes, despues:d.desp}); }
+        else if(d.k==='precio'){ for(const x of d.ids) await sbReabast.patch('oc_items','id=eq.'+x,{precio_fob_usd:d.desp, costo_unitario_cop:d.desp*factor*trm}); notas.push({campo:'Precio FOB '+d.ref, antes:'US$ '+d.antes, despues:'US$ '+d.desp}); }
+        else if(d.k==='quitada'){ for(const x of d.ids) await sbReabast.delete('oc_items','id=eq.'+x); notas.push({campo:'Ítem retirado '+d.ref, antes:d.antes+' und', despues:'—'}); }
+        else if(d.k==='nueva'){ nuevas.push({referencia:d.ref, descripcion:(maestro[d.ref]||{}).descripcion_en||null, cantidad:d.desp, precio_fob_usd:d.usd||null, costo_unitario_cop:d.usd?d.usd*factor*trm:null, precio_venta_cop:null, margen_pct:null, lote:null, observacion:'Creado desde Siesa', sku_nuevo:false}); notas.push({campo:'Ítem nuevo '+d.ref, antes:'—', despues:d.desp+' und'}); }
+      }
+      if(nuevas.length) await sbReabast.post('oc_items', ocConOrden(nuevas.map(it=>({oc_id:oc.id, ...it})), (REABAST.ocItems[oc.id]||[]).length));
+      // panel de compras: que las filas de esta OC queden con las mismas cantidades y costos
+      try{
+        for(const d of cb.difs){
+          if(d.k==='nueva') continue;
+          const rows = await sbReabast.get('panel_compras','select=id,fila&oi=eq.'+encodeURIComponent(oc.numero_oc)+'&codigo_producto=eq.'+encodeURIComponent(d.ref));
+          for(const r of (rows||[])){
+            if(d.k==='quitada'){ await sbReabast.delete('panel_compras','id=eq.'+r.id); continue; }
+            const f = Object.assign({}, r.fila||{});
+            if(d.k==='cant') f[PC_COL_CANTIDAD] = d.desp;
+            const q = d.k==='cant' ? d.desp : Number(f[PC_COL_CANTIDAD])||0, u = d.k==='precio' ? d.desp : (d.usd||Number(f[PC_COL_COSTO_UNIT])||0);
+            if(d.k==='precio') f[PC_COL_COSTO_UNIT] = d.desp;
+            if(u) f[PC_COL_COMPRAS] = Math.round(u*q*100)/100;
+            await sbReabast.patch('panel_compras','id=eq.'+r.id,{fila:f});
+          }
+        }
+        const nv = cb.difs.filter(d=>d.k==='nueva'); if(nv.length) await ocSincronizarPanelCompras(oc, nv.map(d=>({referencia:d.ref, cantidad:d.desp, precio_fob_usd:d.usd||null})), oc.proveedor);
+      }catch(e){ console.warn('Panel de compras al actualizar:', e.message); }
+      try{ if(typeof ocnAgregar==='function') ocnAgregar(oc.id, notas.map(x=>({tipo:'condiciones', campo:x.campo, antes:x.antes, despues:x.despues, motivo:'Actualización desde Siesa', origen:'OCI de Siesa'}))).catch(()=>{}); }catch(e){}
+      toast(o.num+' actualizada con lo de Siesa','ok');
+    }
+    await cargarOC(); if(typeof reabastRepintarOC==='function') reabastRepintarOC();
+    const p = await siesaOciPendientes(); SIESA_OCI.lista = p.lista; SIESA_OCI.cambios = p.cambios; SIESA_OCI.todas = p.todas; siesaOciPintar();
+  }catch(e){ toast('Error actualizando '+o.num+': '+e.message,'er'); if(btn){ btn.disabled = false; btn.textContent = 'Actualizar '+o.num+' con lo de Siesa'; } }
 }
 async function siesaOciRevisar(forzar){
   try{
     if(!reabastEsAdmin() || SIESA_OCI.cargando) return;
     SIESA_OCI.cargando = true;
     const p = await siesaOciPendientes();
-    SIESA_OCI.lista = p.lista; SIESA_OCI.todas = p.todas; SIESA_OCI.ign = p.ign; SIESA_OCI.ver = forzar ? 'todas' : 'pend';
+    SIESA_OCI.lista = p.lista; SIESA_OCI.cambios = p.cambios; SIESA_OCI.todas = p.todas; SIESA_OCI.ign = p.ign; SIESA_OCI.ver = forzar ? 'todas' : 'pend';
     if(forzar){
       if(!p.todas.length){ if(typeof toast==='function') toast('Siesa no tiene OCI de la '+OCI_SIESA_DESDE+' en adelante','wa'); return; }
       siesaOciPintar(); return;
     }
-    if(!p.lista.length) return;
-    const clave = p.lista.map(x=>x.num).join(',');
+    if(!p.lista.length && !p.cambios.length) return;
+    const clave = p.lista.map(x=>x.num).join(',')+'|'+p.cambios.map(x=>x.num+':'+x.cambio.tipo+x.cambio.difs.length).join(',');
     if(REABAST._ociAvisadas===clave) return;
     REABAST._ociAvisadas = clave;
     siesaOciPintar();
@@ -20161,7 +20230,8 @@ async function siesaOciRevisar(forzar){
 function siesaOciPintar(){
   const E = reabastEsc, lista = SIESA_OCI.ver==='todas' ? (SIESA_OCI.todas||[]) : (SIESA_OCI.lista||[]), nPend = (SIESA_OCI.lista||[]).length;
   let ov = document.getElementById('oci-siesa-ov');
-  if(!lista.length){ if(ov) ov.remove(); return; }
+  const camb = SIESA_OCI.cambios||[];
+  if(!lista.length && !camb.length){ if(ov) ov.remove(); return; }
   if(!ov){ ov = document.createElement('div'); ov.className = 'ov on'; ov.id = 'oci-siesa-ov'; document.body.appendChild(ov); }
   const usd = n => 'US$ '+(Math.round(n*100)/100).toLocaleString('es-CO',{minimumFractionDigits:2,maximumFractionDigits:2});
   const maestro = REABAST.referenciasMaestro||{};
@@ -20180,8 +20250,8 @@ function siesaOciPintar(){
         <button class="btn btn-p btn-sm" id="oci-go-${o.c}" onclick="siesaOciCrear(${o.c})">Crear ${E(o.num)} en el portal</button>
         <button class="btn btn-g btn-sm" onclick="siesaOciIgnorar(${o.c})" title="No se vuelve a preguntar por esta OCI">No es del portal</button></div>`}</div>`;
   }).join('');
-  ov.innerHTML = `<div class="mo" style="max-width:min(980px,96vw);width:96vw;"><div class="mh"><div class="mt">📥 ${SIESA_OCI.ver==='todas' ? 'OCI de Siesa desde la '+OCI_SIESA_DESDE+' · '+nPend+' por crear en el portal' : (lista.length===1?'Hay una OCI nueva en Siesa':'Hay '+lista.length+' OCI nuevas en Siesa')}</div><div class="mx" onclick="document.getElementById('oci-siesa-ov').remove()">✕</div></div>
-    <div style="padding:14px;max-height:75vh;overflow:auto;"><div class="arte-mu" style="margin-bottom:10px;">Estas son las órdenes que Siesa tiene (incluidas las que están en elaboración). Elige cuáles creas en el portal. Se crean con sus referencias, cantidades y precio FOB de Siesa, y arrancan en "Creación de OC". Los datos que Siesa no tiene (incoterm, términos de pago, lote, etc.) se completan después en el detalle de la OC.</div>${dl}${cards}</div>
+  ov.innerHTML = `<div class="mo" style="max-width:min(980px,96vw);width:96vw;"><div class="mh"><div class="mt">📥 ${SIESA_OCI.ver==='todas' ? 'OCI de Siesa desde la '+OCI_SIESA_DESDE+' · '+nPend+' por crear en el portal' : (!lista.length ? (camb.length===1?'Una OCI cambió en Siesa':camb.length+' OCI cambiaron en Siesa') : (lista.length===1?'Hay una OCI nueva en Siesa':'Hay '+lista.length+' OCI nuevas en Siesa')+(camb.length?' · '+camb.length+' con cambios':''))}</div><div class="mx" onclick="document.getElementById('oci-siesa-ov').remove()">✕</div></div>
+    <div style="padding:14px;max-height:75vh;overflow:auto;">${camb.map(siesaOciCambioHtml).join('')}${lista.length?'':'<div style="display:none">'}<div class="arte-mu" style="margin-bottom:10px;">Estas son las órdenes que Siesa tiene (incluidas las que están en elaboración). Elige cuáles creas en el portal. Se crean con sus referencias, cantidades y precio FOB de Siesa, y arrancan en "Creación de OC". Los datos que Siesa no tiene (incoterm, términos de pago, lote, etc.) se completan después en el detalle de la OC.</div>${dl}${cards}${lista.length?'':'</div>'}</div>
     <div class="mf" style="padding:10px 14px;display:flex;justify-content:flex-end;"><button class="btn btn-g" onclick="document.getElementById('oci-siesa-ov').remove()">Ahora no</button></div></div>`;
 }
 async function siesaOciIgnorar(c){
