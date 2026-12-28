@@ -3651,7 +3651,7 @@ const EXT_COLS = [
   { k: 'che', t: 'Monto en cheque', num: 1, sum: 1, dec: 1, v: r => { const t = String(r.monto_cheque || '').trim(), n = /^\d+(\.\d+)?$/.test(t) ? Number(t) : 0; return n > 0 && n <= Number(r.monto) + 0.5 ? n : 0; }, h: r => { const t = String(r.monto_cheque || '').trim(), n0 = /^\d+(\.\d+)?$/.test(t) ? Number(t) : 0, n = n0 > 0 && n0 <= Number(r.monto) + 0.5 ? n0 : 0; return n > 0 ? '<span class="pill p-or" title="Pago en cheque">💳 ' + fm2(n) + '</span>' : (t ? '<span style="font-size:10px;color:#64748b">' + esc(t.slice(0, 40)) + '</span>' : ''); } },
   { k: 'ref', t: 'Ref. cliente', v: r => r.ref_cliente },
   { k: 'cli', t: 'Cliente', wrap: 1, v: r => r.cliente },
-  { k: 'rc', t: 'RC', v: r => r.rc || EXT_PILL[extEst(r)][1], h: r => '<span class="pill ' + EXT_PILL[extEst(r)][0] + '">' + esc(r.rc || EXT_PILL[extEst(r)][1]) + '</span>' },
+  { k: 'rc', t: 'RC', v: r => r.rc || EXT_PILL[extEst(r)][1], h: r => '<span class="pill ' + EXT_PILL[extEst(r)][0] + '">' + esc(r.rc || EXT_PILL[extEst(r)][1]) + '</span><div onclick="event.stopPropagation()" style="margin-top:3px"><input type="text" inputmode="numeric" value="' + esc(r.rc || '') + '" placeholder="Nº RC" title="Escribe el número del RC y pulsa Enter (o sal del campo) para guardarlo sin abrir la fila" style="width:78px;padding:2px 5px;border:1px solid #cbd5e1;border-radius:6px;font-size:11px" onkeydown="if(event.key===\'Enter\')this.blur()" onchange="extRcRapido(' + r.id + ',this)"></div>' },
   { k: 'sie', t: 'RC en elaboración (Siesa)', wrap: 1, v: r => { const s = extSie(r); return s.k === 'elab' ? 'RC ' + s.x.consec : s.k === 'pos' ? s.t.replace(' (en elaboración)', '') + ' (posible)' : ''; }, h: r => { const s = extSie(r); if (s.k !== 'elab' && s.k !== 'pos') return ''; const q = s.x ? '<div style="font-size:10px;color:#64748b">' + esc(String(s.x.cliente || '').slice(0, 40)) + ' · ' + esc(String(s.x.fecha || '').slice(5).split('-').reverse().join('/')) + '</div>' : ''; if (s.k === 'elab') return '<span style="color:#b45309;font-weight:700;font-size:11.5px">⏳ RC ' + esc(s.x.consec) + '</span>' + q;
     return (s.all || [s.x]).map(x => '<div style="margin-bottom:3px"><span style="color:#1d4ed8;font-weight:700;font-size:11.5px">💡 Posible RC ' + esc(x.consec) + ' <i>(por confirmar)</i></span><div style="font-size:10px;color:#64748b">' + esc(String(x.cliente || '').slice(0, 40)) + ' · ' + esc(String(x.fecha || '').slice(5).split('-').reverse().join('/')) + '</div><button type="button" class="btn" style="padding:1px 7px;font-size:10.5px" onclick="event.stopPropagation();extConfirmarRc(' + r.id + ',' + Number(x.consec) + ')">✔ Confirmar este RC</button></div>').join(''); } },
   { k: 'ej', t: 'Ejecutivo', wrap: 1, v: r => extEjR(r).n, h: extEjH },
@@ -3817,6 +3817,23 @@ async function extGuardar(id) {
   const j = await extApi({ accion: 'guardar', fila });
   if (!j || !j.ok) { alert((j && j.error) || 'No se pudo guardar'); return; }
   extCerrar(); await extRefrescar();
+}
+// Poner o cambiar el número de RC directo desde la tabla (sin abrir la fila). Valida contra Siesa antes de guardar
+async function extRcRapido(id, inp) {
+  const r = (EXT.cache[EXT.mes] || []).find(x => x.id === id); if (!r) return;
+  const v = String(inp.value || '').trim(), antes = String(r.rc || '').trim(); if (v === antes) return;
+  if (v && !/^\d{1,8}$/.test(v) && !/^(NA|TES)/i.test(v)) { alert('El RC debe ser solo el número (p. ej. 12345).'); inp.value = antes; return; }
+  if (/^\d+$/.test(v) && !/^MODERNO$/i.test(String(r.canal || ''))) {
+    const j = await extApi({ accion: 'rc_check', rcs: [v] }); const s = j && j.ok && j.rcs && j.rcs[v];
+    if (s && !s.fuera) {
+      if (!s.existe) { alert('⛔ El RC ' + v + ' NO existe en Siesa. No se guardó.'); inp.value = antes; return; }
+      if (s.anulado) { alert('⛔ El RC ' + v + ' está ANULADO en Siesa. No se guardó.'); inp.value = antes; return; }
+    }
+  }
+  const fila = { id: r.id, banco: r.banco, fecha: String(r.fecha).slice(0, 10), descripcion: r.descripcion, texto_ref: r.texto_ref, monto: r.monto, monto_cheque: r.monto_cheque, ref_cliente: r.ref_cliente, nit: r.nit, cliente: r.cliente, rc: v, ejecutivo: r.ejecutivo, canal: r.canal, observacion: r.observacion, mes_cuenta: r.mes_cuenta };
+  inp.disabled = true; const j = await extApi({ accion: 'guardar', fila });
+  if (!j || !j.ok) { alert((j && j.error) || 'No se pudo guardar'); inp.disabled = false; inp.value = antes; return; }
+  await extRefrescar();
 }
 /* RC «posible» de Siesa: NO se pone solo; la persona de Cartera revisa y confirma, y solo entonces queda guardado en el movimiento */
 async function extConfirmarRc(id, consec) {
