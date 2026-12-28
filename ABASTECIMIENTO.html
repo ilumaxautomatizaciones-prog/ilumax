@@ -17819,13 +17819,13 @@ async function ocpDescargarEml(){
   const btn = document.getElementById('ocp-btn-eml'), t0 = btn ? btn.textContent : ''; if(btn){ btn.disabled = true; }
   const paso = t=>{ if(btn) btn.textContent = t; };
   const MIME = {pdf:'application/pdf', xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls:'application/vnd.ms-excel', docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', doc:'application/msword', png:'image/png', jpg:'image/jpeg', jpeg:'image/jpeg', pptx:'application/vnd.openxmlformats-officedocument.presentationml.presentation'};
-  const adj = [], sinBajar = [];
+  const adj = [], sinBajar = []; let pdfFallo = '';
   try{
     if(env.incluir_pdf!==false){
       paso('⏳ OC en PDF…'); const nombre = env.pdf_nombre || ('OC_'+OCP.oc.numero_oc+'_ILUMAX_TRADING.pdf');
       let blob = null; if(env.pdf_url){ try{ const r = await ocpFetchT(env.pdf_url, 20000); if(r.ok) blob = await r.blob(); }catch(e){} }
-      if(!blob) blob = await ocpConTiempo(ocpPdfBlob(OCP.ocId), 60000, 'No pude generar el PDF de la OC (tardó más de 1 minuto). Pulsa «Generar PDF de la OCI», o «Subir un PDF propio», y vuelve a descargar el borrador');
-      adj.push({nombre, tipo:'application/pdf', b64:arteB64(await blob.arrayBuffer())});
+      if(!blob){ try{ blob = await ocpPdfBlob(OCP.ocId, paso); }catch(e){ pdfFallo = e.message || 'error'; console.warn('PDF OC', e); } }
+      if(blob) adj.push({nombre, tipo:'application/pdf', b64:arteB64(await blob.arrayBuffer())});
     }
     if(env.incluir_excel){
       paso('⏳ OC en Excel…'); const x = await ocpConTiempo(reabastExcelOCBlob(OCP.ocId, 'china'), 40000, 'No pude generar el Excel de la OC (tardó demasiado)');
@@ -17838,7 +17838,7 @@ async function ocpDescargarEml(){
         const ext = (String(a.nombre).match(/\.(\w{2,5})$/)||[,''])[1].toLowerCase(); adj.push({nombre:a.nombre, tipo:MIME[ext]||bl.type||'application/octet-stream', b64:arteB64(await bl.arrayBuffer())}); }
       catch(e){ sinBajar.push(a.nombre+' ('+a.url+')'); }
     }
-    if(!adj.length) throw new Error('No hay ningún adjunto: genera la OC en PDF o adjunta archivos');
+    if(!adj.length && !pdfFallo) throw new Error('No hay ningún adjunto: genera la OC en PDF o adjunta archivos');
     paso('⏳ Armando borrador…');
     let firma = ''; try{ const rs = await fetch('firma_duvier.jpg?v=1'); if(rs.ok) firma = arteB64(await rs.arrayBuffer()); }catch(e){}
     const b64 = x=>btoa(unescape(encodeURIComponent(x))), enc = t=>'=?UTF-8?B?'+b64(t)+'?=';
@@ -17859,7 +17859,7 @@ async function ocpDescargarEml(){
     document.body.appendChild(a); a.click(); setTimeout(()=>{ URL.revokeObjectURL(a.href); a.remove(); },3000);
     ocpLog('correo','Borrador .eml descargado para '+para.join(', ')+(cc.length?' · CC '+cc.join(', '):'')+' · adjuntos: '+adj.map(x=>x.nombre).join(', '));
     comprasCopiarCC(cc);
-    if(typeof toast==='function') toast('📨 Borrador descargado: ábrelo y envíalo desde Outlook ('+adj.length+' adjunto(s)). Luego marca «Lo envié por fuera del ERP».'+(sinBajar.length?' · No pude adjuntar: '+sinBajar.length+' (van como link en el texto)':'')+(firma?'':' · sin imagen de firma'),sinBajar.length||!firma?'wa':'ok');
+    if(typeof toast==='function') toast('📨 Borrador descargado: ábrelo y envíalo desde Outlook ('+adj.length+' adjunto(s)). Luego marca «Lo envié por fuera del ERP».'+(sinBajar.length?' · No pude adjuntar: '+sinBajar.length+' (van como link en el texto)':'')+(firma?'':' · sin imagen de firma')+(pdfFallo?' · ⚠ SIN el PDF de la OC ('+pdfFallo+'): adjúntalo a mano (botón «Abrir correo (y bajar la OC en PDF)» o «Generar PDF de la OCI») antes de enviar':''),sinBajar.length||!firma||pdfFallo?'wa':'ok');
   }catch(err){ if(typeof toast==='function') toast('No se pudo armar el borrador: '+err.message,'er'); }
   if(btn){ btn.disabled = false; btn.textContent = t0; }
 }
@@ -18021,20 +18021,24 @@ function ocpHtmlPdfZona(){
   return `${e.pdf_url ? `<div class="arte-adj"><span class="arte-adj-t">📄 PDF</span><a href="${ocpEsc(e.pdf_url)}" target="_blank" rel="noopener">${ocpEsc(e.pdf_nombre||'OCI.pdf')}</a><span class="arte-mu">${arteFmtFecha(e.pdf_en)}</span></div>` : `<div class="arte-mu" style="margin-bottom:6px;">Aún no se ha generado el PDF.</div>`}
     ${btns}`;
 }
-async function ocpPdfBlob(ocId){
+async function ocpPdfBlob(ocId, onPaso){
+  const pz = t=>{ try{ if(onPaso) onPaso(t); }catch(e){} };
   const html = reabastHtmlDocOC(ocId, 'china'); if(!html) throw new Error('OC no encontrada');
   const ifr = document.createElement('iframe');
   ifr.style.cssText = 'position:fixed;left:-12000px;top:0;width:1500px;height:1100px;border:0;';
   document.body.appendChild(ifr);
   try{
     const doc = ifr.contentDocument; doc.open(); doc.write(html.replace('<div class="noprint"','<div class="noprint" style="display:none"')); doc.close();
-    await new Promise((res,rej)=>{ const s = doc.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js'; s.onload = res; s.onerror = ()=>rej(new Error('No pude cargar el generador de PDF')); doc.head.appendChild(s); });
-    await Promise.all([...doc.images].map(im=> im.complete ? 0 : new Promise(r=>{ im.onload = im.onerror = r; })));
-    return await ifr.contentWindow.html2pdf().set({
+    pz('⏳ PDF: cargando generador…');
+    await ocpConTiempo(new Promise((res,rej)=>{ const s = doc.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js'; s.onload = res; s.onerror = ()=>rej(new Error('No pude cargar el generador de PDF (sin internet o bloqueado)')); doc.head.appendChild(s); }), 20000, 'El generador de PDF no cargó en 20 segundos (internet lento o bloqueado)');
+    pz('⏳ PDF: imágenes…');
+    await Promise.race([Promise.all([...doc.images].map(im=> im.complete ? 0 : new Promise(r=>{ im.onload = im.onerror = r; }))), new Promise(r=>setTimeout(r,8000))]);
+    pz('⏳ PDF: convirtiendo…');
+    return await ocpConTiempo(ifr.contentWindow.html2pdf().set({
       margin:ifr.contentWindow.Array.of(6,6,6,6), image:{type:'jpeg', quality:0.96},
       html2canvas:{scale:2, useCORS:true, backgroundColor:'#ffffff'},
       jsPDF:{unit:'mm', format:'a4', orientation:'landscape'}, pagebreak:{mode:ifr.contentWindow.Array.of('css','legacy')}
-    }).from(doc.body).outputPdf('blob');
+    }).from(doc.body).outputPdf('blob'), 50000, 'La conversión a PDF tardó más de 50 segundos');
   } finally { ifr.remove(); }
 }
 async function ocpGenerarPdf(){
