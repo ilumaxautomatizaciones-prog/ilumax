@@ -17808,6 +17808,9 @@ async function ocpGuardarMs(){
 }
 function ocpListaCorreos(txt){ return String(txt||'').split(/[\s,;]+/).filter(x=>/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x)); }
 // Borrador .eml de la OCI: Para/CC, asunto, texto con la firma oficial (imagen) y adjuntos (OC en PDF/Excel, fichas y archivos extra). Se abre en Outlook listo para enviar.
+// fetch con límite de tiempo: si el archivo no responde, falla en vez de dejar el botón «pensando» para siempre
+function ocpFetchT(url, ms){ const c = new AbortController(), t = setTimeout(()=>c.abort(), ms||25000); return fetch(url,{signal:c.signal}).finally(()=>clearTimeout(t)); }
+function ocpConTiempo(p, ms, msg){ let t; return Promise.race([p, new Promise((_,rej)=>{ t = setTimeout(()=>rej(new Error(msg)), ms); })]).finally(()=>clearTimeout(t)); }
 async function ocpDescargarEml(){
   const g = id=>{ const e = document.getElementById(id); return e ? e.value : ''; };
   const para = ocpListaCorreos(g('ocp-para')), cc = ocpListaCorreos(ocpCCActual('envio').join(','));
@@ -17820,17 +17823,18 @@ async function ocpDescargarEml(){
   try{
     if(env.incluir_pdf!==false){
       paso('⏳ OC en PDF…'); const nombre = env.pdf_nombre || ('OC_'+OCP.oc.numero_oc+'_ILUMAX_TRADING.pdf');
-      let blob = null; if(env.pdf_url){ try{ const r = await fetch(env.pdf_url); if(r.ok) blob = await r.blob(); }catch(e){} }
-      if(!blob) blob = await ocpPdfBlob(OCP.ocId);
+      let blob = null; if(env.pdf_url){ try{ const r = await ocpFetchT(env.pdf_url, 20000); if(r.ok) blob = await r.blob(); }catch(e){} }
+      if(!blob) blob = await ocpConTiempo(ocpPdfBlob(OCP.ocId), 60000, 'No pude generar el PDF de la OC (tardó más de 1 minuto). Pulsa «Generar PDF de la OCI», o «Subir un PDF propio», y vuelve a descargar el borrador');
       adj.push({nombre, tipo:'application/pdf', b64:arteB64(await blob.arrayBuffer())});
     }
     if(env.incluir_excel){
-      paso('⏳ OC en Excel…'); const x = await reabastExcelOCBlob(OCP.ocId, 'china');
+      paso('⏳ OC en Excel…'); const x = await ocpConTiempo(reabastExcelOCBlob(OCP.ocId, 'china'), 40000, 'No pude generar el Excel de la OC (tardó demasiado)');
       if(x) adj.push({nombre:x.nombre, tipo:MIME.xlsx, b64:arteB64(await x.blob.arrayBuffer())}); else sinBajar.push('OC en Excel');
     }
+    const total = (env.adjuntos_extra||[]).length; let nAdj = 0;
     for(const a of (env.adjuntos_extra||[])){
-      paso('⏳ '+String(a.nombre).slice(0,24)+'…');
-      try{ const r = await fetch(a.url); if(!r.ok) throw new Error('HTTP '+r.status); const bl = await r.blob();
+      paso('⏳ '+(++nAdj)+'/'+total+' '+String(a.nombre).slice(0,22)+'…');
+      try{ const r = await ocpFetchT(a.url, 25000); if(!r.ok) throw new Error('HTTP '+r.status); const bl = await r.blob();
         const ext = (String(a.nombre).match(/\.(\w{2,5})$/)||[,''])[1].toLowerCase(); adj.push({nombre:a.nombre, tipo:MIME[ext]||bl.type||'application/octet-stream', b64:arteB64(await bl.arrayBuffer())}); }
       catch(e){ sinBajar.push(a.nombre+' ('+a.url+')'); }
     }
