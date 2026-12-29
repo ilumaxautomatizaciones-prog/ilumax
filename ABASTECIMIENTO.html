@@ -6759,9 +6759,91 @@ function reabastHtmlOcShell(){
       <button class="btn btn-g btn-sm" id="oc-vista-btn" onclick="ocToggleVista()">${OC_T.vista==='tabla'?'🗂️ Ver tarjetas':'📋 Ver tabla'}</button><button class="btn btn-g btn-sm" id="oc-adv-btn" style="${OC_T.vista==='tabla'?'':'display:none;'}" onclick="ocTAdvToggle()">⚙️ Filtros avanzados</button>
       ${reabastEsAdmin()?`<button class="btn btn-g btn-sm" onclick="pciAbrir()" title="Crea o actualiza las OC a partir del Excel Base compras cargado en Panel de compras">📥 Cargar OC del Panel de compras</button><button class="btn btn-g btn-sm" onclick="ceAbrir()" title="Actualiza embarque, tránsito, ETA, nacionalización y llegada con el Excel de Seguimiento comercio exterior">🚢 Actualizar con Comercio Exterior</button>`:''}
       ${reabastEsAdmin()?`<button class="btn btn-g btn-sm" onclick="siesaOciRevisar(true)" title="Revisa si hay OCI creadas en Siesa que aún no están en el portal">📥 OCI de Siesa</button>`:''}
+      <button class="btn btn-g btn-sm" onclick="ltAbrir()" title="Cuántos días tardamos desde que se crea la OC hasta que llega a bodega y en qué etapas nos demoramos más">⏱️ Lead time real</button>
       <button class="btn btn-g btn-sm" onclick="papeleraAbrir('oc')" title="OC eliminadas: quién, cuándo y por qué. Se pueden restaurar">🗑 Papelera</button>
       <button class="btn btn-bl btn-sm" onclick="abrirModalOC()">+ Nueva OC</button>
     </div><div id="oc-adv"></div><div id="oc-wrap"></div>` + reabastHtmlActividad();
+}
+/* ===== ⏱️ Lead time real: desde que se crea la OC hasta que llega a bodega, y en qué etapas nos demoramos más ===== */
+const LT = { anio: '', prov: '', rank: 'prom', sel: { t: 'ciclos' } };
+const LT_ET = [['oc_creada', 'Enviar OCI al proveedor'], ['pi_confirmada', 'Confirmar PI'], ['anticipo_pagado', 'Pago de anticipo'], ['produccion', 'Producción'], ['inspeccion_calidad', 'Inspección de calidad'], ['embarque', 'Embarque'], ['transito_maritimo', 'Tránsito marítimo'], ['nacionalizacion', 'Nacionalización y transporte'], ['recepcion_bodega', 'Ingreso a bodega']];
+const LT_PAR = [['arte_reimpresion_solicitada', 'Reimpresión de arte (en paralelo)'], ['arte_preprensa_corta', 'Preprensa del arte (en paralelo)']];
+const ltMs = v => { if (!v) return null; const t = new Date(v).getTime(); return isNaN(t) ? null : t; };
+const ltIso = ms => ms == null ? '' : new Date(ms - 5 * 3600000).toISOString().slice(0, 10);   // fecha en hora de Colombia
+const ltDias = (a, b) => (a == null || b == null) ? null : Math.round((b - a) / 864e5 * 10) / 10;
+const ltFmt = n => n == null ? '—' : (Math.round(n * 10) / 10).toLocaleString('es-CO', { minimumFractionDigits: 0, maximumFractionDigits: 1 });
+function ltDatos() {
+  const hoy = Date.now(), ets = REABAST.ocEtapas || {}, nombre = {}; LT_ET.concat(LT_PAR).forEach(([i, n]) => nombre[i] = n);
+  const R = [];
+  (REABAST.ordenesCompra || []).forEach(o => {
+    if (o.estado_general === 'cancelada') return;
+    const ini = ltMs(o.fecha_orden ? o.fecha_orden + 'T12:00:00-05:00' : o.creado_en); if (ini == null) return;
+    const es = ets[o.id] || [], por = {}; es.forEach(e => { if (!por[e.etapa_id] || e.estado === 'completada') por[e.etapa_id] = e; });
+    const d = {}, det = {};
+    Object.keys(por).forEach(k => { const e = por[k], a = ltMs(e.fecha_inicio), b = ltMs(e.fecha_fin); if (e.estado === 'completada' && a != null && b != null) { d[k] = ltDias(a, b); det[k] = { ini: a, fin: b, esp: e.dias_esperado == null ? null : Number(e.dias_esperado) }; } });
+    const rec = por.recepcion_bodega, fin = rec && rec.estado === 'completada' ? ltMs(rec.fecha_fin) : null;
+    const cur = es.filter(e => e.estado === 'en_curso' && !/^arte_/.test(e.etapa_id)).sort((x, y) => (y.orden || 0) - (x.orden || 0))[0] || es.filter(e => e.estado === 'en_curso')[0];
+    R.push({ id: o.id, num: o.numero_oc, prov: o.proveedor || '—', ini, fin, lead: fin != null ? ltDias(ini, fin) : null, d, det, anio: ltIso(ini).slice(0, 4), mes: ltIso(ini).slice(0, 7), cur: cur ? { nom: cur.nombre || nombre[cur.etapa_id] || cur.etapa_id, ini: ltMs(cur.fecha_inicio), esp: cur.dias_esperado == null ? null : Number(cur.dias_esperado) } : null, trans: ltDias(ini, hoy), susp: !!o.suspendida_en, comp: o.estado_general === 'completada' });
+  });
+  return R;
+}
+function ltFiltrar(R) { return R.filter(r => (!LT.anio || r.anio === LT.anio) && (!LT.prov || r.prov === LT.prov)); }
+function ltStats(R) {
+  const out = [];
+  LT_ET.concat(LT_PAR).forEach(([id, nom], i) => {
+    const v = R.filter(r => r.d[id] != null), n = v.length; if (!n) return;
+    const prom = v.reduce((a, r) => a + r.d[id], 0) / n, esp = v.filter(r => r.det[id].esp != null), espP = esp.length ? esp.reduce((a, r) => a + r.det[id].esp, 0) / esp.length : null;
+    out.push({ id, nom, n, prom, esp: espP, exc: espP == null ? null : prom - espP, par: i >= LT_ET.length });
+  });
+  return out;
+}
+const ltMed = a => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y), m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+function ltAbrir() {
+  let ov = document.getElementById('lt-ov'); if (!ov) { ov = document.createElement('div'); ov.className = 'ov on'; ov.id = 'lt-ov'; ov.style.zIndex = 940; document.body.appendChild(ov); }
+  LT.sel = { t: 'ciclos' }; ltPintar();
+}
+function ltSet(k, v) { LT[k] = v; LT.sel = { t: 'ciclos' }; ltPintar(); }
+function ltVer(t, v) { LT.sel = { t, v }; ltPintar(); setTimeout(() => { const el = document.getElementById('lt-det'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 50); }
+function ltPintar() {
+  const ov = document.getElementById('lt-ov'); if (!ov) return; const E = reabastEsc;
+  const T = ltDatos(), anios = [...new Set(T.map(r => r.anio))].sort().reverse(), provs = [...new Set(T.map(r => r.prov))].sort((a, b) => a.localeCompare(b, 'es'));
+  const R = ltFiltrar(T), C = R.filter(r => r.lead != null), enCurso = R.filter(r => r.lead == null && !r.comp), L = C.map(r => r.lead), prom = L.length ? L.reduce((a, b) => a + b, 0) / L.length : null;
+  const St = ltStats(R), flujo = St.filter(s => !s.par), tot = flujo.reduce((a, s) => a + s.prom, 0);
+  const rk = LT.rank === 'exc' ? [...flujo].filter(s => s.exc != null).sort((a, b) => b.exc - a.exc) : [...flujo].sort((a, b) => b.prom - a.prom), mx = Math.max(1, ...rk.map(s => LT.rank === 'exc' ? Math.abs(s.exc) : s.prom));
+  const K = (v, l, t, cls) => '<div class="sc" style="cursor:pointer" onclick="ltVer(\'' + t + '\')"><div class="sv"' + (cls ? ' style="color:' + cls + '"' : '') + '>' + v + '</div><div class="sl">' + l + '</div></div>';
+  const mn = L.length ? Math.min(...L) : null, mxl = L.length ? Math.max(...L) : null;
+  const bar = (rows, vf, click, color) => { const m = Math.max(1, ...rows.map(vf)); return rows.map(r => { const v = vf(r); return '<div onclick="' + click(r) + '" style="display:grid;grid-template-columns:minmax(120px,210px) 1fr;gap:8px;align-items:center;margin:4px 0;cursor:pointer" title="Clic para ver el detalle"><div style="font-size:11.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + E(r.nom) + '</div><div style="display:flex;align-items:center;gap:6px"><div style="height:14px;border-radius:3px;background:' + (color ? color(r) : '#1d4ed8') + ';width:' + Math.max(1, Math.abs(v) / m * 100) + '%;max-width:calc(100% - 150px)"></div><span style="font-size:11px;white-space:nowrap">' + r.txt + '</span></div></div>'; }).join(''); };
+  const bEt = bar(rk.map(s => Object.assign({}, s, { txt: '<b>' + ltFmt(LT.rank === 'exc' ? s.exc : s.prom) + ' d</b> · real ' + ltFmt(s.prom) + ' · esperado ' + ltFmt(s.esp) + ' · ' + s.n + ' OC' })), s => LT.rank === 'exc' ? s.exc : s.prom, s => 'ltVer(\'etapa\',\'' + s.id + '\')', s => (s.exc != null && s.exc > 0) ? '#dc2626' : '#16a34a');
+  const bPar = bar(St.filter(s => s.par).map(s => Object.assign({}, s, { txt: '<b>' + ltFmt(s.prom) + ' d</b> · esperado ' + ltFmt(s.esp) + ' · ' + s.n + ' OC' })), s => s.prom, s => 'ltVer(\'etapa\',\'' + s.id + '\')', s => '#f59e0b');
+  const pv = {}; C.forEach(r => { (pv[r.prov] = pv[r.prov] || []).push(r.lead); });
+  const bPv = bar(Object.keys(pv).map(p => ({ nom: p, v: pv[p].reduce((a, b) => a + b, 0) / pv[p].length, n: pv[p].length })).sort((a, b) => b.v - a.v).map(x => Object.assign(x, { txt: '<b>' + ltFmt(x.v) + ' d</b> · ' + x.n + ' OC' })), x => x.v, x => 'ltVer(\'prov\',\'' + E(x.nom).replace(/'/g, '&#39;') + '\')');
+  const ms = {}; C.forEach(r => { (ms[r.mes] = ms[r.mes] || []).push(r.lead); });
+  const bMs = bar(Object.keys(ms).sort().map(m => ({ nom: m, v: ms[m].reduce((a, b) => a + b, 0) / ms[m].length, n: ms[m].length })).map(x => Object.assign(x, { txt: '<b>' + ltFmt(x.v) + ' d</b> · ' + x.n + ' OC' })), x => x.v, x => 'ltVer(\'mes\',\'' + x.nom + '\')', () => '#7c3aed');
+  const D = ltDetalle(R);
+  ov.innerHTML = '<div class="mo" style="max-width:1180px;width:97vw"><div class="mh"><div class="mt">⏱️ Lead time real de abastecimiento</div><div class="mx" onclick="document.getElementById(\'lt-ov\').remove()">✕</div></div><div style="padding:14px;max-height:84vh;overflow:auto">'
+    + '<div class="arte-mu" style="margin-bottom:10px">Cuenta los días calendario <b>desde que se crea la OC hasta que ingresa a bodega</b>, con las fechas reales de cada etapa. Solo entran al lead time las OC que ya terminaron (' + C.length + '); las demás se ven en «En curso». Toca cualquier indicador o barra para ver las OC detrás.</div>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px"><select class="inp" style="width:auto" onchange="ltSet(\'anio\',this.value)"><option value="">Todos los años</option>' + anios.map(a => '<option' + (LT.anio === a ? ' selected' : '') + '>' + a + '</option>').join('') + '</select><select class="inp" style="width:auto;max-width:280px" onchange="ltSet(\'prov\',this.value)"><option value="">Todos los proveedores</option>' + provs.map(p => '<option value="' + E(p) + '"' + (LT.prov === p ? ' selected' : '') + '>' + E(p) + '</option>').join('') + '</select><span class="arte-mu" style="align-self:center">Año según la fecha de creación de la OC</span></div>'
+    + '<div class="sg" style="margin-bottom:14px">' + K(C.length, 'OC con ciclo completo', 'ciclos') + K(ltFmt(prom) + ' d', 'Lead time promedio', 'ciclos', '#1d4ed8') + K(ltFmt(ltMed(L)) + ' d', 'Mediana', 'ciclos') + K(ltFmt(mn) + ' d', 'Más rápida', 'rapida') + K(ltFmt(mxl) + ' d', 'Más lenta', 'lenta', '#b91c1c') + K(enCurso.length, 'En curso (aún no llegan)', 'curso') + '</div>'
+    + (C.length ? '' : '<div class="empty"><div class="empty-t">No hay OC terminadas con este filtro</div></div>')
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:14px;align-items:start"><div class="card" style="padding:12px"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><b>¿En qué etapa nos demoramos más?</b><span><button class="btn btn-sm ' + (LT.rank === 'prom' ? 'btn-bl' : 'btn-g') + '" onclick="ltSet(\'rank\',\'prom\')">Días promedio</button> <button class="btn btn-sm ' + (LT.rank === 'exc' ? 'btn-bl' : 'btn-g') + '" onclick="ltSet(\'rank\',\'exc\')">Exceso vs esperado</button></span></div><div class="arte-mu" style="margin:4px 0 6px">Las etapas suman unos ' + ltFmt(tot) + ' días en promedio. Rojo = demora más de lo previsto; verde = dentro de lo previsto.</div>' + (bEt || '<div class="arte-mu">Sin datos</div>') + '<div style="margin-top:10px;font-size:11.5px;font-weight:700">Etapas de arte (corren en paralelo, no suman al total)</div>' + (bPar || '<div class="arte-mu">Sin datos</div>') + '</div>'
+    + '<div class="card" style="padding:12px"><b>Lead time por proveedor</b><div class="arte-mu" style="margin:4px 0 6px">Días promedio, de mayor a menor</div>' + (bPv || '<div class="arte-mu">Sin datos</div>') + '</div>'
+    + '<div class="card" style="padding:12px"><b>Lead time por mes de creación de la OC</b><div class="arte-mu" style="margin:4px 0 6px">Si baja con el tiempo, estamos mejorando</div>' + (bMs || '<div class="arte-mu">Sin datos</div>') + '</div></div>'
+    + '<div id="lt-det" style="margin-top:16px"><div style="font-weight:800;font-size:14px;margin-bottom:6px">' + E(D.titulo) + ' <span class="arte-mu" style="font-weight:400">· ' + D.rows.length + ' fila(s)</span></div><div id="cxg_bar_lt" style="margin-bottom:8px"></div><div id="xg_lt"></div></div>'
+    + '</div></div>';
+  cxgInit('lt', D.cols, { rows: D.rows, limit: 600, nombre: 'Lead_time_real' }); cxD('cxg_bar_lt').innerHTML = cxgBar('lt'); cxgPaint('lt');
+}
+function ltDetalle(R) {
+  const s = LT.sel || { t: 'ciclos' }, fd = ms => ltIso(ms), cF = (k, t, f, o) => Object.assign({ k, t, v: f }, o || {});
+  const ocCols = [cF('oc', 'OC', r => r.num, { h: r => '<b>' + reabastEsc(r.num) + '</b>' }), cF('prov', 'Proveedor', r => r.prov, { wrap: true }), cF('ini', 'Creada', r => fd(r.ini), { date: true, h: r => fd(r.ini).split('-').reverse().join('/') })];
+  const C = R.filter(r => r.lead != null);
+  const ciclos = (rows, titulo) => ({ titulo, rows, cols: ocCols.concat([cF('fin', 'Ingreso a bodega', r => fd(r.fin), { date: true, h: r => fd(r.fin).split('-').reverse().join('/') }), cF('lead', 'Lead time (días)', r => r.lead, { num: true })], LT_ET.filter(x => x[0] !== 'recepcion_bodega').concat(LT_PAR).map(([id, n]) => cF('d_' + id, n.replace(' (en paralelo)', ' (d)'), r => r.d[id] == null ? '' : r.d[id], { num: true }))).concat([cF('d_recepcion_bodega', 'Ingreso a bodega (d)', r => r.d.recepcion_bodega == null ? '' : r.d.recepcion_bodega, { num: true })]) });
+  if (s.t === 'rapida') return ciclos([...C].sort((a, b) => a.lead - b.lead), 'OC de la más rápida a la más lenta');
+  if (s.t === 'lenta') return ciclos([...C].sort((a, b) => b.lead - a.lead), 'OC de la más lenta a la más rápida');
+  if (s.t === 'prov') return ciclos(C.filter(r => r.prov === s.v), 'OC terminadas de ' + s.v);
+  if (s.t === 'mes') return ciclos(C.filter(r => r.mes === s.v), 'OC terminadas, creadas en ' + s.v);
+  if (s.t === 'curso') return { titulo: 'OC en curso: cuánto llevan y en qué etapa están', rows: R.filter(r => r.lead == null && !r.comp), cols: ocCols.concat([cF('trans', 'Días desde la creación', r => r.trans, { num: true }), cF('et', 'Etapa actual', r => r.cur ? r.cur.nom : '—', { wrap: true }), cF('detp', 'Días en esa etapa', r => r.cur && r.cur.ini != null ? ltDias(r.cur.ini, Date.now()) : '', { num: true }), cF('espe', 'Esperado en la etapa (d)', r => r.cur && r.cur.esp != null ? r.cur.esp : '', { num: true }), cF('susp', 'Suspendida', r => r.susp ? 'Sí' : 'No')]) };
+  if (s.t === 'etapa') { const nom = (LT_ET.concat(LT_PAR).find(x => x[0] === s.v) || [0, s.v])[1]; const rows = R.filter(r => r.d[s.v] != null); return { titulo: 'Etapa «' + nom + '» en cada OC', rows, cols: ocCols.concat([cF('ei', 'Inicio de la etapa', r => fd(r.det[s.v].ini), { date: true, h: r => fd(r.det[s.v].ini).split('-').reverse().join('/') }), cF('ef', 'Fin de la etapa', r => fd(r.det[s.v].fin), { date: true, h: r => fd(r.det[s.v].fin).split('-').reverse().join('/') }), cF('dr', 'Días reales', r => r.d[s.v], { num: true }), cF('de', 'Días esperados', r => r.det[s.v].esp == null ? '' : r.det[s.v].esp, { num: true }), cF('ex', 'Exceso (d)', r => r.det[s.v].esp == null ? '' : Math.round((r.d[s.v] - r.det[s.v].esp) * 10) / 10, { num: true, h: r => { const e = r.det[s.v].esp == null ? null : Math.round((r.d[s.v] - r.det[s.v].esp) * 10) / 10; return e == null ? '' : '<b style="color:' + (e > 0 ? '#b91c1c' : '#15803d') + '">' + (e > 0 ? '+' : '') + ltFmt(e) + '</b>'; } })]) }; }
+  return ciclos(C, 'OC con ciclo completo: días por etapa');
 }
 function ocOrdenClave(num){
   const m = String(num||'').toUpperCase().replace(/\s+/g,'').match(/^([A-Z]*?)(\d+)(?:-(\d+))?/);
