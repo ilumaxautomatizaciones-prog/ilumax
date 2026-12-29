@@ -3657,6 +3657,7 @@ async function cargarOC(){
   REABAST.proveedores = proveedores||[];
   REABAST.fichasTecnicas = {}; (fichasRows||[]).forEach(f => { REABAST.fichasTecnicas[f.referencia] = f.datos||{}; });
   REABAST.referenciasMaestro = {}; (refsRows||[]).forEach(r => { REABAST.referenciasMaestro[r.referencia] = r; });
+  ocCompletarDesc();
   if(!REABAST._pasadaCache) setTimeout(()=>{ try{ reabastCargarFotosRef(); }catch(e){} }, 2500);   // las fotos pesadas no compiten con la carga principal
   REABAST.panelCompras = panelFilas||[];
   await cfgP;
@@ -3807,6 +3808,17 @@ async function ocRepararEtapasHuerfanas(){
   await Promise.all(Array.from({length:8}, trab));
 }
 const REABAST_DIAS_ENTREGA_DEFECTO = 180;
+function ocCompletarDesc(){   // ítems de OC sin descripción (p. ej. los que llegan de Siesa): se completa en pantalla con el nombre del maestro, la descripción de Siesa o la del maestro en inglés
+  try{
+    const mm = REABAST.referenciasMaestro||{}, inv = {};
+    (typeof INV_ABAST!=='undefined' && INV_ABAST ? INV_ABAST : []).forEach(g=>{ if(g.descripcion) inv[String(g.referencia).trim()] = g.descripcion; });
+    Object.values(REABAST.ocItems||{}).forEach(arr=>(arr||[]).forEach(it=>{
+      if(it.descripcion && String(it.descripcion).trim()) return;
+      const k = String(it.referencia||'').trim(), m = mm[k] || {};
+      const d = m.nombre_comercial || inv[k] || m.descripcion_en; if(d) it.descripcion = d;
+    }));
+  }catch(e){ console.warn('Completar descripciones de OC:', e.message); }
+}
 var INV_ABAST = null, INV_DET = {};   // INV_DET: referencia → {bodega: unidades} (solo bodegas que cuentan), para detallar «Inventario hoy»
 async function cargarInventarioAbast(){
   const k = swrPref()+'M|rpc|inv_abast_por_ref';
@@ -3821,6 +3833,7 @@ async function cargarInventarioAbast(){
     }
     if(!Array.isArray(rows)) return false;
     INV_ABAST = rows.map(g=>{ const b = (g.bodegas_con_stock||[]).slice().sort(); return {referencia:g.referencia, descripcion:g.descripcion||'', existencia:Number(g.existencia)||0, bodegas:b, bodega:b.join(', ')}; });
+    ocCompletarDesc();
     try{ const rd = await fetch(SB_URL+'/rest/v1/rpc/inv_abast_detalle', {method:'POST', headers:{'apikey':SB_KEY,'Authorization':'Bearer '+SB_KEY,'Content-Type':'application/json'}, body:'{}'}); if(rd.ok){ const arr = await rd.json(), m = {}; (arr||[]).forEach(g=>{ m[String(g.referencia).trim()] = g.detalle||{}; }); INV_DET = m; } }catch(e){ console.warn('Detalle por bodega:', e.message); }
     return true;
   }catch(e){ console.warn('Inventario (resumen):', e.message); return false; }
@@ -15126,7 +15139,7 @@ async function guardarReferencia(){
           // catálogo desde la base, se calcula un código nuevo de verdad y se reintenta una vez sola.
           if(/duplicate key|already exists|unique constraint/i.test(eInsert.message||'')){
             const refsRows = await reabastCargarRefsLiviano();
-            REABAST.referenciasMaestro = {}; (refsRows||[]).forEach(x => { REABAST.referenciasMaestro[x.referencia] = x; }); reabastCargarFotosRef();
+            REABAST.referenciasMaestro = {}; (refsRows||[]).forEach(x => { REABAST.referenciasMaestro[x.referencia] = x; }); ocCompletarDesc(); reabastCargarFotosRef();
             const nuevoCodigo = reabastSiguienteReferencia();
             payload.referencia = nuevoCodigo;
             await sbReabast.post('referencias_maestro', payload);
