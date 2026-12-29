@@ -4797,13 +4797,14 @@ function cblPintarDetalle(){
     ${(()=>{ const sv = (b.items||[]).filter(cblSinVig); const ven = (b.items||[]).filter(it=>{ if(!it.rimf) return false; const v = new Date(it.rimf+'T12:00:00'); v.setMonth(v.getMonth()+6); return v < new Date(); });
       return (sv.length||ven.length) ? `<div style="background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;border-radius:8px;padding:8px 12px;margin-bottom:8px;font-size:12px;font-weight:600;">⚠️ ${sv.length?sv.length+' ítem(s) sin registro de importación: '+[...new Set(sv.map(i=>i.ref))].join(', ')+'. Ninguna referencia puede llegar sin registro.':''}${ven.length?' · '+ven.length+' con el registro VENCIDO: '+[...new Set(ven.map(i=>i.ref))].join(', ')+'.':''}</div>` : ''; })()}
     <div class="tw" style="max-height:340px;"><table class="cbl-t"><thead><tr><th>OC</th><th>Ref.</th><th>Descripción</th><th style="text-align:right;">Cant.</th><th style="text-align:right;">CBM</th><th style="text-align:right;">Cajas</th><th>Estado</th><th>Reg. importación</th><th>Llegada a planta</th><th>Ingreso a bodega</th><th></th></tr></thead><tbody>
-    ${(b.items||[]).map((it,ix)=>`<tr><td><b>${reabastEsc(it.oc)}</b></td><td>${reabastEsc(it.ref||'')}</td><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${reabastEsc(it.desc||'')}">${reabastEsc(it.desc||'')}</td><td style="text-align:right;">${cblN(it.cant)}</td><td style="text-align:right;">${it.cbm>0?cblN(it.cant*it.cbm,2):'—'}</td><td style="text-align:right;">${it.cajas!=null&&it.cajas!==''?cblN(it.cajas):'—'}</td>
+    ${(b.items||[]).map((it,ix)=>`<tr><td><b>${reabastEsc(it.oc)}</b></td><td>${reabastEsc(it.ref||'')}</td><td style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${reabastEsc(it.desc||'')}">${reabastEsc(it.desc||'')}</td><td style="text-align:right;"><input type="number" class="inp" min="1" step="any" style="width:84px;font-size:11px;text-align:right;" value="${Number(it.cant)||0}" ${dis} title="Cambiar la cantidad de este ítem en el BL" onchange="cblItemCant('${b.id}',${ix},this.value)"></td><td style="text-align:right;">${it.cbm>0?cblN(it.cant*it.cbm,2):'—'}</td><td style="text-align:right;"><input type="number" class="inp" min="0" step="1" style="width:64px;font-size:11px;text-align:right;" value="${it.cajas!=null&&it.cajas!==''?Number(it.cajas):''}" placeholder="—" ${dis} onchange="cblItemCajas('${b.id}',${ix},this.value)"></td>
       <td><select class="inp" style="width:auto;font-size:11px;" ${dis} onchange="cblItemEstado('${b.id}',${ix},this.value)">${opts(it.estado)}</select></td>
       <td><input class="inp" style="font-size:11px;width:130px;" placeholder="N.º registro" value="${reabastEsc(cblRimEf(it).rim)}" ${dis} onchange="cblItemRim('${b.id}',${ix},this.value)"></td>
       <td><input type="date" class="inp" style="font-size:11px;" value="${it.planta||''}" ${dis} onchange="cblItemFecha('${b.id}',${ix},'planta',this.value)"></td>
       <td><input type="date" class="inp" style="font-size:11px;" value="${it.ingreso||''}" ${dis} onchange="cblItemFecha('${b.id}',${ix},'ingreso',this.value)"></td>
       <td>${puede?`<button class="btn btn-g btn-xs" title="Sacar este ítem del BL (vuelve a 'por embarcar')" onclick="cblQuitarItem('${b.id}',${ix})">✕</button>`:''}</td></tr>`).join('')}
     </tbody></table></div>
+    ${puede?'<div id="cbl-add">'+cblHtmlAgregar(b)+'</div>':''}
     ${cblFinHtml(b, puede)}
     ${(b.hist||[]).length?`<details style="margin-top:10px;"><summary class="arte-mu" style="cursor:pointer;font-size:11px;">Historial (${b.hist.length})</summary><div style="font-size:11px;margin-top:4px;">${[...b.hist].reverse().map(h=>`<div>${new Date(h.t).toLocaleString('es-CO')} · <b>${reabastEsc(h.quien||'')}</b> · ${reabastEsc(h.accion||'')}</div>`).join('')}</div></details>`:''}
     ${puede?`<div style="margin-top:10px;"><button class="btn btn-rd btn-sm" onclick="cblEliminarBL('${b.id}')" title="Borra el BL; sus ítems vuelven a 'por embarcar'">🗑 Eliminar este BL</button></div>`:''}
@@ -4959,6 +4960,78 @@ function cblVigRim(it){
   const d = Math.ceil((v - new Date())/86400000), fv = v.toLocaleDateString('es-CO');
   const col = d<0 ? '#991b1b' : d<=30 ? '#b45309' : '#166534';
   return '<span style="font-size:10.5px;font-weight:700;color:'+col+';">'+(d<0 ? 'Vencido hace '+(-d)+' d' : 'Quedan '+d+' d')+'</span> <span class="arte-mu" style="font-size:10px;">· vence '+fv+'</span>'+cupo;
+}
+/* ===== Editar BL: cambiar cantidades/cajas y agregar órdenes de compra o referencias ===== */
+function cblAddSt(){ CBL.add = CBL.add || {id:'', ocId:'', sel:{}}; return CBL.add; }
+function cblOcsParaAgregar(){
+  return (REABAST.ordenesCompra||[]).filter(o=>(o.estado_general||'activa')==='activa' && !ocIngresada(o)).map(o=>({o, P:cblPendientes(o)})).filter(x=>x.P.some(p=>p.pend>0)).sort((a,b)=>ocComparar(a.o.numero_oc, b.o.numero_oc));
+}
+function cblHtmlAgregar(b){
+  const A = cblAddSt(); if(A.id!==b.id){ A.id = b.id; A.ocId = ''; A.sel = {}; }
+  const L = cblOcsParaAgregar(), o = A.ocId ? (REABAST.ordenesCompra||[]).find(x=>String(x.id)===String(A.ocId)) : null;
+  let h = `<div style="border:1px dashed var(--bl);border-radius:10px;padding:10px 12px;margin-top:10px;background:var(--s1,#f8fafc);"><div style="font-weight:800;font-size:12.5px;margin-bottom:6px;">➕ Agregar órdenes de compra o referencias a este BL</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input class="inp" list="cbl-add-dl" placeholder="🔎 Escribe o elige la OC…" value="${o?reabastEsc(o.numero_oc):''}" style="width:300px;" onchange="cblAddOc(this.value)"><datalist id="cbl-add-dl">${L.map(x=>`<option value="${reabastEsc(x.o.numero_oc)}">${reabastEsc(x.o.proveedor||'')} · ${x.P.filter(p=>p.pend>0).length} ref. por embarcar</option>`).join('')}</datalist>
+    <span class="arte-mu" style="font-size:11px;">Solo salen OC activas con referencias aún sin embarcar (${L.length}).</span></div>`;
+  if(o){
+    const P = cblPendientes(o), sel = A.sel, nSel = Object.keys(sel).length;
+    h += `<div style="margin-top:8px;"><b style="font-size:12px;">${reabastEsc(o.numero_oc)}</b> <span class="arte-mu">${reabastEsc(o.proveedor||'')}</span>
+      <div style="display:flex;gap:6px;margin:6px 0;"><button class="btn btn-g btn-xs" onclick="cblAddTodo(true)">Marcar todo lo pendiente</button><button class="btn btn-g btn-xs" onclick="cblAddTodo(false)">Quitar marcas</button></div>
+      <div class="tw" style="max-height:260px;"><table class="cbl-t"><thead><tr><th></th><th>Ref.</th><th>Descripción</th><th style="text-align:right;">Ordenado</th><th style="text-align:right;">Ya en BL</th><th style="text-align:right;">Por embarcar</th><th style="text-align:right;">Cant. a agregar</th></tr></thead><tbody>
+      ${P.map(p=>{ const s2 = sel[p.ix], on = !!s2, ok = p.pend>0; return `<tr style="${ok?'':'opacity:.5;'}"><td><input type="checkbox" ${on?'checked':''} ${ok?'':'disabled'} onchange="cblAddMarca(${p.ix},this.checked)"></td><td><b>${reabastEsc(p.ref||'')}</b></td><td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${reabastEsc(p.desc||'')}">${reabastEsc(p.desc||'')}</td><td style="text-align:right;">${cblN(p.cant)}</td><td style="text-align:right;">${cblN(p.asignado)}</td><td style="text-align:right;font-weight:700;">${cblN(p.pend)}</td><td style="text-align:right;">${on?`<input type="number" class="inp" min="1" max="${p.pend}" step="any" value="${s2.cant}" style="width:90px;font-size:11px;text-align:right;" onchange="cblAddCant(${p.ix},this.value)">`:'<span class="arte-mu">—</span>'}</td></tr>`; }).join('')}
+      </tbody></table></div>
+      <div style="margin-top:8px;"><button class="btn btn-bl btn-sm" ${nSel?'':'disabled'} onclick="cblAddAplicar('${b.id}')">➕ Agregar ${nSel||''} ítem(s) al BL</button></div></div>`;
+  }
+  return h + '</div>';
+}
+function cblAddPintar(){ const b = CBL.bls.find(x=>x.id===CBL.det), el = document.getElementById('cbl-add'); if(b && el) el.innerHTML = cblHtmlAgregar(b); }
+function cblAddOc(v){
+  const A = cblAddSt(), n = String(v||'').trim(); A.sel = {};
+  const o = n ? (REABAST.ordenesCompra||[]).find(x=>ceNum(x.numero_oc)===ceNum(n)) : null;
+  if(n && !o){ if(typeof toast==='function') toast('No encontré la OC '+n+' entre las activas','er'); }
+  A.ocId = o ? o.id : ''; cblAddPintar();
+}
+function cblAddMarca(ix, on){
+  const A = cblAddSt(), o = (REABAST.ordenesCompra||[]).find(x=>String(x.id)===String(A.ocId)); if(!o) return; const p = cblPendientes(o).find(x=>x.ix===ix); if(!p) return;
+  if(on && p.pend>0) A.sel[ix] = {cant:p.pend}; else delete A.sel[ix]; cblAddPintar();
+}
+function cblAddCant(ix, v){
+  const A = cblAddSt(), o = (REABAST.ordenesCompra||[]).find(x=>String(x.id)===String(A.ocId)); if(!o) return; const p = cblPendientes(o).find(x=>x.ix===ix); if(!p) return;
+  const c = Math.max(0, Math.min(p.pend, Number(v)||0)); if(c>0) A.sel[ix] = {cant:c}; else delete A.sel[ix]; cblAddPintar();
+}
+function cblAddTodo(on){
+  const A = cblAddSt(), o = (REABAST.ordenesCompra||[]).find(x=>String(x.id)===String(A.ocId)); if(!o) return; A.sel = {};
+  if(on) cblPendientes(o).forEach(p=>{ if(p.pend>0) A.sel[p.ix] = {cant:p.pend}; }); cblAddPintar();
+}
+function cblAddAplicar(id){
+  const A = cblAddSt(), o = (REABAST.ordenesCompra||[]).find(x=>String(x.id)===String(A.ocId)); if(!o) return;
+  const P = cblPendientes(o), nuevos = [];
+  Object.entries(A.sel).forEach(([ix, v])=>{ const p = P.find(x=>x.ix===Number(ix)); const c = p ? Math.min(p.pend, Number(v.cant)||0) : 0; if(p && c>0) nuevos.push({oc:o.numero_oc, ocId:o.id, ref:p.ref, desc:p.desc, cant:c, cbm:p.cbm||null, cajas:p.ux ? Math.ceil(c/p.ux) : null, estado:'Embarque', planta:'', ingreso:''}); });
+  if(!nuevos.length){ if(typeof toast==='function') toast('Marca al menos una referencia','er'); return; }
+  const num = o.numero_oc;
+  cblMutar(id, b=>{
+    const ref0 = (b.items||[]).find(it=>{ const f = ceFaseLinea(it.estado||'','').fase; return f!==9 && f!==-1; }), est = ref0 ? (ref0.estado||'Embarque') : 'Embarque';
+    nuevos.forEach(n=>{ n.estado = est; if(b.planta) n.planta = b.planta; const e = b.items.find(x=>ceNum(x.oc)===ceNum(n.oc) && ceRefKey(x.ref)===ceRefKey(n.ref)); if(e){ e.cant = (Number(e.cant)||0)+n.cant; if(n.cajas!=null) e.cajas = (Number(e.cajas)||0)+n.cajas; } else b.items.push(n); });
+    cblLog(b, 'Agregado desde Editar BL · OC '+num+' · '+nuevos.map(n=>n.ref+' ×'+n.cant).join(', '));
+  }, 'OC '+num+': '+nuevos.length+' ítem(s) agregado(s) al BL');
+  A.ocId = ''; A.sel = {};
+  const q = (CU&&CU.nombre)||''; if(EMB.datos[o.id] && EMB.datos[o.id].estado==='por_gestionar'){ try{ embGuardar(o.id, d=>{ d.estado='en_gestion'; d.gestiona = q; d.t_gestion = new Date().toISOString(); d.hist = [...(d.hist||[]), {t:new Date().toISOString(), quien:q, accion:'Agregada a un BL desde Editar BL'}]; }); }catch(e){} }
+}
+function cblItemCant(id, ix, val){
+  const b0 = CBL.bls.find(x=>x.id===id), it0 = b0 && (b0.items||[])[ix]; if(!it0) return;
+  const n = Number(String(val).replace(',','.')); if(!(n>0)){ if(typeof toast==='function') toast('La cantidad debe ser mayor a 0 (para sacar el ítem usa la ✕)','er'); cblPintarDetalle(); return; }
+  if(n===Number(it0.cant)) return;
+  if(ceFaseLinea(it0.estado||'','').fase===9 && !window.confirm('Este ítem ya está marcado como ingresado a bodega. ¿Cambiar la cantidad de todas formas?')){ cblPintarDetalle(); return; }
+  const o = (REABAST.ordenesCompra||[]).find(x=>ceNum(x.numero_oc)===ceNum(it0.oc));
+  if(o){ const k = ceRefKey(it0.ref), ord = (REABAST.ocItems[o.id]||[]).filter(x=>ceRefKey(x.referencia)===k).reduce((s,x)=>s+(Number(x.cantidad)||0),0); let otros = 0;
+    CBL.bls.forEach(bb=>(bb.items||[]).forEach(x=>{ if(x===it0 || ceNum(x.oc)!==ceNum(it0.oc) || ceRefKey(x.ref)!==k || ceFaseLinea(x.estado||'','').fase===-1) return; otros += Number(x.cant)||0; }));
+    if(ord>0 && n+otros>ord && !window.confirm('La OC '+it0.oc+' pide '+cblN(ord)+' u de '+it0.ref+' y con este cambio quedarían '+cblN(n+otros)+' u en BL ('+cblN(n+otros-ord)+' de más). ¿Guardar de todas formas?')){ cblPintarDetalle(); return; } }
+  cblMutar(id, b=>{ const it = b.items[ix]; if(!it) return false; const ant = Number(it.cant)||0, ux = typeof cblUxCaja==='function' ? cblUxCaja(it.ref) : null;
+    if(it.cajas!=null && it.cajas!==''){ if(ux>0) it.cajas = Math.ceil(n/ux); else if(ant>0) it.cajas = Math.max(1, Math.ceil(Number(it.cajas)*n/ant)); }
+    it.cant = n; cblLog(b, 'Ítem '+it.ref+' ('+it.oc+') · cantidad '+cblN(ant)+' → '+cblN(n)); }, 'Cantidad actualizada');
+}
+function cblItemCajas(id, ix, val){
+  const v = String(val).trim(), n = v==='' ? null : Math.max(0, Math.round(Number(v)));
+  cblMutar(id, b=>{ const it = b.items[ix]; if(!it) return false; if((it.cajas==null?null:Number(it.cajas))===n) return false; cblLog(b, 'Ítem '+it.ref+' ('+it.oc+') · cajas '+(it.cajas==null||it.cajas===''?'—':it.cajas)+' → '+(n==null?'—':n)); it.cajas = n; }, 'Cajas actualizadas');
 }
 function cblQuitarItem(id, ix){
   cblMutar(id, b=>{ const it = b.items[ix]; if(!it) return false; b.items.splice(ix,1); cblLog(b,'Ítem '+it.ref+' ('+it.oc+') sacado del BL'); }, 'Ítem devuelto a "por embarcar"');
