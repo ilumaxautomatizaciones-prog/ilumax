@@ -653,13 +653,27 @@ function opoMontar() {
 
 /* ===== WMS vs Siesa: se sube el Excel del WMS y la página lo compara sola con la existencia actual de Siesa ===== */
 const API6 = API.replace('logistica-datos', 'logistica-wms');
-let WM = { d: null, cargando: false, msg: '', grp: '', est: '', subiendo: false, bod: '' };
+let WM = { d: null, cargando: false, msg: '', grp: '', est: '', subiendo: false, bod: '', actu: false, actMsg: '' };
 function wmBod() { const m = (WM.d && WM.d.mapa) || { CEDI: 'BA+RE+RI' }, k = Object.keys(m); return k.indexOf(WM.bod) >= 0 ? WM.bod : k[0]; }
 function wmSelBod(v) { WM.bod = v; WM.grp = ''; WM.est = ''; pintar(); }
 async function api6(b) {
   try { const r = await fetch(API6 + '?k=' + encodeURIComponent(token()), { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(b) }); return await r.json().catch(() => ({ error: 'Respuesta no válida' })); } catch (e) { return { error: 'Sin conexión' }; }
 }
-async function wmTab() { TAB = 'wm'; pintar(); if (!WM.d) await wmCargar(); }
+async function wmTab() {
+  TAB = 'wm'; pintar(); if (!WM.d) await wmCargar();
+  const t = WM.d && WM.d.sync_act ? new Date(WM.d.sync_act).getTime() : 0;
+  if (!t || Date.now() - t > 10 * 60000) wmActualizar();
+}
+/* Pide a Siesa la existencia al momento (la misma lectura automática que corre cada 10 min), espera a que termine y recarga el comparativo */
+async function wmActualizar() {
+  if (WM.actu) return; WM.actu = true; WM.actMsg = ''; if (TAB === 'wm') pintar();
+  const j = await api6({ accion: 'actualizar' });
+  if (!j.ok) { WM.actu = false; WM.actMsg = j.error || 'No se pudo actualizar desde Siesa'; await wmCargar(); return; }
+  let listo = !!j.reciente;
+  for (let i = 0; i < 36 && !listo; i++) { await new Promise(r => setTimeout(r, 5000)); const e = await api6({ accion: 'estado' }); if (e.ok && e.act && e.act !== j.antes) listo = true; }
+  if (!listo) WM.actMsg = 'Siesa tardó en responder; se muestra la última lectura guardada.';
+  WM.actu = false; await wmCargar();
+}
 async function wmCargar() {
   WM.cargando = true; if (TAB === 'wm') pintar();
   const j = await api6({ accion: 'ver' }); WM.cargando = false;
@@ -683,10 +697,10 @@ function wmCalc() {
 function wmPintar() {
   const d = WM.d;
   const mp = (d && d.mapa) || { CEDI: 'BA+RE+RI' }, bsel = wmBod();
-  const sube = '<div class="card"><h2>📥 Subir el Excel del WMS</h2><div class="cb"><div class="bar" style="margin-top:0"><label style="font-weight:600">Bodega a revisar:</label><select onchange="wmSelBod(this.value)">' + Object.keys(mp).map(k => '<option value="' + esc(k) + '"' + (k === bsel ? ' selected' : '') + '>' + esc(k) + ' (Siesa: ' + esc(String(mp[k]).split('+').join(' + ')) + ')</option>').join('') + '</select><input type="file" id="wmfile" accept=".xlsx,.xls" onchange="wmLeer(this)"><span style="font-size:11.5px;color:#64748b">Es la «Macro Consulta Inventario WMS»: se lee la hoja <b>INVENTARIO</b> (referencia, ubicación y cantidad). Súbelo tal cual: queda guardado completo y la página solo compara la bodega que elijas aquí a la izquierda con la existencia actual de Siesa.</span></div>' + (WM.subiendo ? '<div class="hint">⏳ Leyendo y guardando…</div>' : '') + (WM.msg ? '<div class="err">' + esc(WM.msg) + '</div>' : '') + '</div></div>';
+  const sube = '<div class="card"><h2>📥 Subir el Excel del WMS</h2><div class="cb"><div class="bar" style="margin-top:0"><label style="font-weight:600">Bodega a revisar:</label><select onchange="wmSelBod(this.value)">' + Object.keys(mp).map(k => '<option value="' + esc(k) + '"' + (k === bsel ? ' selected' : '') + '>' + esc(k) + ' (Siesa: ' + esc(String(mp[k]).split('+').join(' + ')) + ')</option>').join('') + '</select><input type="file" id="wmfile" accept=".xlsx,.xls" onchange="wmLeer(this)"><button class="btn g sm" onclick="wmActualizar()"' + (WM.actu ? ' disabled' : '') + '>🔄 Actualizar desde Siesa</button><span style="font-size:11.5px;color:#64748b">Es la «Macro Consulta Inventario WMS»: se lee la hoja <b>INVENTARIO</b> (referencia, ubicación y cantidad). Súbelo tal cual: queda guardado completo y la página solo compara la bodega que elijas aquí a la izquierda con la existencia actual de Siesa.</span></div>' + (WM.subiendo ? '<div class="hint">⏳ Leyendo y guardando…</div>' : '') + (WM.actu ? '<div class="hint">⏳ Leyendo la existencia actual de Siesa… (puede tardar hasta 1–2 minutos)</div>' : '') + (WM.actMsg ? '<div class="err">' + esc(WM.actMsg) + '</div>' : '') + (WM.msg ? '<div class="err">' + esc(WM.msg) + '</div>' : '') + '</div></div>';
   if (!d) return sube + '<div class="card"><div class="cb">' + (WM.cargando ? '⏳ Cargando el comparativo…' : '') + '</div></div>';
   if (!d.carga) return sube + '<div class="card"><div class="cb">Aún no se ha subido ningún Excel del WMS.</div></div>';
-  const R = wmCalc(), c = d.carga, act = d.siesa_act ? new Date(d.siesa_act).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }) : '';
+  const R = wmCalc(), c = d.carga, act = (d.sync_act || d.siesa_act) ? new Date(d.sync_act || d.siesa_act).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' }) : '';
   const fc = new Date(c.fecha).toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'short', timeStyle: 'short' });
   const kp = (l, v, s, on, f) => '<div class="kpi' + (on ? ' on' : '') + '" style="cursor:pointer" onclick="' + f + '"><div class="l">' + l + '</div><div class="v">' + v + '</div><div class="s">' + (s || '') + '</div></div>';
   const cmp = R.filter(o => o.grp !== WM_SIN), n = (e) => cmp.filter(o => o.est === e).length;
@@ -694,7 +708,7 @@ function wmPintar() {
   const G = {}; R.forEach(o => { const g = G[o.grp] || (G[o.grp] = { grp: o.grp, siesa: 0, wms: 0, refs: 0, dif: 0 }); g.siesa += o.siesa; g.wms += o.wms; g.refs++; if (o.est === 'Diferente' || o.est === 'Solo en WMS' || o.est === 'Solo en Siesa') g.dif++; });
   const gl = Object.values(G).sort((a, b) => (a.grp === WM_SIN) - (b.grp === WM_SIN) || b.wms - a.wms);
   const res = '<div class="card"><h2>Por bodega (toca una fila para ver sus referencias)</h2><div class="tw"><table><thead><tr><th style="text-align:left">Bodega Siesa ⇄ ubicación WMS</th><th>Siesa</th><th>WMS</th><th>Diferencia</th><th>Refs. con diferencia</th></tr></thead><tbody>' + gl.map(g => '<tr class="c" style="cursor:pointer' + (WM.grp === g.grp ? ';background:#fef9c3' : '') + '" onclick="wmFil(\'' + esc(g.grp).replace(/'/g, '') + '\',\'\')"><td style="text-align:left"><b>' + esc(g.grp) + '</b></td><td>' + (g.grp === WM_SIN ? '—' : fm(g.siesa)) + '</td><td>' + fm(g.wms) + '</td><td style="font-weight:700;color:' + (g.grp === WM_SIN ? '#64748b' : g.wms - g.siesa === 0 ? '#15803d' : '#b91c1c') + '">' + (g.grp === WM_SIN ? '—' : fm(g.wms - g.siesa)) + '</td><td>' + (g.grp === WM_SIN ? '—' : fm(g.dif)) + '</td></tr>').join('') + '</tbody></table></div></div>';
-  const info = '<div class="hint">WMS: <b>' + esc(c.archivo || 'archivo') + '</b> · subido por ' + esc(c.usuario || '') + ' el ' + fc + ' · ' + fm(c.filas.length) + ' líneas. Siesa: existencia actual' + (act ? ' (actualizada ' + act + ')' : '') + '. Se comparan las referencias sin ceros a la izquierda. Se compara la bodega <b>' + esc(bsel) + '</b> del WMS contra <b>' + esc(String(mp[bsel]).split('+').join(' + ')) + '</b> de Siesa' + (WM.omit ? '; las ' + fm(WM.omit) + ' líneas del Excel de otras ubicaciones no se comparan' : '') + '.</div>';
+  const info = '<div class="hint">WMS: <b>' + esc(c.archivo || 'archivo') + '</b> · subido por ' + esc(c.usuario || '') + ' el ' + fc + ' · ' + fm(c.filas.length) + ' líneas. Siesa: existencia actual' + (act ? ' (leída de Siesa el ' + act + '; se vuelve a leer sola al subir el Excel y al abrir esta pestaña)' : '') + '. Se comparan las referencias sin ceros a la izquierda. Se compara la bodega <b>' + esc(bsel) + '</b> del WMS contra <b>' + esc(String(mp[bsel]).split('+').join(' + ')) + '</b> de Siesa' + (WM.omit ? '; las ' + fm(WM.omit) + ' líneas del Excel de otras ubicaciones no se comparan' : '') + '.</div>';
   return sube + info + kpis + res + '<div class="card"><h2>Detalle por referencia</h2>' + xgBar('wm', '<button class="btn g sm" onclick="wmFil(\'\',\'\')">Quitar filtros de arriba</button>') + '<div class="tw" id="xg_wm"></div></div>';
 }
 function wmFil(g, e) { WM.grp = g; WM.est = e; pintar(); }
@@ -730,7 +744,7 @@ function wmLeer(inp) {
       const filas = [...A.values()]; if (!filas.length) throw new Error('El archivo no trae inventario');
       const j = await api6({ accion: 'guardar', archivo: f.name, filas });
       if (!j.ok) throw new Error(j.error || 'No se pudo guardar');
-      WM.subiendo = false; await wmCargar();
+      WM.subiendo = false; await wmActualizar();
     } catch (er) { WM.subiendo = false; WM.msg = er.message; pintar(); }
   };
   fr.readAsArrayBuffer(f);
